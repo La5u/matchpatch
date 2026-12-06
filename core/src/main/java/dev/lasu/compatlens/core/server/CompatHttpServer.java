@@ -3,7 +3,6 @@ package dev.lasu.compatlens.core.server;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonParseException;
-import com.google.gson.Strictness;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import dev.lasu.compatlens.core.analyze.AuditReport;
@@ -30,7 +29,6 @@ public final class CompatHttpServer implements AutoCloseable {
     private static final String WEB_ROOT = "/assets/compatlens/web/";
     private static final int MAX_REQUEST_BYTES = 4 * 1024 * 1024;
     private static final Gson JSON = new GsonBuilder()
-            .setStrictness(Strictness.STRICT)
             .serializeNulls()
             .create();
 

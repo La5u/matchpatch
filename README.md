@@ -1,0 +1,48 @@
+# CompatLens
+
+A Minecraft modpack compatibility auditor & bulk-wiring workbench for **Minecraft 1.20.1 (Forge)** and **Minecraft 1.21.1 (NeoForge)**.
+
+Install the mod, run `/compatlens` in-game, and open the local web UI in your browser to automatically find and fix cross-mod compatibility gaps without writing KubeJS or JSON by hand.
+
+## What It Detects
+
+1. **Untagged Lookalikes** — Modded fish, mushrooms, crops, flour, salt, milk, berries, cheese, dough, meat, planks, and logs missing standard `#forge:` (1.20.1) or `#c:` (1.21.1) tags, using live `FoodProperties` / `DataComponents.FOOD` and smart naming rules.
+2. **Hardcoded Vanilla Recipes** — Modded recipes referencing `minecraft:cod`, `minecraft:brown_mushroom`, `minecraft:milk_bucket`, `minecraft:oak_planks`, etc. directly instead of tags, with optional output count/proportion overrides.
+3. **Cross-Mod Duplicates** — Equivalent items from multiple mods (e.g. `create:wheat_flour` + `bakery:flour`) that don't share a unified tag.
+4. **Wood & Decor Coverage Matrix** — Wood sets vs. furniture/decor mods, highlighting 0-coverage gaps.
+
+## In-Game Usage
+
+Drop the JAR for your Minecraft version into `mods/`:
+- **Forge 1.20.1:** `forge-1.20.1/build/libs/compatlens-forge-1.20.1-0.1.0.jar`
+- **NeoForge 1.21.1:** `neoforge-1.21.1/build/libs/compatlens-neoforge-1.21.1-0.1.0.jar`
+
+Commands (operator level 2):
+- `/compatlens` or `/compatlens open` — Scans live registries, starts the local web UI on `http://127.0.0.1:18472/`, and prints a clickable link in chat.
+- `/compatlens status` — Shows active URL and gap summary counts.
+- `/compatlens stop` — Stops the embedded HTTP server.
+
+From the web UI, review findings with checkboxes, tweak proportions/conversions, preview the generated **Datapack** (version-aware: `pack_format 15` plural paths for 1.20.1, `pack_format 48` singular paths for 1.21.1) or **KubeJS** script, and click **Apply & /reload in Minecraft**. Once exported, you can even remove CompatLens from the server—the generated datapack/KubeJS script has zero runtime dependency.
+
+## Repository Layout
+
+- `core/` — Pure Java 17 analyzer, exporters, embedded HTTP server, and 27 JUnit 5 tests.
+- `web/` — React 18 + TypeScript + Vite triage UI (also runs standalone in Demo Mode via `npm run dev`).
+- `forge-1.20.1/` — Thin Minecraft 1.20.1 Forge bridge (JDK 17).
+- `neoforge-1.21.1/` — Thin Minecraft 1.21.1 NeoForge bridge (JDK 21).
+
+## Building from Source
+
+```bash
+# 1. Build web UI (bundled into both mod JARs)
+cd web && npm install && npm run build
+
+# 2. Test core
+cd ../core && gradle test
+
+# 3. Build Forge 1.20.1 mod (JDK 17)
+cd ../forge-1.20.1 && gradle build
+
+# 4. Build NeoForge 1.21.1 mod (JDK 21)
+cd ../neoforge-1.21.1 && gradle build
+```

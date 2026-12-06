@@ -1,0 +1,12 @@
+.gradle/
+build/
+**/build/
+out/
+node_modules/
+**/node_modules/
+web/dist/
+.idea/
+*.iml
+run/
+**/run/
+.DS_Store
