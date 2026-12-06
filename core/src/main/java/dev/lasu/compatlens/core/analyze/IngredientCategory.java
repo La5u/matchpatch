@@ -34,6 +34,7 @@ enum IngredientCategory {
                     + "boar|bacon|lamb|chevon|goat|bison|bear|frog|sausage",
             "raw_meats", "raw_beef", "raw_pork", "raw_chicken", "raw_mutton", "raw_bacon",
             "foods/raw_beef", "foods/raw_pork", "foods/raw_chicken", "foods/raw_mutton"),
+    ORIGINS_MEAT("origins_meat", "origins:meat", "origins:meat", "a^"),
     VEGETABLE("vegetable", "vegetables", "foods/vegetable",
             "vegetables?|carrots?|potato(?:es)?|beetroots?|beets?|onions?|tomato(?:es)?|"
                     + "cabbages?|lettuce|broccoli|cauliflowers?|kale|spinach|celery|"

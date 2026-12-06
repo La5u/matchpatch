@@ -45,6 +45,14 @@ final class IngredientClassifier {
             "(?:.*_)?milk(?:_(?:bucket|bottle|jar))?|(?:bucket|bottle|jar)_of_(?:.*_)?milk");
     private static final Pattern EGG_NAME = Pattern.compile("(?:[\\p{L}\\p{N}]+_)*eggs?");
     private static final Set<String> FISH_TAGS = Set.of("minecraft:fishes", "forge:fishes", "c:fishes");
+    private static final Pattern MEAT_OR_FISH_TAG = Pattern.compile(
+            "(?:forge|c):(?:foods/)?(?:(?:raw|cooked)_)?(?:meats?|fish(?:es)?|seafood)(?:/.*)?");
+    private static final Pattern STEAK_NAME = Pattern.compile("(?:(?:raw|cooked)_)?steaks?");
+    private static final Pattern MEAT_SUBSTITUTE_NAME = tokens(
+            "vegetarian|vegan|veggie|mock|imitation|fake|meatless|plant|soya?|tofu|tempeh|seitan|"
+                    + "mushrooms?|fungus|jackfruit|chicken_of_the_woods");
+    private static final Pattern MEAT_SUBSTITUTE_TAG = Pattern.compile(
+            "(?:forge|c):(?:foods/)?(?:vegetarian|vegan|meat_substitutes|plant_based)(?:/.*)?");
     private static final List<IngredientCategory> PRODUCE = List.of(VEGETABLE, FRUIT);
     private static final List<IngredientCategory> FOOD_CATEGORIES =
             List.of(MUSHROOM, FLOUR, SALT, CHEESE, DOUGH, RAW_MEAT, BERRY, VEGETABLE, FRUIT);
@@ -52,8 +60,7 @@ final class IngredientClassifier {
     private IngredientClassifier() {}
 
     static Match classify(ItemInfo item, Set<String> tags, Set<String> itemIds) {
-        Names names = new Names(
-                ItemNames.normalize(ItemNames.basename(item.id())), ItemNames.normalize(item.displayName()));
+        Names names = new Names(item);
         if (PLANK.matchingTag(tags) != null || WoodMaterial.looksLikePlank(item, tags, itemIds)) {
             return match(PLANK, item, tags, "Wood plank name");
         }
@@ -147,6 +154,29 @@ final class IngredientClassifier {
         return null;
     }
 
+    static Match classifyOriginsMeat(ItemInfo item, Set<String> tags) {
+        if (!item.isFood()) {
+            return null;
+        }
+        Names names = new Names(item);
+        if (names.matches(NON_INGREDIENT) || names.matches(CONTAINER) || names.matches(MEAT_SUBSTITUTE_NAME)
+                || names.matchesProduce(VEGETABLE) || names.matchesProduce(FRUIT) || names.matchesWhole(BERRY)
+                || tags.stream().anyMatch(tag -> MEAT_SUBSTITUTE_TAG.matcher(tag).matches())) {
+            return null;
+        }
+        String foodTag = tags.stream().filter(tag -> FISH_TAGS.contains(tag)
+                || COOKED_MEAT_TAG.matcher(tag).matches() || MEAT_OR_FISH_TAG.matcher(tag).matches())
+                .findFirst().orElseGet(() -> RAW_MEAT.matchingTag(tags));
+        if (foodTag != null) {
+            return new Match(ORIGINS_MEAT, 0.97, "Edible item in #" + foodTag);
+        }
+        if (!names.matches(DISH) && (names.matches(RAW_MEAT) || names.matches(RAW_FISH)
+                || names.matchesEntire(STEAK_NAME))) {
+            return match(ORIGINS_MEAT, item, tags, "Meat or fish naming pattern");
+        }
+        return null;
+    }
+
     private static Match match(IngredientCategory category, ItemInfo item, Set<String> tags, String message) {
         String existing = category.matchingTag(tags);
         if (existing != null) {
@@ -162,6 +192,10 @@ final class IngredientClassifier {
     record Match(IngredientCategory category, double confidence, String reason) {}
 
     private record Names(String id, String display) {
+        Names(ItemInfo item) {
+            this(ItemNames.normalize(ItemNames.basename(item.id())), ItemNames.normalize(item.displayName()));
+        }
+
         boolean matches(Pattern pattern) {
             return pattern.matcher(id).find() || pattern.matcher(display).find();
         }

@@ -7,12 +7,15 @@ import dev.lasu.compatlens.core.model.RecipeInfo;
 import dev.lasu.compatlens.core.model.RegistrySnapshot;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -101,6 +104,30 @@ class ExporterTest {
                 {"type": "minecraft:crafting_shapeless", "ingredients": [{"item": "tide:trout"}],
                  "result": {"id": "farmersdelight:cod_slice", "count": 4}}
                 """), object(files, "data/compatlens/recipe/conversions/trout.json"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "1.20.1, data/origins/tags/items/meat.json",
+            "1.21.1, data/origins/tags/item/meat.json"
+    })
+    void exportsApprovedOriginsMeatAddition(String version, String tagPath) {
+        RegistrySnapshot snapshot = snapshot(version);
+        PatchPlan plan = new PatchPlan(version, snapshot.loader(), "CompatLens",
+                List.of(new PatchPlan.TagAddition("origins:meat", List.of("aquaculture:atlantic_cod"))),
+                List.of(), List.of());
+
+        Map<String, String> files = DatapackExporter.export(snapshot, plan);
+
+        assertEquals(Set.of("pack.mcmeta", tagPath), files.keySet());
+        assertEquals(parse("""
+                {"replace": false, "values": ["aquaculture:atlantic_cod"]}
+                """), object(files, tagPath));
+        assertTrue(KubeJSExporter.export(plan).contains("""
+                ServerEvents.tags('item', event => {
+                  event.add("origins:meat", ["aquaculture:atlantic_cod"]);
+                });
+                """));
     }
 
     @Test
