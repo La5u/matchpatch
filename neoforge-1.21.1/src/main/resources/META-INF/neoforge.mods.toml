@@ -3,19 +3,19 @@ loaderVersion="[4,)"
 license="All Rights Reserved"
 
 [[mods]]
-modId="compatlens"
+modId="matchpatch"
 version="${file.jarVersion}"
-displayName="CompatLens"
+displayName="Match & Patch"
 description="Audit item, tag, and recipe compatibility and apply patches from a local web interface."
 
-[[dependencies.compatlens]]
+[[dependencies.matchpatch]]
 modId="neoforge"
 type="required"
 versionRange="[21.1.72,21.2)"
 ordering="NONE"
 side="BOTH"
 
-[[dependencies.compatlens]]
+[[dependencies.matchpatch]]
 modId="minecraft"
 type="required"
 versionRange="[1.21.1]"

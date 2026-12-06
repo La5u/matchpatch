@@ -1,0 +1,293 @@
+package dev.lasu.matchpatch.core.export;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
+import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.model.RegistrySnapshot;
+
+import java.io.IOException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+public final class DatapackExporter {
+    private static final Gson JSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
+    private static final Pattern NAMESPACE = Pattern.compile("[a-z0-9_.-]+");
+    private static final Pattern RESOURCE_PATH = Pattern.compile("[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*");
+    private static final Set<String> OUTPUT_KEYS = Set.of("result", "results", "output", "outputs");
+    private static final Set<String> NON_INGREDIENT_KEYS = Set.of(
+            "container", "remainder", "transitionalItem", "transitional_item",
+            "components", "nbt", "conditions", "forge:conditions", "neoforge:conditions"
+    );
+
+    private DatapackExporter() {}
+
+    public static Map<String, String> export(RegistrySnapshot snapshot, PatchPlan plan) {
+        if (!snapshot.mcVersion().equals(plan.mcVersion())) {
+            throw new IllegalArgumentException("The patch plan targets a different Minecraft version");
+        }
+        boolean modern = switch (plan.mcVersion()) {
+            case "1.20.1" -> false;
+            case "1.21.1" -> true;
+            default -> throw new IllegalArgumentException("Unsupported Minecraft version " + plan.mcVersion());
+        };
+
+        Map<String, String> files = new LinkedHashMap<>();
+        JsonObject metadata = new JsonObject();
+        JsonObject pack = new JsonObject();
+        pack.addProperty("pack_format", modern ? 48 : 15);
+        pack.addProperty("description", plan.packName() == null ? "Match & Patch generated pack" : plan.packName());
+        metadata.add("pack", pack);
+        files.put("pack.mcmeta", json(metadata));
+
+        addTags(plan, modern, files);
+        addRewrites(snapshot, plan, modern, files);
+        for (PatchPlan.CustomConversion conversion : plan.customConversions()) {
+            String path = resourceFile(conversion.id(), modern ? "recipe" : "recipes");
+            if (files.putIfAbsent(path, json(shapeless(conversion, modern))) != null) {
+                throw new IllegalArgumentException("Multiple recipes target " + conversion.id());
+            }
+        }
+        return Collections.unmodifiableMap(files);
+    }
+
+    private static void addTags(PatchPlan plan, boolean modern, Map<String, String> files) {
+        Map<String, Set<String>> valuesByPath = new LinkedHashMap<>();
+        for (PatchPlan.TagAddition addition : plan.tagAdditions()) {
+            String path = resourceFile(withoutTagPrefix(addition.tag()), modern ? "tags/item" : "tags/items");
+            valuesByPath.computeIfAbsent(path, key -> new LinkedHashSet<>()).addAll(addition.items());
+        }
+        valuesByPath.forEach((path, values) -> {
+            JsonObject tag = new JsonObject();
+            tag.addProperty("replace", false);
+            tag.add("values", JSON.toJsonTree(values));
+            files.put(path, json(tag));
+        });
+    }
+
+    private static void addRewrites(RegistrySnapshot snapshot, PatchPlan plan, boolean modern, Map<String, String> files) {
+        Map<String, RecipeInfo> recipes = new HashMap<>();
+        for (RecipeInfo recipe : snapshot.recipes()) {
+            recipes.put(recipe.id(), recipe);
+        }
+        Map<String, JsonObject> changedRecipes = new LinkedHashMap<>();
+        for (PatchPlan.RecipeRewrite rewrite : plan.recipeRewrites()) {
+            RecipeInfo original = recipes.get(rewrite.recipeId());
+            if (original == null) {
+                throw new IllegalArgumentException("Unknown recipe " + rewrite.recipeId());
+            }
+            JsonObject recipe = changedRecipes.computeIfAbsent(original.id(), key -> parseRecipe(original));
+            String toTag = withoutTagPrefix(rewrite.toTag());
+            resourceFile(toTag, "tag");
+            rewriteItems(recipe, rewrite.fromItem(), toTag);
+            if (rewrite.outputCountOverride() != null) {
+                checkCount(rewrite.outputCountOverride());
+                overrideCount(recipe, original, rewrite.outputCountOverride(), modern);
+            }
+        }
+        changedRecipes.forEach((id, recipe) -> files.put(resourceFile(id, modern ? "recipe" : "recipes"), json(recipe)));
+    }
+
+    private static JsonObject parseRecipe(RecipeInfo recipe) {
+        if (recipe.rawJson() != null) {
+            try {
+                JsonElement parsed = JsonParser.parseString(recipe.rawJson());
+                if (parsed.isJsonObject()) {
+                    return parsed.getAsJsonObject();
+                }
+            } catch (JsonParseException ex) {
+                throw new IllegalArgumentException("Invalid raw JSON for recipe " + recipe.id(), ex);
+            }
+        }
+        throw new IllegalArgumentException("Missing recipe JSON object for " + recipe.id());
+    }
+
+    private static void rewriteItems(JsonElement element, String fromItem, String toTag) {
+        if (element.isJsonArray()) {
+            for (JsonElement entry : element.getAsJsonArray()) {
+                rewriteItems(entry, fromItem, toTag);
+            }
+        } else if (element.isJsonObject()) {
+            JsonObject object = element.getAsJsonObject();
+            if (fromItem != null && fromItem.equals(stringValue(object.get("item")))) {
+                object.remove("item");
+                object.addProperty("tag", toTag);
+            }
+            object.entrySet().forEach(entry -> {
+                if (!OUTPUT_KEYS.contains(entry.getKey()) && !NON_INGREDIENT_KEYS.contains(entry.getKey())) {
+                    rewriteItems(entry.getValue(), fromItem, toTag);
+                }
+            });
+        }
+    }
+
+    private static void overrideCount(JsonObject recipe, RecipeInfo original, int count, boolean modern) {
+        for (var entry : recipe.entrySet()) {
+            if (!OUTPUT_KEYS.contains(entry.getKey())) {
+                continue;
+            }
+            JsonElement value = entry.getValue();
+            if (value.isJsonObject()) {
+                value.getAsJsonObject().addProperty("count", count);
+                return;
+            }
+            if (value.isJsonArray()) {
+                JsonObject stack = primaryStack(value.getAsJsonArray(), original.resultItem());
+                if (stack != null) {
+                    stack.addProperty("count", count);
+                    return;
+                }
+            }
+            String item = stringValue(value);
+            if (item != null) {
+                if (!modern && "minecraft:stonecutting".equals(original.type())) {
+                    recipe.addProperty("count", count);
+                } else {
+                    recipe.add(entry.getKey(), stack(item, count, modern));
+                }
+                return;
+            }
+        }
+        throw new IllegalArgumentException("Cannot override the output count for recipe " + original.id());
+    }
+
+    private static JsonObject primaryStack(JsonArray outputs, String resultItem) {
+        JsonObject first = null;
+        for (JsonElement value : outputs) {
+            if (value.isJsonObject()) {
+                JsonObject stack = value.getAsJsonObject();
+                if (stack.has("fluid") || stack.has("amount")) {
+                    continue;
+                }
+                String item = outputItem(stack);
+                if (item != null) {
+                    if (item.equals(resultItem)) {
+                        return stack;
+                    }
+                    if (first == null) {
+                        first = stack;
+                    }
+                }
+            }
+        }
+        return first;
+    }
+
+    private static String outputItem(JsonObject stack) {
+        if (stack.has("id")) {
+            return stringValue(stack.get("id"));
+        }
+        JsonElement item = stack.get("item");
+        // Create 6 still accepts the older wrapper with a nested single-item stack.
+        return item != null && item.isJsonObject()
+                ? stringValue(item.getAsJsonObject().get("id"))
+                : stringValue(item);
+    }
+
+    private static JsonObject shapeless(PatchPlan.CustomConversion conversion, boolean modern) {
+        checkCount(conversion.outputCount());
+        JsonObject ingredient = new JsonObject();
+        ingredient.addProperty("item", conversion.inputItem());
+        JsonArray ingredients = new JsonArray();
+        ingredients.add(ingredient);
+        JsonObject recipe = new JsonObject();
+        recipe.addProperty("type", "minecraft:crafting_shapeless");
+        recipe.add("ingredients", ingredients);
+        recipe.add("result", stack(conversion.outputItem(), conversion.outputCount(), modern));
+        return recipe;
+    }
+
+    private static JsonObject stack(String item, int count, boolean modern) {
+        JsonObject stack = new JsonObject();
+        stack.addProperty(modern ? "id" : "item", item);
+        stack.addProperty("count", count);
+        return stack;
+    }
+
+    static void checkCount(int count) {
+        if (count < 1) {
+            throw new IllegalArgumentException("Output count must be positive");
+        }
+    }
+
+    static String withoutTagPrefix(String id) {
+        if (id == null || id.isBlank()) {
+            throw new IllegalArgumentException("Missing tag ID");
+        }
+        return id.startsWith("#") ? id.substring(1) : id;
+    }
+
+    private static String stringValue(JsonElement element) {
+        return element != null && element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()
+                ? element.getAsString() : null;
+    }
+
+    private static String resourceFile(String id, String directory) {
+        if (id == null) {
+            throw new IllegalArgumentException("Missing resource ID");
+        }
+        int separator = id.indexOf(':');
+        String namespace = separator < 0 ? "minecraft" : id.substring(0, separator);
+        String path = id.substring(separator + 1);
+        if (!NAMESPACE.matcher(namespace).matches() || namespace.equals(".") || namespace.equals("..")
+                || !RESOURCE_PATH.matcher(path).matches()
+                || Arrays.stream(path.split("/")).anyMatch(part -> part.equals(".") || part.equals(".."))) {
+            throw new IllegalArgumentException("Invalid resource ID " + id);
+        }
+        return "data/" + namespace + "/" + directory + "/" + path + ".json";
+    }
+
+    private static String json(JsonObject object) {
+        return JSON.toJson(object) + "\n";
+    }
+
+    public static void writeToDirectory(Path dir, Map<String, String> files) throws IOException {
+        Path root = Files.createDirectories(dir).toRealPath();
+        Map<Path, String> targets = new LinkedHashMap<>();
+        for (var entry : files.entrySet()) {
+            Path relative = Path.of(entry.getKey());
+            if (relative.isAbsolute() || relative.normalize().toString().isEmpty()
+                    || relative.normalize().startsWith("..") || !relative.equals(relative.normalize())) {
+                throw new IllegalArgumentException("Invalid datapack file path " + entry.getKey());
+            }
+            Path target = root.resolve(relative);
+            for (Path path = target; !path.equals(root); path = path.getParent()) {
+                if (Files.isSymbolicLink(path)) {
+                    throw new IOException("Datapack path contains a symbolic link " + path);
+                }
+            }
+            if (targets.putIfAbsent(target, entry.getValue()) != null) {
+                throw new IllegalArgumentException("Multiple files target " + target);
+            }
+        }
+        for (var entry : targets.entrySet()) {
+            Path target = entry.getKey();
+            Files.createDirectories(target.getParent());
+            Path temporary = Files.createTempFile(target.getParent(), ".matchpatch-", ".tmp");
+            try {
+                Files.writeString(temporary, entry.getValue());
+                try {
+                    Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException ignored) {
+                    Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(temporary);
+            }
+        }
+    }
+}

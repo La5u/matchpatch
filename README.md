@@ -1,8 +1,8 @@
-# CompatLens
+# Match & Patch
 
 A Minecraft modpack compatibility auditor & bulk-wiring workbench for **Minecraft 1.20.1 (Forge)** and **Minecraft 1.21.1 (NeoForge)**.
 
-Install the mod, run `/compatlens` in-game, and open the local web UI in your browser to automatically find and fix cross-mod compatibility gaps without writing KubeJS or JSON by hand.
+Install the mod, run `/matchpatch` in-game, and open the local web UI in your browser to automatically find and fix cross-mod compatibility gaps without writing KubeJS or JSON by hand.
 
 ## What It Detects
 
@@ -14,19 +14,20 @@ Install the mod, run `/compatlens` in-game, and open the local web UI in your br
 ## In-Game Usage
 
 Drop the JAR for your Minecraft version into `mods/`:
-- **Forge 1.20.1:** `forge-1.20.1/build/libs/compatlens-forge-1.20.1-0.1.0.jar`
-- **NeoForge 1.21.1:** `neoforge-1.21.1/build/libs/compatlens-neoforge-1.21.1-0.1.0.jar`
+- **Forge 1.20.1:** `forge-1.20.1/build/libs/matchpatch-forge-1.20.1-0.1.0.jar`
+- **NeoForge 1.21.1:** `neoforge-1.21.1/build/libs/matchpatch-neoforge-1.21.1-0.1.0.jar`
 
-Commands (operator level 2):
-- `/compatlens` or `/compatlens open` — Scans live registries, starts the local web UI on `http://127.0.0.1:18472/`, and prints a clickable link in chat.
-- `/compatlens status` — Shows active URL and gap summary counts.
-- `/compatlens stop` — Stops the embedded HTTP server.
+Both `/matchpatch` and its alias `/mp` require operator level 2 and accept the same subcommands.
 
-From the web UI, review findings with checkboxes, tweak proportions/conversions, preview the generated **Datapack** (version-aware: `pack_format 15` plural paths for 1.20.1, `pack_format 48` singular paths for 1.21.1) or **KubeJS** script, and click **Apply & /reload in Minecraft**. Once exported, you can even remove CompatLens from the server—the generated datapack/KubeJS script has zero runtime dependency.
+- `/matchpatch` or `/matchpatch open` — Scans live registries, starts the local web UI on `http://127.0.0.1:18472/`, and prints a clickable link in chat.
+- `/matchpatch status` — Shows active URL and gap summary counts.
+- `/matchpatch stop` — Stops the embedded HTTP server.
+
+From the web UI, review findings with checkboxes, tweak proportions/conversions, preview the generated **Datapack** (version-aware: `pack_format 15` plural paths for 1.20.1, `pack_format 48` singular paths for 1.21.1) or **KubeJS** script, and click **Apply & /reload in Minecraft**. Once exported, you can even remove Match & Patch from the server—the generated datapack/KubeJS script has zero runtime dependency.
 
 ## Repository Layout
 
-- `core/` — Pure Java 17 analyzer, exporters, embedded HTTP server, and 27 JUnit 5 tests.
+- `core/` — Pure Java 17 analyzer, exporters, embedded HTTP server, and JUnit 5 tests.
 - `web/` — React 18 + TypeScript + Vite triage UI (also runs standalone in Demo Mode via `npm run dev`).
 - `forge-1.20.1/` — Thin Minecraft 1.20.1 Forge bridge (JDK 17).
 - `neoforge-1.21.1/` — Thin Minecraft 1.21.1 NeoForge bridge (JDK 21).
@@ -38,11 +39,11 @@ From the web UI, review findings with checkboxes, tweak proportions/conversions,
 cd web && npm install && npm run build
 
 # 2. Test core
-cd ../core && gradle test
+cd ../core && GRADLE_OPTS='-Xmx2g' gradle test --no-daemon
 
 # 3. Build Forge 1.20.1 mod (JDK 17)
-cd ../forge-1.20.1 && gradle build
+cd ../forge-1.20.1 && GRADLE_OPTS='-Xmx2g' gradle build --no-daemon
 
 # 4. Build NeoForge 1.21.1 mod (JDK 21)
-cd ../neoforge-1.21.1 && gradle build
+cd ../neoforge-1.21.1 && GRADLE_OPTS='-Xmx2g' gradle build --no-daemon
 ```

@@ -2,7 +2,7 @@ plugins {
     id 'java-library'
 }
 
-group = 'dev.lasu.compatlens'
+group = 'dev.lasu.matchpatch'
 
 java {
     toolchain {

@@ -3,7 +3,7 @@ plugins {
     id 'net.neoforged.moddev' version '2.0.+'
 }
 
-group = 'dev.lasu.compatlens'
+group = 'dev.lasu.matchpatch'
 version = '0.1.0'
 
 java {
@@ -15,7 +15,7 @@ java {
 neoForge {
     version = '21.1.72'
     mods {
-        compatlens {
+        matchpatch {
             sourceSet sourceSets.main
         }
     }
@@ -30,12 +30,12 @@ configurations {
 }
 
 dependencies {
-    bundledCore 'dev.lasu.compatlens:compatlens-core'
+    bundledCore 'dev.lasu.matchpatch:matchpatch-core'
 }
 
 tasks.named('processResources') {
     from('../web/dist') {
-        into 'assets/compatlens/web'
+        into 'assets/matchpatch/web'
     }
 }
 
@@ -43,7 +43,7 @@ tasks.named('jar') {
     from(configurations.bundledCore.elements.map { files ->
         files.collect { zipTree(it.asFile) }
     }) {
-        include 'dev/lasu/compatlens/core/**'
+        include 'dev/lasu/matchpatch/core/**'
     }
     manifest {
         attributes 'Implementation-Version': project.version

@@ -1,0 +1,81 @@
+package dev.lasu.matchpatch.core.analyze;
+
+import dev.lasu.matchpatch.core.model.ItemInfo;
+import dev.lasu.matchpatch.core.model.RegistrySnapshot;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class WoodMatrixDetectorTest {
+    @Test
+    void distinguishesWoodFamiliesFromDecoratedPlanksAndPlankSubstitutes() {
+        var result = detect(List.of(
+                block("minecraft:acacia_planks", "Acacia Planks"),
+                block("quark:vertical_acacia_planks", "Vertical Acacia Planks"),
+                block("chipped:boxed_acacia_planks", "Boxed Acacia Planks"),
+                block("regions_unexplored:black_painted_planks", "Black Painted Planks"),
+                block("regions_unexplored:blue_bioshroom_planks", "Blue Bioshroom Planks"),
+                block("securitycraft:reinforced_acacia_planks", "Reinforced Acacia Planks"),
+                block("securitycraft:reinforced_acacia_log", "Reinforced Acacia Log"),
+                block("createdieselgenerators:chip_wood_block", "Chip Wood Block"),
+                block("alexsmobs:purpur_planks", "Purpur Planks"),
+                block("iceandfire:dreadwood_planks", "Dreadwood Planks"),
+                block("iceandfire:dreadwood_log", "Dreadwood Log"),
+                block("irons_spellbooks:wisewood_planks", "Wisewood Planks"),
+                block("irons_spellbooks:wisewood_bookshelf", "Wisewood Bookshelf")
+        ), Map.of(
+                "minecraft:planks", List.of("quark:vertical_acacia_planks", "#chipped:acacia_planks",
+                        "regions_unexplored:black_painted_planks", "regions_unexplored:blue_bioshroom_planks",
+                        "createdieselgenerators:chip_wood_block"),
+                "chipped:acacia_planks", List.of("minecraft:acacia_planks", "chipped:boxed_acacia_planks")
+        ));
+        assertEquals(List.of("iceandfire:dreadwood", "irons_spellbooks:wisewood", "minecraft:acacia",
+                        "regions_unexplored:blue_bioshroom"),
+                result.woodSets().stream().map(WoodMatrix.WoodSet::woodId).toList());
+    }
+
+    @Test
+    void requiresTwoFurnitureBlocksWithRecognizedWood() {
+        var result = detect(List.of(
+                block("minecraft:oak_planks", "Oak Planks"),
+                block("another_furniture:oak_chair", "Oak Chair"),
+                block("another_furniture:oak_bench", "Oak Bench"),
+                block("alexsmobs:end_pirate_door", "End Pirate's Door"),
+                block("alexsmobs:transmutation_table", "Transmutation Table"),
+                block("one_off:oak_chair", "Oak Chair"),
+                block("one_off:iron_chair", "Iron Chair"),
+                item("one_off:oak_table_upgrade", "Oak Table Upgrade", false),
+                item("sophisticatedbackpacks:chipped/loom_table_upgrade", "Chipped Loom Table Upgrade", false),
+                item("sophisticatedbackpacks:chipped/mason_table_upgrade", "Chipped Mason Table Upgrade", false)
+        ), Map.of());
+        assertEquals(List.of("another_furniture"), result.decorMods().stream().map(WoodMatrix.DecorMod::modId).toList());
+        assertEquals(Map.of("minecraft:oak", Map.of("another_furniture", 2)), result.coverage());
+    }
+
+    @Test
+    void countsWoodenTrapdoorsAsWoodDecor() {
+        var result = detect(List.of(
+                block("minecraft:birch_planks", "Birch Planks"),
+                block("minecraft:spruce_planks", "Spruce Planks"),
+                block("chipped:airy_birch_trapdoor", "Airy Birch Trapdoor"),
+                block("chipped:airy_spruce_trapdoor", "Airy Spruce Trapdoor")
+        ), Map.of());
+        assertEquals(Map.of("minecraft:birch", Map.of("chipped", 1),
+                "minecraft:spruce", Map.of("chipped", 1)), result.coverage());
+    }
+
+    private static WoodMatrix detect(List<ItemInfo> items, Map<String, List<String>> tags) {
+        return WoodMatrixDetector.detect(new RegistrySnapshot("1.20.1", "forge", "forge", "",
+                List.of(), items, tags, List.of()));
+    }
+
+    private static ItemInfo block(String id, String name) {
+        return item(id, name, true);
+    }
+
+    private static ItemInfo item(String id, String name, boolean block) {
+        return new ItemInfo(id, id.substring(0, id.indexOf(':')), name, false, 0, 0, block, List.of());
+    }
+}

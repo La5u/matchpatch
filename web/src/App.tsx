@@ -9,7 +9,7 @@ import type { PreviewState } from './Preview'
 import { CoverageTable, DuplicateTable, isPositiveInteger, isResourceId, RecipeTable, UntaggedTable } from './Triage'
 import type { AuditReport, ExportFormat, HealthResponse, PatchPlan } from './types'
 
-const PACK_NAME = 'compatlens_generated'
+const PACK_NAME = 'matchpatch_generated'
 
 const panels = [
   { id: 'untagged', icon: '◇', title: 'Untagged Lookalikes', description: 'Approve shared item tags for modded items that fit the same category.' },
@@ -261,7 +261,7 @@ export default function App() {
 
   return <>
     <header className="app-header">
-      <div className="brand"><span className="brand-mark" aria-hidden="true"><i /><i /><i /></span><span>Compat<span>Lens</span></span></div>
+      <div className="brand"><span className="brand-mark" aria-hidden="true"><i /><i /><i /></span><span>Match &amp; <span>Patch</span></span></div>
       {connection.mode === 'live' && <span className="connection-badge live">
         <i aria-hidden="true" /> Connected to Minecraft ({connection.health.mcVersion} {connection.health.loader})
       </span>}

@@ -1,18 +1,18 @@
-# CompatLens Architecture & Data Contract
+# Match & Patch Architecture & Data Contract
 
-**Mod ID:** `compatlens`
-**Package:** `dev.lasu.compatlens`
+**Mod ID:** `matchpatch`
+**Package:** `dev.lasu.matchpatch`
 **Supported Targets:** Minecraft `1.20.1` (Forge) & Minecraft `1.21.1` (NeoForge)
 **Model:** Hybrid — thin in-game bridge mod + embedded HTTP server + bundled static Web UI.
 
 ## Modules
 
 1. `core/` — Pure Java 17 (zero Minecraft deps). Models, 4 gap detectors, Datapack & KubeJS exporters, embedded `com.sun.net.httpserver.HttpServer`.
-2. `web/` — React 18 + TypeScript + Vite static SPA. Built into `web/dist/` and bundled into mod JARs at `assets/compatlens/web/`.
+2. `web/` — React 18 + TypeScript + Vite static SPA. Built into `web/dist/` and bundled into mod JARs at `assets/matchpatch/web/`.
 3. `forge-1.20.1/` — Thin Forge 1.20.1 mod (JDK 17). Extracts live registries, hosts `CompatHttpServer`, applies datapack/KubeJS & runs `/reload`.
 4. `neoforge-1.21.1/` — Thin NeoForge 1.21.1 mod (JDK 21). Same bridge for 1.21.1 (`DataComponents.FOOD`, `pack_format: 48`, singular `tags/item` & `recipe`).
 
-## Core Data Models (`dev.lasu.compatlens.core.model`)
+## Core Data Models (`dev.lasu.matchpatch.core.model`)
 
 ### `RegistrySnapshot`
 ```json
@@ -56,7 +56,7 @@
 ```
 Note: `tagNamespace` is `"forge"` for 1.20.1 Forge and `"c"` for 1.21.1 NeoForge.
 
-## Gap Detectors (`dev.lasu.compatlens.core.analyze`)
+## Gap Detectors (`dev.lasu.matchpatch.core.analyze`)
 
 ### `AuditReport`
 ```json
@@ -132,12 +132,12 @@ Note: `tagNamespace` is `"forge"` for 1.20.1 Forge and `"c"` for 1.21.1 NeoForge
 }
 ```
 
-## Patch Plan (`dev.lasu.compatlens.core.export.PatchPlan`)
+## Patch Plan (`dev.lasu.matchpatch.core.export.PatchPlan`)
 ```json
 {
   "mcVersion": "1.20.1",
   "loader": "forge",
-  "packName": "compatlens_generated",
+  "packName": "matchpatch_generated",
   "tagAdditions": [
     { "tag": "forge:raw_fishes", "items": ["aquaculture:atlantic_cod", "tide:trout"] }
   ],
@@ -151,7 +151,7 @@ Note: `tagNamespace` is `"forge"` for 1.20.1 Forge and `"c"` for 1.21.1 NeoForge
   ],
   "customConversions": [
     {
-      "id": "compatlens:fillet_big_fish",
+      "id": "matchpatch:fillet_big_fish",
       "inputItem": "aquaculture:muskellunge",
       "outputItem": "farmersdelight:cod_slice",
       "outputCount": 4
@@ -161,10 +161,10 @@ Note: `tagNamespace` is `"forge"` for 1.20.1 Forge and `"c"` for 1.21.1 NeoForge
 ```
 
 ## HTTP API (`CompatHttpServer`)
-- `GET /` and `GET /assets/*` — Serves static Web UI from classpath `assets/compatlens/web/`
+- `GET /` and `GET /assets/*` — Serves static Web UI from classpath `assets/matchpatch/web/`
 - `GET /api/health` — `{ "status": "ok", "mcVersion": "...", "loader": "...", "canApply": true }`
 - `GET /api/snapshot` — Full `RegistrySnapshot` JSON
 - `GET /api/audit` — Full `AuditReport` JSON
 - `POST /api/preview/datapack` — Body: `PatchPlan` -> Returns `{ "files": { "pack.mcmeta": "...", "data/...": "..." } }`
-- `POST /api/preview/kubejs` — Body: `PatchPlan` -> Returns `{ "filename": "kubejs/server_scripts/compatlens_generated.js", "content": "..." }`
+- `POST /api/preview/kubejs` — Body: `PatchPlan` -> Returns `{ "filename": "kubejs/server_scripts/matchpatch_generated.js", "content": "..." }`
 - `POST /api/apply` — Body: `{ "format": "datapack" | "kubejs", "plan": PatchPlan }` -> Writes files to disk and triggers `/reload` via callback -> Returns `{ "ok": true, "writtenFiles": [...], "reloaded": true }`

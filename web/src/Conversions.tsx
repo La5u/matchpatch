@@ -39,10 +39,10 @@ export default function Conversions({ conversions, onChange, demo }: {
         return
       }
       const recipePath = `${inputItem.replace(/[:/]/g, '_')}_to_${outputItem.replace(/[:/]/g, '_')}`
-      let id = editing ?? `compatlens:${recipePath}`
+      let id = editing ?? `matchpatch:${recipePath}`
       let suffix = 2
       while (!editing && conversions.some(conversion => conversion.id === id)) {
-        id = `compatlens:${recipePath}_${suffix++}`
+        id = `matchpatch:${recipePath}_${suffix++}`
       }
       const conversion = { id, inputItem, outputItem, outputCount }
       onChange(editing

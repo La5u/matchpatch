@@ -14,7 +14,7 @@ plugins {
 
 apply plugin: 'net.minecraftforge.gradle'
 
-group = 'dev.lasu.compatlens'
+group = 'dev.lasu.matchpatch'
 version = '0.1.0'
 
 java {
@@ -37,14 +37,14 @@ configurations {
 
 dependencies {
     minecraft 'net.minecraftforge:forge:1.20.1-47.3.0'
-    bundledCore 'dev.lasu.compatlens:compatlens-core'
+    bundledCore 'dev.lasu.matchpatch:matchpatch-core'
 }
 
 tasks.named('processResources') {
     def webDist = file('../web/dist')
     if (webDist.isDirectory()) {
         from(webDist) {
-            into 'assets/compatlens/web'
+            into 'assets/matchpatch/web'
         }
     }
 }
@@ -52,7 +52,7 @@ tasks.named('processResources') {
 tasks.named('jar') {
     inputs.files(configurations.bundledCore)
     from({ configurations.bundledCore.collect { zipTree(it) } }) {
-        include 'dev/lasu/compatlens/core/**'
+        include 'dev/lasu/matchpatch/core/**'
     }
     finalizedBy 'reobfJar'
 }
