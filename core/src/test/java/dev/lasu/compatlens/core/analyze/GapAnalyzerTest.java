@@ -114,7 +114,7 @@ class GapAnalyzerTest {
                 item("forest:morel", "Morel", true),
                 item("farm:milk_bottle", "Milk Bottle", false),
                 item("farm:wheat", "Wheat", false),
-                item("forest:redwood_planks", "Redwood Planks", true),
+                item("forest:redwood_planks", "Redwood Planks", true, "minecraft:planks"),
                 item("farm:duck_egg", "Duck Egg", false),
                 food("farm:turnip", "Turnip", 1),
                 food("farm:pear", "Pear", 2)

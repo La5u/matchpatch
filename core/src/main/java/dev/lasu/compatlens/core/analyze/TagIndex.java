@@ -4,16 +4,19 @@ import dev.lasu.compatlens.core.model.ItemInfo;
 import dev.lasu.compatlens.core.model.RegistrySnapshot;
 import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 
 final class TagIndex {
+    private final Set<String> itemIds = new HashSet<>();
     private final Map<String, Set<String>> itemTags = new HashMap<>();
 
     TagIndex(RegistrySnapshot snapshot) {
         Map<String, Set<String>> parentTags = new HashMap<>();
         for (ItemInfo item : snapshot.items()) {
+            itemIds.add(item.id());
             for (String tag : item.tags()) {
                 add(item.id(), stripHash(tag));
             }
@@ -41,6 +44,10 @@ final class TagIndex {
                 }
             });
         }
+    }
+
+    Set<String> itemIds() {
+        return itemIds;
     }
 
     Set<String> tags(String itemId) {

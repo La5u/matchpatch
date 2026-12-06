@@ -28,7 +28,7 @@ enum IngredientCategory {
             "cheeses?|cheddar|gouda|brie|mozzarella|parmesan|ricotta", "cheeses", "cheese"),
     DOUGH("dough", "dough", "foods/dough", "dough", "doughs", "dough"),
     PLANK("plank", "minecraft:planks", "minecraft:planks", "a^", "planks"),
-    LOG("log", "minecraft:logs", "minecraft:logs", "a^", "logs", "stripped_logs"),
+    LOG("log", "minecraft:logs", "minecraft:logs", "a^", "logs", "stripped_logs", "stripped_wood"),
     RAW_MEAT("raw_meat", "raw_meat", "foods/raw_meat",
             "meats?|beef|pork(?:chops?)?|mutton|venison|chicken|rabbit|turkey|duck|"
                     + "boar|bacon|lamb|chevon|goat|bison|bear|frog|sausage",
@@ -75,6 +75,10 @@ enum IngredientCategory {
 
     boolean nameMatches(String name) {
         return this.name.matcher(name).find();
+    }
+
+    boolean wholeNameMatches(String name) {
+        return this.name.matcher(name).matches();
     }
 
     String matchingTag(Set<String> tags) {

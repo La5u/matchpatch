@@ -4,11 +4,13 @@ import dev.lasu.compatlens.core.model.ItemInfo;
 import dev.lasu.compatlens.core.model.RegistrySnapshot;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 
 import static dev.lasu.compatlens.core.analyze.IngredientCategory.*;
 
@@ -27,8 +29,14 @@ public final class DuplicateNameDetector {
             "all", "all_items", "item", "items", "food", "foods", "edible", "ingredients",
             "crop", "crops", "cooking_ingredients", "produce", "animal_foods", "drinks",
             "blocks", "storage_blocks", "materials", "tools", "armor", "decorations", "furniture",
-            "seeds", "flowers", "planks", "logs", "logs_that_burn", "leaves", "saplings"
+            "seeds", "flowers", "planks", "logs", "logs_that_burn", "leaves", "saplings",
+            "fruits", "vegetables", "grains"
     );
+    private static final Set<String> AMBIGUOUS_NAMES = Set.of(
+            "key", "icon", "frame", "bucket", "hammer", "chisel", "straw", "spell_book", "stove", "radio"
+    );
+    private static final Pattern HOST_SPECIFIC = ItemNames.tokens("spawn_eggs?|upgrades?");
+    private static final Pattern DISC_ID = Pattern.compile("^music_disc_|_disc$");
     private static final Set<String> CROPS = Set.of("corn", "onion", "tomato", "rice");
 
     public static List<DuplicateGroup> detect(RegistrySnapshot snapshot) {
@@ -36,32 +44,50 @@ public final class DuplicateNameDetector {
     }
 
     static List<DuplicateGroup> detect(RegistrySnapshot snapshot, TagIndex index) {
-        Map<String, List<ItemInfo>> byName = new TreeMap<>();
+        Map<String, Map<Boolean, List<ItemInfo>>> byName = new TreeMap<>();
         for (ItemInfo item : snapshot.items()) {
             if (ItemNames.modded(item)) {
                 String name = duplicateName(item);
-                if (!name.isEmpty()) {
-                    byName.computeIfAbsent(name, key -> new ArrayList<>()).add(item);
+                String path = ItemNames.basename(item.id());
+                if (!name.isEmpty() && !AMBIGUOUS_NAMES.contains(name)
+                        && !HOST_SPECIFIC.matcher(name).find()
+                        && !HOST_SPECIFIC.matcher(path).find()
+                        && !DISC_ID.matcher(path).find()
+                        && !index.tags(item.id()).contains("minecraft:music_discs")) {
+                    boolean block = item.isBlockItem() && !item.isFood();
+                    byName.computeIfAbsent(name, key -> new HashMap<>())
+                            .computeIfAbsent(block, key -> new ArrayList<>()).add(item);
                 }
             }
         }
 
+        Map<String, Integer> tagSizes = new HashMap<>();
+        for (String id : index.taggedItems()) {
+            for (String tag : index.tags(id)) {
+                tagSizes.merge(tag, 1, Integer::sum);
+            }
+        }
         var groups = new ArrayList<DuplicateGroup>();
-        byName.forEach((name, items) -> {
-            if (items.stream().map(ItemInfo::modId).distinct().limit(2).count() < 2) {
+        byName.forEach((name, types) -> {
+            var candidates = types.values().stream()
+                    .filter(items -> items.stream().map(ItemInfo::modId).distinct().limit(2).count() == 2)
+                    .toList();
+            // Two different forms with viable groups would require distinct suggested tags.
+            if (candidates.size() != 1) {
                 return;
             }
+            List<ItemInfo> items = candidates.get(0);
             Set<String> sharedTags = new TreeSet<>(index.tags(items.get(0).id()));
             for (int i = 1; i < items.size() && !sharedTags.isEmpty(); i++) {
                 sharedTags.retainAll(index.tags(items.get(i).id()));
             }
-            if (sharedTags.stream().allMatch(DuplicateNameDetector::isGeneric)) {
+            if (sharedTags.stream().noneMatch(tag -> isSpecific(tag, name, items.size(), tagSizes))) {
                 List<DuplicateGroup.Item> members = items.stream()
                         .sorted(Comparator.comparing(ItemInfo::id))
                         .map(item -> new DuplicateGroup.Item(item.id(), item.modId(), item.displayName()))
                         .toList();
                 groups.add(new DuplicateGroup("dup:" + name, name,
-                        suggestedTag(name, snapshot.tagNamespace()), members, List.copyOf(sharedTags)));
+                        suggestedTag(name, snapshot.tagNamespace(), items, index), members, List.copyOf(sharedTags)));
             }
         });
         return List.copyOf(groups);
@@ -77,18 +103,34 @@ public final class DuplicateNameDetector {
         return NAME_ALIASES.getOrDefault(display, display);
     }
 
-    private static boolean isGeneric(String tag) {
-        return GENERIC_TAGS.contains(ItemNames.basename(tag));
+    private static boolean isSpecific(String tag, String name, int groupSize, Map<String, Integer> tagSizes) {
+        String leaf = ItemNames.basename(tag);
+        if (GENERIC_TAGS.contains(leaf)) {
+            return false;
+        }
+        // A shared gameplay tag can span many unrelated items, such as Quark's seed pouch contents.
+        if (tagSizes.get(tag) == groupSize || leaf.equals(name) || leaf.equals(name + "s")) {
+            return true;
+        }
+        String path = ItemNames.path(tag);
+        int separator = path.lastIndexOf('/');
+        if (separator < 0) {
+            return false;
+        }
+        String family = ItemNames.basename(path.substring(0, separator));
+        return family.endsWith("s") && name.equals(leaf + "_" + family.substring(0, family.length() - 1));
     }
 
-    private static String suggestedTag(String name, String namespace) {
+    private static String suggestedTag(String name, String namespace, List<ItemInfo> items, TagIndex index) {
+        String cropTag = namespace + ":crops/" + name;
         return switch (name) {
             case "flour" -> FLOUR.tag(namespace);
             case "salt" -> SALT.tag(namespace);
             case "cheese" -> CHEESE.tag(namespace);
             case "dough" -> DOUGH.tag(namespace);
             case "butter" -> namespace + (namespace.equals("c") ? ":foods/butter" : ":butter");
-            default -> namespace + (CROPS.contains(name) ? ":crops/" : ":") + name.replaceAll("[^a-z0-9_]", "");
+            default -> CROPS.contains(name) || items.stream().anyMatch(item -> index.tags(item.id()).contains(cropTag))
+                    ? cropTag : namespace + ":" + name.replaceAll("[^a-z0-9_]", "");
         };
     }
 }

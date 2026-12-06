@@ -18,7 +18,7 @@ public final class UntaggedLookalikeDetector {
                 continue;
             }
             var tags = index.tags(item.id());
-            var match = IngredientClassifier.classify(item, tags);
+            var match = IngredientClassifier.classify(item, tags, index.itemIds());
             if (match == null || switch (match.category()) {
                 case WHEAT, EGG, SUGAR -> true;
                 default -> false;
