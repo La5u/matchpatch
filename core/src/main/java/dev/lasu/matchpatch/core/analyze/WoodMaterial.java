@@ -1,13 +1,15 @@
 package dev.lasu.matchpatch.core.analyze;
 
 import dev.lasu.matchpatch.core.model.ItemInfo;
+import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 final class WoodMaterial {
     private static final Pattern PLANK = Pattern.compile("^(.+)_planks?$");
-    private static final Pattern LOG = Pattern.compile("^(?:stripped_)?(.+?)_(?:logs?|stems?|hyphae|wood)$");
-    private static final Set<String> LOG_SUFFIXES = Set.of("_log", "_stem", "_hyphae", "_wood");
+    private static final List<String> LOG_FORMS = List.of("log", "logs", "stem", "stems", "hyphae", "wood");
+    private static final Pattern LOG = Pattern.compile(
+            "^(?:stripped_)?(.+?)_(?:" + String.join("|", LOG_FORMS) + ")$");
 
     private WoodMaterial() {}
 
@@ -33,8 +35,14 @@ final class WoodMaterial {
             return false;
         }
         String base = sibling(item, family);
-        return LOG_SUFFIXES.stream().anyMatch(suffix -> itemIds.contains(base + suffix))
+        String strippedBase = sibling(item, "stripped_" + family);
+        return (family.equals("bamboo") && hasSiblingForm(itemIds, base, strippedBase, "block"))
+                || LOG_FORMS.stream().anyMatch(form -> hasSiblingForm(itemIds, base, strippedBase, form))
                 || (itemIds.contains(base + "_bookshelf") && itemIds.contains(base + "_chiseled_bookshelf"));
+    }
+
+    private static boolean hasSiblingForm(Set<String> itemIds, String base, String strippedBase, String form) {
+        return itemIds.contains(base + "_" + form) || itemIds.contains(strippedBase + "_" + form);
     }
 
     static boolean looksLikeLog(ItemInfo item, Set<String> tags, Set<String> itemIds) {
@@ -42,8 +50,11 @@ final class WoodMaterial {
             return false;
         }
         String family = logFamily(ItemNames.basename(item.id()));
-        return family != null && !isVariant(family, tags)
-                && itemIds.contains(sibling(item, family) + "_planks");
+        if (family == null || isVariant(family, tags)) {
+            return false;
+        }
+        String base = sibling(item, family);
+        return itemIds.contains(base + "_planks") || itemIds.contains(base + "_plank");
     }
 
     private static boolean isVariant(String family, Set<String> tags) {

@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import static dev.lasu.matchpatch.core.analyze.IngredientCategory.*;
 
@@ -29,13 +30,28 @@ public final class HardcodedVanillaDetector {
     private static final Pattern SPECIES_PROCESSING = ItemNames.tokens("mincer|cutting|chopping_board");
     private static final Pattern BACKPACK_RECIPE = ItemNames.tokens("backpack");
     private static final Pattern MILK_BOTTLING = ItemNames.tokens("milk_(?:bottle|jar)|(?:bottle|jar)_of_milk");
+    private static final Pattern WOOL_NAME = Pattern.compile(
+            "(?:white|orange|magenta|light_blue|yellow|lime|pink|gray|light_gray|cyan|purple|blue|brown|green|red|black)_wool");
 
     public static List<HardcodedRecipeFinding> detect(RegistrySnapshot snapshot) {
         return detect(snapshot, new TagIndex(snapshot));
     }
 
     static List<HardcodedRecipeFinding> detect(RegistrySnapshot snapshot, TagIndex index) {
-        var substitutes = findSubstitutes(snapshot, index);
+        var metadata = new HashMap<String, ItemInfo>();
+        snapshot.items().forEach(item -> metadata.put(item.id(), item));
+        var substitutes = findSubstitutes(snapshot, index, metadata);
+        var unsafeTags = unsafeMaterialTags(snapshot.tagNamespace(), index, metadata);
+        var stoneUtilityMembers = new HashMap<String, Set<String>>();
+        for (String id : index.taggedItems()) {
+            if (!id.startsWith("minecraft:")) {
+                for (String tag : List.of("minecraft:stone_crafting_materials", "minecraft:stone_tool_materials")) {
+                    if (index.tags(id).contains(tag)) {
+                        stoneUtilityMembers.computeIfAbsent(tag, key -> new HashSet<>()).add(id);
+                    }
+                }
+            }
+        }
         var findings = new ArrayList<HardcodedRecipeFinding>();
         for (RecipeInfo recipe : snapshot.recipes()) {
             if ("minecraft".equals(recipe.modId()) || recipe.id().startsWith("minecraft:")) {
@@ -53,12 +69,31 @@ public final class HardcodedVanillaDetector {
                 if (category == null) {
                     continue;
                 }
+                if (preservesIngredientIdentity(recipe, ingredient, category)) {
+                    continue;
+                }
+                String tag = MaterialForms.tag(category, snapshot.tagNamespace(), ingredient);
                 Set<String> alternatives = substitutes.getOrDefault(category, Set.of());
-                if (!alternatives.isEmpty()
-                        && !preservesIngredientIdentity(recipe, ingredient, category)
-                        && !alreadyAcceptsAlternatives(slots, ingredient, category.tag(snapshot.tagNamespace()),
+                if (category == DEEPSLATE && MaterialForms.isCobbled(ingredient)) {
+                    String utilityTag = MaterialRecipeRules.deepslateUtilityTag(recipe);
+                    if (stoneUtilityMembers.containsKey(utilityTag)) {
+                        tag = utilityTag;
+                        alternatives = stoneUtilityMembers.get(tag);
+                    } else {
+                        alternatives = alternatives.stream().filter(MaterialForms::isCobbled)
+                                .collect(Collectors.toSet());
+                        if (!"c".equals(snapshot.tagNamespace())) {
+                            tag = utilityTag;
+                        }
+                    }
+                } else if (category == DEEPSLATE) {
+                    alternatives = alternatives.stream().filter(id -> !MaterialForms.isCobbled(id))
+                            .collect(Collectors.toSet());
+                }
+                if (!alternatives.isEmpty() && !unsafeTags.contains(tag)
+                        && !alreadyAcceptsAlternatives(slots, ingredient, tag,
                                 alternatives, index)) {
-                    findings.add(finding(snapshot.tagNamespace(), recipe, ingredient, category, alternatives.size()));
+                    findings.add(finding(tag, recipe, ingredient, category, alternatives.size()));
                 }
             }
         }
@@ -71,6 +106,10 @@ public final class HardcodedVanillaDetector {
         String source = ItemNames.path(ingredient);
         String result = recipe.resultItem() == null ? "" : ItemNames.path(recipe.resultItem());
         String recipeName = ItemNames.basename(recipe.id());
+        if (MaterialForms.includes(category)) {
+            return (category == MELON_SLICE && FOOD_AS_MATERIAL.matcher(result).find())
+                    || MaterialRecipeRules.preservesIdentity(recipe, ingredient, category);
+        }
         if (category == PLANK || category == LOG) {
             String family = category == PLANK ? WoodMaterial.plankFamily(source) : WoodMaterial.logFamily(source);
             return family != null && (containsName(result, family) || containsName(recipeName, family)
@@ -183,25 +222,40 @@ public final class HardcodedVanillaDetector {
     }
 
     private static String selector(JsonElement slot, String key) {
-        if (!slot.isJsonObject()) {
-            return null;
-        }
-        JsonElement value = slot.getAsJsonObject().get(key);
+        JsonElement value = slot.isJsonObject() ? slot.getAsJsonObject().get(key) : slot;
         if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
             return null;
         }
         String id = value.getAsString();
+        if (!slot.isJsonObject()) {
+            boolean tag = id.startsWith("#");
+            if (tag != key.equals("tag")) {
+                return null;
+            }
+            if (tag) {
+                id = id.substring(1);
+            }
+        }
         return id.contains(":") ? id : "minecraft:" + id;
     }
 
     private static Map<IngredientCategory, Set<String>> findSubstitutes(
-            RegistrySnapshot snapshot, TagIndex index) {
+            RegistrySnapshot snapshot, TagIndex index, Map<String, ItemInfo> metadata) {
         var substitutes = new EnumMap<IngredientCategory, Set<String>>(IngredientCategory.class);
         // Item membership can be available even when a bridge omitted that item's metadata.
         for (String id : index.taggedItems()) {
             if (!id.startsWith("minecraft:")) {
+                ItemInfo item = metadata.get(id);
+                Set<String> tags = index.tags(id);
                 for (IngredientCategory category : values()) {
-                    if (category.matchingTag(index.tags(id)) != null) {
+                    if ((category == FRUIT || category == VEGETABLE) && MaterialForms.keepsSeparateFromProduce(id)) {
+                        continue;
+                    }
+                    if (MaterialForms.includes(category) && item != null) {
+                        continue;
+                    }
+                    if (category.matchingTag(tags) != null && (!MaterialForms.includes(category)
+                            || MaterialForms.validTaggedForm(category, id, null, tags))) {
                         substitutes.computeIfAbsent(category, key -> new HashSet<>()).add(id);
                     }
                 }
@@ -211,12 +265,31 @@ public final class HardcodedVanillaDetector {
             if (!ItemNames.modded(item)) {
                 continue;
             }
-            var match = IngredientClassifier.classify(item, index.tags(item.id()), index.itemIds());
+            var match = IngredientClassifier.classify(item, index.tags(item.id()), index);
             if (match != null) {
                 substitutes.computeIfAbsent(match.category(), key -> new HashSet<>()).add(item.id());
             }
         }
         return substitutes;
+    }
+
+    private static Set<String> unsafeMaterialTags(String namespace, TagIndex index, Map<String, ItemInfo> metadata) {
+        var unsafe = new HashSet<String>();
+        // A rewrite uses the whole tag, including members that fail form checks.
+        var tagForms = new HashMap<String, IngredientCategory>();
+        for (IngredientCategory category : List.of(COBBLESTONE, SANDSTONE, BRICK, WOODEN_CHEST,
+                WOODEN_BARREL, GLASS, GLASS_PANE, MELON_SLICE, HONEY_BOTTLE, HONEYCOMB, SLIMEBALL)) {
+            tagForms.put(category.tag(namespace), category);
+        }
+        for (String id : index.taggedItems()) {
+            for (String tag : index.tags(id)) {
+                IngredientCategory category = tagForms.get(tag);
+                if (category != null && !MaterialForms.validTaggedForm(category, id, metadata.get(id), index.tags(id))) {
+                    unsafe.add(tag);
+                }
+            }
+        }
+        return unsafe;
     }
 
     private static IngredientCategory vanillaCategory(String ingredient, TagIndex index) {
@@ -226,6 +299,9 @@ public final class HardcodedVanillaDetector {
         }
         String path = ItemNames.path(ingredient);
         Set<String> tags = index.tags(ingredient);
+        if (WOOL_NAME.matcher(path).matches()) {
+            return WOOL;
+        }
         if (PLANK.matchingTag(tags) != null || WoodMaterial.plankFamily(path) != null) {
             return PLANK;
         }
@@ -236,11 +312,11 @@ public final class HardcodedVanillaDetector {
         return null;
     }
 
-    private static HardcodedRecipeFinding finding(String namespace, RecipeInfo recipe,
+    private static HardcodedRecipeFinding finding(String tag, RecipeInfo recipe,
             String ingredient, IngredientCategory category, int alternatives) {
         return new HardcodedRecipeFinding("hardcoded:" + recipe.id() + ":" + ingredient,
                 recipe.id(), recipe.modId(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
-                ingredient, category.tag(namespace), category.id(), 0.92,
+                ingredient, tag, category.id(), 0.92,
                 "Recipe hardcodes vanilla item " + ingredient + " while " + alternatives + " modded "
                         + (alternatives == 1 ? "item belongs" : "items belong")
                         + " to " + category.id());
@@ -255,7 +331,26 @@ public final class HardcodedVanillaDetector {
         add(ingredients, WHEAT, "wheat");
         add(ingredients, EGG, "egg");
         add(ingredients, SUGAR, "sugar");
-        add(ingredients, FRUIT, "apple", "melon_slice");
+        add(ingredients, FRUIT, "apple");
+        add(ingredients, STONE, "stone");
+        add(ingredients, COBBLESTONE, "cobblestone");
+        add(ingredients, SANDSTONE, "sandstone");
+        add(ingredients, BRICK, "brick");
+        add(ingredients, DEEPSLATE, "deepslate", "cobbled_deepslate");
+        add(ingredients, PUMPKIN, "pumpkin", "carved_pumpkin");
+        add(ingredients, MELON_SLICE, "melon_slice");
+        add(ingredients, HONEY_BOTTLE, "honey_bottle");
+        add(ingredients, HONEYCOMB, "honeycomb");
+        add(ingredients, GLASS, "glass");
+        add(ingredients, GLASS_PANE, "glass_pane");
+        add(ingredients, LEATHER, "leather");
+        add(ingredients, WOODEN_CHEST, "chest");
+        add(ingredients, WOODEN_BARREL, "barrel");
+        add(ingredients, BOOKSHELF, "bookshelf");
+        add(ingredients, SLIMEBALL, "slime_ball");
+        add(ingredients, STRING, "string");
+        add(ingredients, FEATHER, "feather");
+        add(ingredients, BONE, "bone");
         add(ingredients, VEGETABLE, "potato", "carrot", "beetroot");
         add(ingredients, BERRY, "sweet_berries", "glow_berries");
         add(ingredients, RAW_MEAT, "beef", "porkchop", "chicken", "rabbit", "mutton");

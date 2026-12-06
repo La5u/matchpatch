@@ -34,14 +34,14 @@ public final class UntaggedLookalikeDetector {
                             " for Origins carnivore and vegetarian diet compatibility");
                 }
             }
-            var match = IngredientClassifier.classify(item, tags, index.itemIds());
+            var match = IngredientClassifier.classify(item, tags, index);
             if (match == null || switch (match.category()) {
                 case WHEAT, EGG, SUGAR -> true;
                 default -> false;
             }) {
                 continue;
             }
-            String tag = match.category().tag(namespace);
+            String tag = MaterialForms.tag(match.category(), namespace, item.id());
             if (!tags.contains(tag)) {
                 addFinding(findings, item, tags, match, tag, "");
             }

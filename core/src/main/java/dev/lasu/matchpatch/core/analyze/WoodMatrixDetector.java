@@ -20,7 +20,7 @@ public final class WoodMatrixDetector {
     private static final Pattern PLANK_PREFIX = Pattern.compile("^planks?_(.+)$");
     private static final Pattern BOARD_NAME = Pattern.compile("^(.+)_boards?$");
     private static final Pattern WOOD_COMPANION =
-            Pattern.compile("^(.+)_(?:logs?|stems?|wood|hyphae|saplings?|fences?|doors?|trapdoors?|bookshel(?:f|ves))$");
+            Pattern.compile("^(.+)_(?:saplings?|fences?|doors?|trapdoors?|bookshel(?:f|ves))$");
     private static final Pattern VARIANT_PREFIX = Pattern.compile("^(?:vertical|mossy|reinforced)_(.+)$");
     private static final Pattern FURNITURE = ItemNames.tokens(
             "chairs?|tables?|shel(?:f|ves)|bookshel(?:f|ves)|cabinets?|pillars?|bench(?:es)?|"
@@ -87,12 +87,17 @@ public final class WoodMatrixDetector {
 
     private static Map<String, WoodMatrix.WoodSet> findWoodSets(RegistrySnapshot snapshot, TagIndex index) {
         Set<String> companions = new HashSet<>();
-        for (ItemInfo item : snapshot.items()) {
-            var match = WOOD_COMPANION.matcher(ItemNames.normalize(ItemNames.basename(item.id())));
-            if (item.isBlockItem() && match.matches()) {
-                companions.add(ItemNames.namespace(item.id()) + ":" + match.group(1));
+        snapshot.items().stream().filter(ItemInfo::isBlockItem).forEach(item -> {
+            String name = ItemNames.normalize(ItemNames.basename(item.id()));
+            String family = WoodMaterial.logFamily(name);
+            if (family == null) {
+                var match = WOOD_COMPANION.matcher(name);
+                family = match.matches() ? match.group(1) : null;
             }
-        }
+            if (family != null) {
+                companions.add(ItemNames.namespace(item.id()) + ":" + family);
+            }
+        });
         Map<String, WoodMatrix.WoodSet> woodSets = new TreeMap<>();
         for (ItemInfo item : snapshot.items()) {
             if (item.isBlockItem()) {

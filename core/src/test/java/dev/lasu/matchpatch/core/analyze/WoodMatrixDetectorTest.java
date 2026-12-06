@@ -4,11 +4,54 @@ import dev.lasu.matchpatch.core.model.ItemInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 class WoodMatrixDetectorTest {
+    @ParameterizedTest
+    @CsvSource({
+            "bamboo, bamboo_planks, bamboo_block",
+            "bamboo, bamboo_plank, stripped_bamboo_block",
+            "maple, maple_plank, maple_logs",
+            "maple, maple_planks, stripped_maple_log",
+            "fungal, fungal_planks, fungal_stems",
+            "fungal, fungal_plank, stripped_fungal_stems",
+            "fungal, fungal_planks, stripped_fungal_hyphae",
+            "maple, maple_planks, stripped_maple_wood"
+    })
+    void recognizesWoodFamiliesAndMaterialsFromEitherSibling(String family, String plank, String log) {
+        var snapshot = snapshot(List.of(block("woods:" + plank, "Plank"), block("woods:" + log, "Log")), Map.of());
+
+        assertEquals(List.of("woods:" + family), WoodMatrixDetector.detect(snapshot).woodSets()
+                .stream().map(WoodMatrix.WoodSet::woodId).toList());
+        var findings = UntaggedLookalikeDetector.detect(snapshot);
+        assertEquals(Map.of("woods:" + plank, "plank", "woods:" + log, "log"),
+                findings.stream().collect(Collectors.toMap(
+                        UntaggedFinding::itemId, UntaggedFinding::category)));
+    }
+
+    @Test
+    void requiresPlankTagForPrefixPlanksAndBoards() {
+        var items = List.of(
+                block("woods:planks_maple", "Maple Planks"),
+                block("woods:maple_log", "Maple Log"),
+                block("woods:pine_boards", "Pine Boards"),
+                block("woods:pine_log", "Pine Log"),
+                block("woods:pine_boards_log", "Pine Boards Log"));
+
+        var untagged = snapshot(items, Map.of());
+        assertEquals(List.of(), WoodMatrixDetector.detect(untagged).woodSets());
+        assertEquals(List.of(), UntaggedLookalikeDetector.detect(untagged));
+
+        var tagged = snapshot(items, Map.of("minecraft:planks", List.of("woods:planks_maple", "woods:pine_boards")));
+        assertEquals(List.of("woods:maple", "woods:pine_boards"),
+                WoodMatrixDetector.detect(tagged).woodSets().stream().map(WoodMatrix.WoodSet::woodId).toList());
+    }
+
     @Test
     void distinguishesWoodFamiliesFromDecoratedPlanksAndPlankSubstitutes() {
         var result = detect(List.of(
@@ -67,8 +110,11 @@ class WoodMatrixDetectorTest {
     }
 
     private static WoodMatrix detect(List<ItemInfo> items, Map<String, List<String>> tags) {
-        return WoodMatrixDetector.detect(new RegistrySnapshot("1.20.1", "forge", "forge", "",
-                List.of(), items, tags, List.of()));
+        return WoodMatrixDetector.detect(snapshot(items, tags));
+    }
+
+    private static RegistrySnapshot snapshot(List<ItemInfo> items, Map<String, List<String>> tags) {
+        return new RegistrySnapshot("1.20.1", "forge", "forge", "", List.of(), items, tags, List.of());
     }
 
     private static ItemInfo block(String id, String name) {

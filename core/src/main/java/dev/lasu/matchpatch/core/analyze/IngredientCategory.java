@@ -38,7 +38,7 @@ enum IngredientCategory {
     VEGETABLE("vegetable", "vegetables", "foods/vegetable",
             "vegetables?|carrots?|potato(?:es)?|beetroots?|beets?|onions?|tomato(?:es)?|"
                     + "cabbages?|lettuce|broccoli|cauliflowers?|kale|spinach|celery|"
-                    + "cucumbers?|eggplants?|zucchini|squash|pumpkins?|(?:bell_)?peppers?|"
+                    + "cucumbers?|eggplants?|zucchini|squash|(?:bell_)?peppers?|"
                     + "corn|maize|radish(?:es)?|turnips?|leeks?|asparagus|peas?|beans?|okra|"
                     + "garlic|ginger|parsnips?|artichokes?", "vegetables", "foods/vegetables"),
     FRUIT("fruit", "fruits", "foods/fruit",
@@ -49,7 +49,28 @@ enum IngredientCategory {
             "fruits", "foods/fruits"),
     WHEAT("wheat", "crops/wheat", "crops/wheat", "a^"),
     EGG("egg", "eggs", "eggs", "a^", "foods/eggs"),
-    SUGAR("sugar", "sugar", "sugars", "a^", "sugars", "sugar", "foods/sugar");
+    SUGAR("sugar", "sugar", "sugars", "a^", "sugars", "sugar", "foods/sugar"),
+    STONE("stone", "stone", "stones", "a^"),
+    COBBLESTONE("cobblestone", "cobblestone", "cobblestones", "a^"),
+    SANDSTONE("sandstone", "sandstone", "sandstones", "a^"),
+    BRICK("brick", "ingots/brick", "bricks", "a^"),
+    DEEPSLATE("deepslate", "stone", "deepslates", "a^"),
+    PUMPKIN("pumpkin", "pumpkins", "pumpkins", "a^"),
+    MELON_SLICE("melon_slice", "melon_slices", "melon_slices", "a^", "foods/melon_slice", "foods/melon_slices"),
+    HONEY_BOTTLE("honey_bottle", "honey_bottles", "drinks/honey", "a^", "bottles/honey", "honey_bottles"),
+    HONEYCOMB("honeycomb", "honeycombs", "honeycombs", "a^"),
+    GLASS("glass", "glass", "glass_blocks", "a^"),
+    GLASS_PANE("glass_pane", "glass_panes", "glass_panes", "a^"),
+    WOOL("wool", "minecraft:wool", "minecraft:wool", "a^"),
+    LEATHER("leather", "leather", "leathers", "a^"),
+    WOODEN_CHEST("wooden_chest", "chests/wooden", "chests/wooden", "a^"),
+    WOODEN_BARREL("wooden_barrel", "barrels/wooden", "barrels/wooden", "a^"),
+    BOOKSHELF("bookshelf", "bookshelves", "bookshelves", "a^"),
+    SLIMEBALL("slimeball", "slimeballs", "slime_balls", "a^"),
+    STRING("string", "string", "strings", "a^"),
+    FEATHER("feather", "feathers", "feathers", "a^"),
+    BONE("bone", "bones", "bones", "a^"),
+    ROPE("rope", "rope", "ropes", "a^");
 
     private final String id;
     private final String forgeTag;

@@ -59,13 +59,17 @@ final class IngredientClassifier {
 
     private IngredientClassifier() {}
 
-    static Match classify(ItemInfo item, Set<String> tags, Set<String> itemIds) {
+    static Match classify(ItemInfo item, Set<String> tags, TagIndex index) {
         Names names = new Names(item);
-        if (PLANK.matchingTag(tags) != null || WoodMaterial.looksLikePlank(item, tags, itemIds)) {
+        if (PLANK.matchingTag(tags) != null || WoodMaterial.looksLikePlank(item, tags, index.itemIds())) {
             return match(PLANK, item, tags, "Wood plank name");
         }
-        if (LOG.matchingTag(tags) != null || WoodMaterial.looksLikeLog(item, tags, itemIds)) {
+        if (LOG.matchingTag(tags) != null || WoodMaterial.looksLikeLog(item, tags, index.itemIds())) {
             return match(LOG, item, tags, "Log, wood, or stem name");
+        }
+        Match material = MaterialForms.classify(item, tags, index);
+        if (material != null || MaterialForms.keepsSeparateFromProduce(item.id())) {
+            return material;
         }
         if (names.matches(NON_INGREDIENT) || tags.stream().anyMatch(EQUIPMENT_TAGS::contains)) {
             return null;
