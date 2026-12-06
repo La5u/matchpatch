@@ -1,0 +1,120 @@
+package dev.lasu.compatlens.neoforge;
+
+import com.mojang.logging.LogUtils;
+import dev.lasu.compatlens.core.analyze.GapAnalyzer;
+import dev.lasu.compatlens.core.analyze.Summary;
+import dev.lasu.compatlens.core.model.RegistrySnapshot;
+import dev.lasu.compatlens.core.server.CompatHttpServer;
+import net.minecraft.ChatFormatting;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import org.slf4j.Logger;
+
+import java.io.IOException;
+
+@Mod("compatlens")
+public final class CompatLensNeoForge {
+    private static final Logger LOGGER = LogUtils.getLogger();
+
+    private ActiveServer active;
+
+    public CompatLensNeoForge() {
+        NeoForge.EVENT_BUS.addListener(this::registerCommands);
+        NeoForge.EVENT_BUS.addListener(this::onServerStopping);
+    }
+
+    private void registerCommands(RegisterCommandsEvent event) {
+        event.getDispatcher().register(Commands.literal("compatlens")
+                .requires(source -> source.hasPermission(2))
+                .executes(context -> open(context.getSource()))
+                .then(Commands.literal("open").executes(context -> open(context.getSource())))
+                .then(Commands.literal("status").executes(context -> status(context.getSource())))
+                .then(Commands.literal("stop").executes(context -> stop(context.getSource()))));
+    }
+
+    private int open(CommandSourceStack source) {
+        try {
+            MinecraftServer minecraft = source.getServer();
+            RegistrySnapshot snapshot = NeoForgeRegistryExtractor.extract(minecraft);
+            Summary summary = GapAnalyzer.analyze(snapshot).summary();
+            closeServer();
+
+            CompatHttpServer http = new CompatHttpServer(
+                    snapshot, new NeoForgePackApplier(minecraft, snapshot));
+            try {
+                http.start();
+            } catch (RuntimeException e) {
+                http.close();
+                throw e;
+            }
+            active = new ActiveServer(http, summary);
+            String url = active.url();
+            source.sendSuccess(() -> Component.literal("CompatLens is available at ").append(link(url)), false);
+            return 1;
+        } catch (IOException | RuntimeException e) {
+            LOGGER.error("Could not open CompatLens", e);
+            source.sendFailure(Component.literal("Could not open CompatLens. See the server log for details."));
+            return 0;
+        }
+    }
+
+    private int status(CommandSourceStack source) {
+        ActiveServer current = active;
+        if (current == null) {
+            source.sendSuccess(() -> Component.literal("CompatLens is stopped."), false);
+            return 0;
+        }
+
+        Summary summary = current.summary();
+        source.sendSuccess(() -> Component.literal("CompatLens is running at ").append(link(current.url()))
+                .append(Component.literal(
+                        "\nScanned %d mods, %d items, and %d recipes."
+                                .formatted(summary.modsScanned(), summary.itemsScanned(), summary.recipesScanned())))
+                .append(Component.literal(
+                        "\n%d untagged items, %d hardcoded recipe findings, %d duplicate groups, %d wood gaps. "
+                                .formatted(summary.untaggedCount(), summary.hardcodedRecipeCount(),
+                                        summary.duplicateGroupCount(), summary.woodGapCount())))
+                .append(Component.literal("Health score %d/100.".formatted(summary.healthScore()))), false);
+        return 1;
+    }
+
+    private int stop(CommandSourceStack source) {
+        boolean wasRunning = active != null;
+        closeServer();
+        source.sendSuccess(() -> Component.literal(wasRunning
+                ? "CompatLens stopped."
+                : "CompatLens is already stopped."), false);
+        return wasRunning ? 1 : 0;
+    }
+
+    private void onServerStopping(ServerStoppingEvent event) {
+        closeServer();
+    }
+
+    private void closeServer() {
+        if (active != null) {
+            active.http().close();
+            active = null;
+        }
+    }
+
+    private static Component link(String url) {
+        return Component.literal(url).withStyle(style -> style
+                .withColor(ChatFormatting.AQUA)
+                .withUnderlined(true)
+                .withClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, url)));
+    }
+
+    private record ActiveServer(CompatHttpServer http, Summary summary) {
+        private String url() {
+            return "http://127.0.0.1:" + http.getPort() + "/";
+        }
+    }
+}

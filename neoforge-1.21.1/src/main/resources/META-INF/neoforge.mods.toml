@@ -1,0 +1,23 @@
+modLoader="javafml"
+loaderVersion="[4,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="compatlens"
+version="${file.jarVersion}"
+displayName="CompatLens"
+description="Audit item, tag, and recipe compatibility and apply patches from a local web interface."
+
+[[dependencies.compatlens]]
+modId="neoforge"
+type="required"
+versionRange="[21.1.72,21.2)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.compatlens]]
+modId="minecraft"
+type="required"
+versionRange="[1.21.1]"
+ordering="NONE"
+side="BOTH"

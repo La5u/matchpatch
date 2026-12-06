@@ -1,0 +1,51 @@
+plugins {
+    id 'java'
+    id 'net.neoforged.moddev' version '2.0.+'
+}
+
+group = 'dev.lasu.compatlens'
+version = '0.1.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+neoForge {
+    version = '21.1.72'
+    mods {
+        compatlens {
+            sourceSet sourceSets.main
+        }
+    }
+}
+
+configurations {
+    bundledCore {
+        canBeConsumed = false
+        transitive = false
+    }
+    compileOnly.extendsFrom(bundledCore)
+}
+
+dependencies {
+    bundledCore 'dev.lasu.compatlens:compatlens-core'
+}
+
+tasks.named('processResources') {
+    from('../web/dist') {
+        into 'assets/compatlens/web'
+    }
+}
+
+tasks.named('jar') {
+    from(configurations.bundledCore.elements.map { files ->
+        files.collect { zipTree(it.asFile) }
+    }) {
+        include 'dev/lasu/compatlens/core/**'
+    }
+    manifest {
+        attributes 'Implementation-Version': project.version
+    }
+}
