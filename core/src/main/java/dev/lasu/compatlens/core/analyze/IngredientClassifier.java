@@ -1,0 +1,145 @@
+package dev.lasu.compatlens.core.analyze;
+
+import dev.lasu.compatlens.core.model.ItemInfo;
+import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+import static dev.lasu.compatlens.core.analyze.IngredientCategory.*;
+import static dev.lasu.compatlens.core.analyze.ItemNames.tokens;
+
+final class IngredientClassifier {
+    private static final Pattern NON_INGREDIENT = tokens(
+            "spawn_eggs?|blocks?|bricks?|swords?|armor|armour|potions?|crates?|"
+                    + "bags?|sacks?|barrels?|baskets?|boxes?|bundles?|seeds?|saplings?|leaves|baits?|rods?|"
+                    + "helmets?|chestplates?|boots?|leggings?|pickaxes?|shovels?|"
+                    + "shields?|statues?|troph(?:y|ies)|dyes?|hats?|chairs?|fences?|"
+                    + "stairs?|slabs?|doors?|trapdoors?|signs?|buttons?|pressure_plates?|teeth|tooth|claws?|bones?|hides?|pelts?|fur|scales?|"
+                    + "shells?|skulls?|heads?|leather|feathers?|spines?|fins?|gills?");
+    private static final Pattern DISH = tokens(
+            "stews?|soups?|pies?|tarts?|sandwich(?:es)?|salads?|cakes?|cookies?|muffins?|"
+                    + "jams?|jell(?:y|ies)|sauces?|juices?|smoothies?|yogurts?|yoghurts?|"
+                    + "broth|casseroles?|burgers?|tacos?|pizzas?|skewers?|oil|meals?|filings|"
+                    + "wraps?|sushi|curr(?:y|ies)|cand(?:y|ies)|golden|glistening|"
+                    + "poisonous|candied|ice_cream|macaroni|noodles?|pasta|bread|toast");
+    private static final Pattern BAKING_FLOUR = Pattern.compile(".+_flours?$");
+    private static final Pattern BAKING_DOUGH = Pattern.compile(".+_dough$");
+    private static final Pattern RAW = tokens("raw|uncooked");
+    private static final Pattern COOKED = tokens("cooked|grilled|roasted|smoked|baked|fried|dried|jerky");
+    private static final Pattern PLANK_NAME = Pattern.compile(".+_planks?$");
+    private static final Pattern LOG_NAME = Pattern.compile(".+_(?:logs?|stems?|hyphae|wood)$");
+    private static final Pattern CONTAINER = tokens("buckets?|bowls?|bottles?|jars?");
+    private static final Pattern MILK_CONTAINER = Pattern.compile(
+            "(?:.*_)?milk(?:_(?:bucket|bottle|jar))?|(?:bucket|bottle|jar)_of_(?:.*_)?milk");
+    private static final Pattern EGG_NAME = Pattern.compile("(?:[\\p{L}\\p{N}]+_)*eggs?");
+    private static final Set<String> FISH_TAGS = Set.of("minecraft:fishes", "forge:fishes", "c:fishes");
+    private static final List<IngredientCategory> FOOD_CATEGORIES =
+            List.of(MUSHROOM, FLOUR, SALT, BERRY, CHEESE, DOUGH, RAW_MEAT, VEGETABLE, FRUIT);
+
+    private IngredientClassifier() {}
+
+    static Match classify(ItemInfo item, Set<String> tags) {
+        Names names = new Names(
+                ItemNames.normalize(ItemNames.basename(item.id())), ItemNames.normalize(item.displayName()));
+        if (names.matches(NON_INGREDIENT)) {
+            return null;
+        }
+        if (names.matches(PLANK_NAME) || PLANK.matchingTag(tags) != null) {
+            return match(PLANK, item, tags, "Wood plank name");
+        }
+        if (names.matches(LOG_NAME) || LOG.matchingTag(tags) != null) {
+            return match(LOG, item, tags, "Log, wood, or stem name");
+        }
+        if (!item.isBlockItem() && (names.matchesEntire(MILK_CONTAINER) || MILK.matchingTag(tags) != null)
+                && !names.matches(DISH)) {
+            return match(MILK, item, tags, "Milk ingredient name");
+        }
+        if (names.matches(CONTAINER)) {
+            return null;
+        }
+        if (SALT.matchingTag(tags) != null || names.id().equals("salt") || names.display().equals("salt")
+                || names.id().equals("sea_salt") || names.id().equals("rock_salt")) {
+            return item.isBlockItem() ? null : match(SALT, item, tags, "Culinary salt name");
+        }
+        if (!item.isBlockItem() && names.matches(BAKING_FLOUR)) {
+            return match(FLOUR, item, tags, "Baking flour name");
+        }
+        if (!item.isBlockItem() && names.matches(BAKING_DOUGH)) {
+            return match(DOUGH, item, tags, "Baking dough name");
+        }
+        if (names.matches(DISH)) {
+            return null;
+        }
+        String fishTag = tags.stream().filter(FISH_TAGS::contains).findFirst().orElse(null);
+        boolean cookedFish = COOKED_FISH.matchingTag(tags) != null;
+        boolean rawFish = RAW_FISH.matchingTag(tags) != null;
+        if (!item.isBlockItem() && (cookedFish || rawFish || fishTag != null
+                || ((item.isFood() || names.matches(RAW)) && names.matches(RAW_FISH)))) {
+            IngredientCategory category = cookedFish || (!rawFish && names.matches(COOKED))
+                    ? COOKED_FISH : RAW_FISH;
+            if (fishTag != null && category.matchingTag(tags) == null) {
+                String reason = item.isFood() && names.matches(RAW_FISH)
+                        ? "Edible item matching fish naming pattern; in #" + fishTag
+                        : "Item in #" + fishTag + " with " + (category == RAW_FISH ? "raw" : "cooked")
+                                + " fish characteristics";
+                return new Match(category, 0.95, reason);
+            }
+            return match(category, item, tags, "Fish naming pattern");
+        }
+
+        if (!item.isBlockItem() && ((names.matchesEntire(EGG_NAME) && !names.matches(COOKED))
+                || EGG.matchingTag(tags) != null)) {
+            return match(EGG, item, tags, "Culinary egg name");
+        }
+        for (IngredientCategory category : FOOD_CATEGORIES) {
+            if (item.isBlockItem() && category != MUSHROOM && !item.isFood()) {
+                continue;
+            }
+            if ((category == RAW_MEAT || category == VEGETABLE || category == FRUIT
+                    || category == BERRY || category == MUSHROOM) && names.matches(COOKED)) {
+                continue;
+            }
+            if (category.matchingTag(tags) != null || names.matches(category)) {
+                return match(category, item, tags, "Ingredient name matches " + category.id());
+            }
+        }
+
+        if (!item.isBlockItem()) {
+            if ("wheat".equals(names.id()) || WHEAT.matchingTag(tags) != null) {
+                return match(WHEAT, item, tags, "Wheat crop name");
+            }
+            if ("sugar".equals(names.id()) || SUGAR.matchingTag(tags) != null) {
+                return match(SUGAR, item, tags, "Sugar ingredient name");
+            }
+        }
+        return null;
+    }
+
+    private static Match match(IngredientCategory category, ItemInfo item, Set<String> tags, String message) {
+        String existing = category.matchingTag(tags);
+        if (existing != null) {
+            return new Match(category, 0.97, "Item in #" + existing);
+        }
+        if (item.isFood() && item.nutrition() > 0) {
+            return new Match(category, 0.89, message + " and item restores " + item.nutrition() + " hunger");
+        }
+        double confidence = category == PLANK || category == LOG ? 0.94 : 0.82;
+        return new Match(category, confidence, message);
+    }
+
+    record Match(IngredientCategory category, double confidence, String reason) {}
+
+    private record Names(String id, String display) {
+        boolean matches(Pattern pattern) {
+            return pattern.matcher(id).find() || pattern.matcher(display).find();
+        }
+
+        boolean matches(IngredientCategory category) {
+            return category.nameMatches(id) || category.nameMatches(display);
+        }
+
+        boolean matchesEntire(Pattern pattern) {
+            return pattern.matcher(id).matches() || pattern.matcher(display).matches();
+        }
+    }
+}
