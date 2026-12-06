@@ -1,0 +1,58 @@
+buildscript {
+    repositories {
+        maven { url = 'https://maven.minecraftforge.net' }
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'net.minecraftforge.gradle:ForgeGradle:6.0.+'
+    }
+}
+
+plugins {
+    id 'java'
+}
+
+apply plugin: 'net.minecraftforge.gradle'
+
+group = 'dev.lasu.compatlens'
+version = '0.1.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(17)
+    }
+}
+
+minecraft {
+    mappings channel: 'official', version: '1.20.1'
+}
+
+configurations {
+    bundledCore {
+        canBeConsumed = false
+        transitive = false
+    }
+    implementation.extendsFrom(bundledCore)
+}
+
+dependencies {
+    minecraft 'net.minecraftforge:forge:1.20.1-47.3.0'
+    bundledCore 'dev.lasu.compatlens:compatlens-core'
+}
+
+tasks.named('processResources') {
+    def webDist = file('../web/dist')
+    if (webDist.isDirectory()) {
+        from(webDist) {
+            into 'assets/compatlens/web'
+        }
+    }
+}
+
+tasks.named('jar') {
+    inputs.files(configurations.bundledCore)
+    from({ configurations.bundledCore.collect { zipTree(it) } }) {
+        include 'dev/lasu/compatlens/core/**'
+    }
+    finalizedBy 'reobfJar'
+}
