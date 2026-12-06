@@ -1,0 +1,89 @@
+export interface UntaggedFinding {
+  id: string
+  itemId: string
+  modId: string
+  displayName: string
+  category: string
+  suggestedTag: string
+  confidence: number
+  reason: string
+  existingTags: string[]
+  isFood: boolean
+  nutrition: number
+}
+
+export interface HardcodedRecipeFinding {
+  id: string
+  recipeId: string
+  modId: string
+  recipeType: string
+  resultItem: string
+  resultCount: number
+  hardcodedItem: string
+  suggestedTag: string
+  category: string
+  confidence: number
+  reason: string
+}
+
+export interface DuplicateGroup {
+  id: string
+  normalizedName: string
+  suggestedTag: string
+  items: { id: string; modId: string; displayName: string }[]
+  sharedTags: string[]
+}
+
+export interface WoodMatrix {
+  woodSets: { woodId: string; modId: string; name: string; plankId: string }[]
+  decorMods: { modId: string; name: string }[]
+  coverage: Record<string, Record<string, number>>
+}
+
+export interface AuditReport {
+  mcVersion: string
+  loader: string
+  tagNamespace: string
+  summary: {
+    modsScanned: number
+    itemsScanned: number
+    recipesScanned: number
+    untaggedCount: number
+    hardcodedRecipeCount: number
+    duplicateGroupCount: number
+    woodGapCount: number
+    healthScore: number
+  }
+  untaggedLookalikes: UntaggedFinding[]
+  hardcodedRecipes: HardcodedRecipeFinding[]
+  duplicateGroups: DuplicateGroup[]
+  woodMatrix: WoodMatrix
+}
+
+export interface PatchPlan {
+  mcVersion: string
+  loader: string
+  packName: string
+  tagAdditions: { tag: string; items: string[] }[]
+  recipeRewrites: {
+    recipeId: string
+    fromItem: string
+    toTag: string
+    outputCountOverride: number | null
+  }[]
+  customConversions: {
+    id: string
+    inputItem: string
+    outputItem: string
+    outputCount: number
+  }[]
+}
+
+export interface HealthResponse {
+  status: 'ok'
+  mcVersion: string
+  loader: string
+  canApply: boolean
+}
+
+export type ExportFormat = 'datapack' | 'kubejs'
