@@ -18,8 +18,8 @@ public final class UntaggedLookalikeDetector {
         var findings = new ArrayList<UntaggedFinding>();
         boolean hasOrigins = snapshot.mods().stream()
                 .anyMatch(mod -> mod.modId() != null && ORIGINS_MOD_IDS.contains(mod.modId()))
-                || snapshot.tags().keySet().stream()
-                        .anyMatch(tag -> tag.startsWith("origins:") || tag.startsWith("#origins:"));
+                || (snapshot.mods().isEmpty() && snapshot.tags().keySet().stream()
+                        .anyMatch(tag -> tag.startsWith("origins:") || tag.startsWith("#origins:")));
         boolean hasThirstMod = UtilityTagDetector.hasThirstMod(snapshot);
         String namespace = snapshot.tagNamespace();
         String originsMeatTag = IngredientCategory.ORIGINS_MEAT.tag(namespace);
@@ -55,7 +55,8 @@ public final class UntaggedLookalikeDetector {
             }) {
                 continue;
             }
-            String tag = MaterialForms.tag(match.category(), namespace, item.id());
+            String tag = match.category() == IngredientCategory.MILK ? IngredientClassifier.milkTag(namespace, index)
+                    : MaterialForms.tag(match.category(), namespace, item.id());
             if (!tags.contains(tag)) {
                 addFinding(findings, item, tags, match, tag, "");
             }

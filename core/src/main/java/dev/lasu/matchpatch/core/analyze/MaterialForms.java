@@ -71,6 +71,10 @@ final class MaterialForms {
             if (!validForm(category, names) || (isStone(category) && names.any(STONE_FINISH))) {
                 continue;
             }
+            if (category == IngredientCategory.PUMPKIN
+                    && (tags.contains("chipped:pumpkin") || tags.contains("chipped:carved_pumpkin"))) {
+                continue;
+            }
             if (tag != null) {
                 return new IngredientClassifier.Match(category, 0.97, "Item in #" + tag);
             }

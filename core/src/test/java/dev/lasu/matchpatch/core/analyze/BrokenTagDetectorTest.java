@@ -62,6 +62,20 @@ class BrokenTagDetectorTest {
         assertEquals("empty_tag", findings.get("minecraft:missing").issueKind());
     }
 
+    @Test
+    void bridgesCornDelightMeatTagsToTheirMatchingNeoForgeCategories() {
+        var findings = detect("c", Map.of(
+                "c:foods/cooked_beef", List.of("minecraft:cooked_beef", "farmersdelight:beef_patty"),
+                "c:foods/raw_chicken", List.of("minecraft:chicken", "farmersdelight:chicken_cuts"),
+                "c:foods/raw_meat", List.of("minecraft:porkchop")),
+                recipe("corn_delight:cooking/classic_corn_dog", "forge:cooked_beef"),
+                recipe("corn_delight:cooking/corn_soup", "forge:raw_chicken", "forge:raw_pork"));
+
+        assertEquals("#c:foods/cooked_beef", findings.get("forge:cooked_beef").suggestedBridgeTag());
+        assertEquals("#c:foods/raw_chicken", findings.get("forge:raw_chicken").suggestedBridgeTag());
+        assertEquals("empty_tag", findings.get("forge:raw_pork").issueKind());
+    }
+
     private static Map<String, BrokenTagFinding> detect(String namespace, Map<String, List<String>> tags,
                                                        RecipeInfo... recipes) {
         var snapshot = new RegistrySnapshot("1.20.1", "forge", namespace, "",

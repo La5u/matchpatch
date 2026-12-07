@@ -94,6 +94,17 @@ class MaterialDetectorTest {
     }
 
     @Test
+    void chippedPumpkinDecorationsDoNotBecomeRecipeIngredients() {
+        var items = List.of(
+                new ItemInfo("chipped:nether_pumpkin", "chipped", "Nether Pumpkin", false, 0, 0, true,
+                        List.of("chipped:pumpkin")),
+                new ItemInfo("chipped:anguished_carved_pumpkin", "chipped", "Anguished Carved Pumpkin", false, 0, 0,
+                        true, List.of("chipped:carved_pumpkin")));
+        assertTrue(UntaggedLookalikeDetector.detect(snapshot("forge", items, List.of())).isEmpty());
+        assertTrue(UntaggedLookalikeDetector.detect(snapshot("c", items, List.of())).isEmpty());
+    }
+
+    @Test
     void masonAndOtherUtilityCraftsUseFormSpecificStoneAndBrickTags() {
         var items = List.of(item("limestone", true, "c:stones"),
                 item("moon_cobblestone", true, "c:cobblestones"),

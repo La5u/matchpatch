@@ -1,7 +1,9 @@
 package dev.lasu.matchpatch.core.analyze;
 
+import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.ItemInfo;
 import dev.lasu.matchpatch.core.model.ModInfo;
+import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import java.util.List;
 import java.util.Locale;
@@ -29,6 +31,42 @@ class UntaggedLookalikeDetectorTest {
             assertEquals(1, originsMeat(detect(List.of(modId), items, Map.of())).size(), modId);
         }
         assertEquals(1, originsMeat(detect(List.of(), items, Map.of("origins:unrelated", List.of()))).size());
+    }
+
+    @Test
+    void compatibilityTagDoesNotSignalOriginsWhenModListIsAvailable() {
+        var items = List.of(food("blue_skies:venison", "Venison"),
+                food("alexsmobs:blobfish", "Blobfish"));
+        var tags = Map.of("origins:meat", List.of("alexsmobs:blobfish"));
+        assertTrue(originsMeat(detect(List.of("alexsmobs", "blue_skies"), items, tags)).isEmpty());
+        assertEquals(1, originsMeat(detect(List.of("origins", "alexsmobs", "blue_skies"), items, tags)).size());
+    }
+
+    @Test
+    void doesNotSuggestRawIngredientTagsForPreparedMeals() {
+        var items = List.of(food("crabbersdelight:fish_stick", "Fish Stick"),
+                food("farmersdelight:cod_roll", "Cod Roll"),
+                food("farmersdelight:grilled_salmon", "Grilled Salmon", "farmersdelight:meals"),
+                food("mynethersdelight:sausage_and_potatoes", "Sausage and Potatoes"),
+                food("ubesdelight:chicken_inasal", "Chicken Inasal"),
+                food("ubesdelight:chicken_inasal_rice", "Chicken Inasal Rice"));
+        assertTrue(detect(List.of("crabbersdelight"), items, Map.of()).isEmpty());
+    }
+
+    @Test
+    void reusesTheNeoForgeMilkTagSharedByVanillaAndFarmersDelight() {
+        var milk = food("farmersdelight:milk_bottle", "Milk Bottle");
+        var recipe = new RecipeInfo("exotic_food:butter_recipe", "exotic_food", "minecraft:crafting_shapeless",
+                "exotic_food:butter", 3, List.of(new IngredientRef("item", "minecraft:milk_bucket", 2)), null);
+        var tags = Map.of("c:foods/milk", List.of("minecraft:milk_bucket", milk.id()),
+                "c:buckets/milk", List.of("minecraft:milk_bucket"));
+        var snapshot = new RegistrySnapshot("1.21.1", "neoforge", "c", "",
+                List.of(), List.of(milk), tags, List.of(recipe));
+
+        var audit = GapAnalyzer.analyze(snapshot);
+        assertTrue(audit.untaggedLookalikes().isEmpty());
+        assertEquals(List.of("c:foods/milk"), audit.hardcodedRecipes().stream()
+                .map(HardcodedRecipeFinding::suggestedTag).toList());
     }
 
     @Test

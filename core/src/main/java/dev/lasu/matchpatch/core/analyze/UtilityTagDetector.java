@@ -31,8 +31,8 @@ final class UtilityTagDetector {
     static boolean hasThirstMod(RegistrySnapshot snapshot) {
         return snapshot.mods().stream().map(mod -> mod.modId())
                 .anyMatch(id -> id != null && THIRST_MODS.contains(id))
-                || snapshot.tags().keySet().stream()
-                        .anyMatch(tag -> tag.startsWith("toughasnails:") || tag.startsWith("#toughasnails:"));
+                || (snapshot.mods().isEmpty() && snapshot.tags().keySet().stream()
+                        .anyMatch(tag -> tag.startsWith("toughasnails:") || tag.startsWith("#toughasnails:")));
     }
 
     static void addFindings(List<UntaggedFinding> findings, ItemInfo item, Set<String> tags,
@@ -50,7 +50,8 @@ final class UtilityTagDetector {
             return;
         }
         // AE2's cutting knives are specialized crafting tools.
-        if (name.endsWith("_knife") && !KNIFE_EXCLUSION.matcher(name).find() && !tags.contains("ae2:knife")) {
+        if (name.endsWith("_knife") && !KNIFE_EXCLUSION.matcher(name).find() && !tags.contains("ae2:knife")
+                && !"aether:lightning_knife".equals(item.id())) {
             String tag = "forge".equals(namespace) ? "forge:tools/knives" : namespace + ":tools/knife";
             add(findings, item, tags, "knife", tag, "Knife item ID");
         }

@@ -25,6 +25,7 @@ final class IngredientClassifier {
                     + "wraps?|sushi|curr(?:y|ies)|cand(?:y|ies)|golden|glistening|"
                     + "poisonous|candied|ice_cream|macaroni|noodles?|pasta|bread|toast|rotten|"
                     + "wellington|alfredo|teriyaki|patt(?:y|ies)|braised|stuffed|wrapped|cupcakes?|glazed|"
+                    + "rolls?|fish_sticks?|sausage_and_potatoes|inasal|"
                     + "coffee|tea|wine|ciders?|popsicles?|cheesecakes?|chocolate|custards?|oatmeal|grits");
     private static final Pattern BAKING_FLOUR = Pattern.compile("(?:wheat|rye|rice|corn|maize|barley|oat|potato|soy|buckwheat)_flours?");
     private static final Pattern BAKING_DOUGH = Pattern.compile("(?:pizza|bread|wheat|rye|sweet|raw|plain)_dough");
@@ -43,6 +44,7 @@ final class IngredientClassifier {
     private static final Pattern CONTAINER = tokens("buckets?|bowls?|bottles?|jars?");
     private static final Pattern MILK_CONTAINER = Pattern.compile(
             "(?:.*_)?milk(?:_(?:bucket|bottle|jar))?|(?:bucket|bottle|jar)_of_(?:.*_)?milk");
+    private static final List<String> MILK_TAGS = List.of("c:drinks/milk", "c:foods/milk");
     private static final Pattern EGG_NAME = Pattern.compile("(?:[\\p{L}\\p{N}]+_)*eggs?");
     private static final Set<String> FISH_TAGS = Set.of("minecraft:fishes", "forge:fishes", "c:fishes");
     private static final Pattern MEAT_OR_FISH_TAG = Pattern.compile(
@@ -58,6 +60,15 @@ final class IngredientClassifier {
             List.of(MUSHROOM, FLOUR, SALT, CHEESE, DOUGH, RAW_MEAT, BERRY, VEGETABLE, FRUIT);
 
     private IngredientClassifier() {}
+
+    static String milkTag(String namespace, TagIndex index) {
+        if ("c".equals(namespace)) {
+            return MILK_TAGS.stream()
+                    .filter(tag -> index.members(tag).contains("minecraft:milk_bucket"))
+                    .findFirst().orElse(MILK.tag(namespace));
+        }
+        return MILK.tag(namespace);
+    }
 
     static Match classify(ItemInfo item, Set<String> tags, TagIndex index) {
         Names names = new Names(item);
@@ -84,7 +95,7 @@ final class IngredientClassifier {
         if (!item.isBlockItem() && names.matchesEntire(BAKING_DOUGH)) {
             return match(DOUGH, item, tags, "Baking dough name");
         }
-        if (names.matches(DISH)) {
+        if (names.matches(DISH) || tags.contains("farmersdelight:meals")) {
             return null;
         }
         if (!item.isBlockItem() && names.matchesEntire(BAKING_FLOUR)) {

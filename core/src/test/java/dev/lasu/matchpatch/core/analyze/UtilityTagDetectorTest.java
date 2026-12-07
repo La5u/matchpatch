@@ -24,6 +24,7 @@ class UtilityTagDetectorTest {
                 item("knife_crate", false), item("template_knife", false), item("sheathed_knife", false),
                 item("sheath_knife", false), item("case_knife", false), item("stand_knife", false),
                 item("steel_throwing_knife", false), item("quartz_cutting_knife", false, "ae2:knife"),
+                new ItemInfo("aether:lightning_knife", "aether", "Lightning Knife", false, 0, 0, false, List.of()),
                 item("tomato_seed", false), item("lettuce_seeds", false), item("tagged_seeds", false),
                 item("seed_bag", false), item("seed_pouch", false), item("seed_oil", false), item("seed_crate", false),
                 item("seed_bag_tomato_seeds", false), item("seed_pouch_turnip_seed", false),
@@ -84,6 +85,9 @@ class UtilityTagDetectorTest {
         }
         assertEquals(List.of("garden:apple_juice"), ids(detect("1.21.1", "c", items,
                 Map.of("#toughasnails:other_tag", List.of())), "toughasnails_drink"));
+        assertEquals(List.of(), ids(detect("1.21.1", "c", items,
+                Map.of("toughasnails:cooling_armor", List.of("alexsmobs:froststalker_helmet")), "alexsmobs"),
+                "toughasnails_drink"));
     }
 
     @Test

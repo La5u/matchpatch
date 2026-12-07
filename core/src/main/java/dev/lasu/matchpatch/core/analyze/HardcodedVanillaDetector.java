@@ -72,7 +72,8 @@ public final class HardcodedVanillaDetector {
                 if (preservesIngredientIdentity(recipe, ingredient, category)) {
                     continue;
                 }
-                String tag = MaterialForms.tag(category, snapshot.tagNamespace(), ingredient);
+                String tag = category == MILK ? IngredientClassifier.milkTag(snapshot.tagNamespace(), index)
+                        : MaterialForms.tag(category, snapshot.tagNamespace(), ingredient);
                 Set<String> alternatives = substitutes.getOrDefault(category, Set.of());
                 if (category == DEEPSLATE && MaterialForms.isCobbled(ingredient)) {
                     String utilityTag = MaterialRecipeRules.deepslateUtilityTag(recipe);

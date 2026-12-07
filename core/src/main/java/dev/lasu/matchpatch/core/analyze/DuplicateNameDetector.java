@@ -35,7 +35,7 @@ public final class DuplicateNameDetector {
     private static final Set<String> AMBIGUOUS_NAMES = Set.of(
             "key", "icon", "frame", "bucket", "hammer", "chisel", "straw", "spell_book", "stove", "radio"
     );
-    private static final Pattern HOST_SPECIFIC = ItemNames.tokens("spawn_eggs?|upgrades?");
+    private static final Pattern HOST_SPECIFIC = ItemNames.tokens("spawn_eggs?|upgrades?|banner_patterns?");
     private static final Pattern DISC_ID = Pattern.compile("^music_disc_|_disc$");
     private static final Set<String> CROPS = Set.of("corn", "onion", "tomato", "rice");
 

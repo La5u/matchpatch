@@ -22,6 +22,8 @@ class DuplicateNameDetectorTest {
                 item("naturalist:crab_spawn_egg", "Crab Spawn Egg", false),
                 item("sophisticatedbackpacks:anvil_upgrade", "Anvil Upgrade", false),
                 item("travelersbackpack:anvil_upgrade", "Anvil Upgrade", false),
+                item("alexsmobs:banner_pattern_bear", "Banner Pattern", false),
+                item("supplementaries:dragon_banner_pattern", "Banner Pattern", false),
                 item("bakery:pancake", "Pancake", false),
                 item("supplementaries:pancake_disc", "Pancake", false),
                 item("supplementaries:pancake", "Pancake", true, "minecraft:music_discs")
