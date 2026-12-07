@@ -44,6 +44,10 @@ public final class DuplicateNameDetector {
     }
 
     static List<DuplicateGroup> detect(RegistrySnapshot snapshot, TagIndex index) {
+        return detect(snapshot, index, false);
+    }
+
+    static List<DuplicateGroup> detect(RegistrySnapshot snapshot, TagIndex index, boolean includeShared) {
         Map<String, Map<Boolean, List<ItemInfo>>> byName = new TreeMap<>();
         Map<String, ConventionalMaterialForm> forms = new HashMap<>();
         for (ItemInfo item : snapshot.items()) {
@@ -91,15 +95,16 @@ public final class DuplicateNameDetector {
             }
             String tag = form == null ? suggestedTag(name, snapshot.tagNamespace(), items, index)
                     : form.tag(snapshot.tagNamespace());
-            boolean alreadyShared = form == null
-                    ? sharedTags.stream().anyMatch(shared -> isSpecific(shared, name, items.size(), tagSizes))
-                    : sharedTags.contains(tag);
-            if (!alreadyShared) {
+            String existing = form == null
+                    ? sharedTags.stream().filter(shared -> isSpecific(shared, name, items.size(), tagSizes))
+                            .sorted(Comparator.comparing(shared -> !shared.equals(tag))).findFirst().orElse(null)
+                    : sharedTags.contains(tag) ? tag : null;
+            if (existing == null || includeShared) {
                 List<DuplicateGroup.Item> members = items.stream()
                         .sorted(Comparator.comparing(ItemInfo::id))
                         .map(item -> new DuplicateGroup.Item(item.id(), item.modId(), item.displayName()))
                         .toList();
-                groups.add(new DuplicateGroup("dup:" + key, name, tag, members, List.copyOf(sharedTags)));
+                groups.add(new DuplicateGroup("dup:" + key, name, existing == null ? tag : existing, members, List.copyOf(sharedTags)));
             }
         });
         return List.copyOf(groups);
@@ -107,12 +112,7 @@ public final class DuplicateNameDetector {
 
     private static String duplicateName(ItemInfo item) {
         String path = ItemNames.normalize(ItemNames.basename(item.id()));
-        String display = ItemNames.normalize(item.displayName());
-        String displayName = item.displayName();
-        if (display.isEmpty() || (displayName.indexOf(' ') < 0 && displayName.indexOf('.') >= 0)) {
-            return NAME_ALIASES.getOrDefault(path, path);
-        }
-        return NAME_ALIASES.getOrDefault(display, display);
+        return NAME_ALIASES.getOrDefault(path, path);
     }
 
     private static boolean isSpecific(String tag, String name, int groupSize, Map<String, Integer> tagSizes) {

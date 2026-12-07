@@ -11,5 +11,7 @@ public record HardcodedRecipeFinding(
         String suggestedTag,
         String category,
         double confidence,
-        String reason
+        String reason,
+        boolean rewritable,
+        String duplicateGroupId
 ) {}

@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
-import { isPositiveInteger, isResourceId } from './Triage'
+import { isPositiveInteger, isResourceId, NO_RECIPE_SOURCE } from './Triage'
 import type { ManualPatch, RegistrySnapshot, SnapshotRecipe } from './types'
 
 const SEARCH_LIMIT = 30
@@ -56,6 +56,12 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }:
   const tags = useMemo(() => Object.keys(snapshot.tags).sort().map(value => ({ value, search: value })), [snapshot])
   const itemMatches = pickedItem ? [] : findMatches(items, itemQuery)
   const recipeMatches = recipe ? [] : findMatches(recipes, recipeQuery)
+  const itemId = itemQuery.trim()
+  const tagId = tagInput.trim().replace(/^#/, '')
+  const rewriteTagId = rewriteTag.trim().replace(/^#/, '')
+  const missingSource = isResourceId(itemId.replace(/^#/, '')) && (itemId.startsWith('#')
+    ? !Object.hasOwn(snapshot.tags, itemId.slice(1)) : !items.some(({ value }) => value.id === itemId))
+  const rewritable = recipe?.rewritable ?? Boolean(recipe?.rawJson)
 
   return <div className="manual-grid">
     <section className="table-card manual-card" aria-labelledby="manual-tag-heading">
@@ -100,6 +106,10 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }:
           setTagInput(value)
           setTagError('')
         }} />
+        {missingSource && <p className="export-warning" role="status">
+          <code>{itemId}</code> is missing from this snapshot. You can still add it as an optional tag entry.
+        </p>}
+        {isResourceId(tagId) && !Object.hasOwn(snapshot.tags, tagId) && <p className="manual-muted">This creates a new tag.</p>}
         {tagError && <p className="error-text" role="alert">{tagError}</p>}
         <button className="button primary" type="submit">Add to Patch</button>
       </form>
@@ -139,13 +149,15 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }:
         : <p className="manual-muted">No recipes match your search.</p>)}
       {recipe && <div className="manual-form">
         <p>Result <code>{recipe.resultCount}× {recipe.resultItem}</code></p>
-        {recipe.ingredients.some(ingredient => ingredient.kind === 'item') &&
+        {!rewritable && <p className="manual-muted">{NO_RECIPE_SOURCE}</p>}
+        {rewritable && recipe.ingredients.some(ingredient => ingredient.kind === 'item') &&
           <p className="manual-muted">Select an item ingredient to replace it with a tag.</p>}
         <div className="manual-ingredients" role="group" aria-label="Recipe ingredients">
           {recipe.ingredients.map(({ kind, value, count }, index) => {
             const label = `${count > 1 ? `${count}× ` : ''}${kind === 'tag' ? '#' : ''}${value}`
             return kind === 'item'
             ? <button className="button" type="button" key={index} aria-pressed={fromItem === value}
+              disabled={!rewritable} title={!rewritable ? NO_RECIPE_SOURCE : undefined}
               onClick={() => {
                 const queued = patch.recipeRewrites.find(rewrite => rewrite.recipeId === recipe.id && rewrite.fromItem === value)
                 setFromItem(value)
@@ -157,7 +169,7 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }:
           })}
           {!recipe.ingredients.length && <span className="manual-muted">No ingredients listed in the snapshot.</span>}
         </div>
-        {fromItem && <form className="manual-form" aria-label={`Rewrite ${fromItem}`} onSubmit={event => {
+        {rewritable && fromItem && <form className="manual-form" aria-label={`Rewrite ${fromItem}`} onSubmit={event => {
           event.preventDefault()
           const toTag = rewriteTag.trim().replace(/^#/, '')
           if (!isResourceId(toTag) || (count && !isPositiveInteger(count))) {
@@ -178,6 +190,9 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }:
           setFromItem('')
         }}>
           <TagInput tags={tags} value={rewriteTag} onChange={setRewriteTag} />
+          {isResourceId(rewriteTagId) && !Object.hasOwn(snapshot.tags, rewriteTagId) &&
+            !patch.tagAdditions.some(entry => entry.tag === rewriteTagId) &&
+            <p className="export-warning" role="status">This tag is missing from the snapshot. Include tag additions before applying.</p>}
           <label>Output count (optional)
             <input className="count-input" type="number" min="1" max="2147483647" step="1" value={count}
               placeholder={String(recipe.resultCount)} onChange={event => setCount(event.target.value)} />

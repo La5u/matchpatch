@@ -38,6 +38,12 @@ public final class HardcodedVanillaDetector {
     }
 
     static List<HardcodedRecipeFinding> detect(RegistrySnapshot snapshot, TagIndex index) {
+        return detect(snapshot, index, DuplicateNameDetector.detect(snapshot, index, true));
+    }
+
+    static List<HardcodedRecipeFinding> detect(RegistrySnapshot snapshot, TagIndex index, List<DuplicateGroup> groups) {
+        var duplicateByItem = new HashMap<String, DuplicateGroup>();
+        groups.forEach(group -> group.items().forEach(item -> duplicateByItem.put(item.id(), group)));
         var metadata = new HashMap<String, ItemInfo>();
         snapshot.items().forEach(item -> metadata.put(item.id(), item));
         var substitutes = findSubstitutes(snapshot, index, metadata);
@@ -57,14 +63,29 @@ public final class HardcodedVanillaDetector {
             if ("minecraft".equals(recipe.modId()) || recipe.id().startsWith("minecraft:")) {
                 continue;
             }
-            List<String> vanillaItems = recipe.ingredients().stream()
+            List<String> fixedItems = recipe.ingredients().stream()
                     .filter(ingredient -> "item".equals(ingredient.kind()))
                     .map(IngredientRef::value)
-                    .filter(ingredient -> ingredient.startsWith("minecraft:"))
                     .distinct()
                     .toList();
-            List<JsonElement> slots = vanillaItems.isEmpty() ? List.of() : inputSlots(recipe.rawJson());
-            for (String ingredient : vanillaItems) {
+            List<JsonElement> slots = fixedItems.isEmpty() ? List.of() : inputSlots(recipe.rawJson());
+            for (String ingredient : fixedItems) {
+                DuplicateGroup group = duplicateByItem.get(ingredient);
+                if (group != null) {
+                    Set<String> alternatives = group.items().stream().map(DuplicateGroup.Item::id)
+                            .filter(id -> !id.equals(ingredient)).collect(Collectors.toSet());
+                    if (!alreadyAcceptsAlternatives(slots, ingredient, group.suggestedTag(), alternatives, index)) {
+                        findings.add(new HardcodedRecipeFinding("hardcoded:" + recipe.id() + ":" + ingredient,
+                                recipe.id(), recipe.modId(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
+                                ingredient, group.suggestedTag(), group.normalizedName(), 0.92,
+                                "Recipe hardcodes " + ingredient + " from a cross-mod duplicate group",
+                                recipe.rewritable(), group.id()));
+                    }
+                    continue;
+                }
+                if (!ingredient.startsWith("minecraft:")) {
+                    continue;
+                }
                 IngredientCategory category = vanillaCategory(ingredient, index);
                 if (category == null) {
                     continue;
@@ -320,7 +341,7 @@ public final class HardcodedVanillaDetector {
                 ingredient, tag, category.id(), 0.92,
                 "Recipe hardcodes vanilla item " + ingredient + " while " + alternatives + " modded "
                         + (alternatives == 1 ? "item belongs" : "items belong")
-                        + " to " + category.id());
+                        + " to " + category.id(), recipe.rewritable(), null);
     }
 
     private static Map<String, IngredientCategory> vanillaIngredients() {

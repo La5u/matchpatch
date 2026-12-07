@@ -20,9 +20,11 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 public final class DatapackExporter {
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
@@ -31,8 +33,12 @@ public final class DatapackExporter {
     private static final Set<String> OUTPUT_KEYS = Set.of("result", "results", "output", "outputs");
     private static final Set<String> NON_INGREDIENT_KEYS = Set.of(
             "container", "remainder", "transitionalItem", "transitional_item",
-            "components", "nbt", "conditions", "forge:conditions", "neoforge:conditions"
+            "components", "nbt", "conditions", "forge:conditions", "neoforge:conditions",
+            "type", "pattern", "group", "category", "description", "tag"
     );
+
+    private static final Set<String> INPUT_KEYS = Set.of("ingredients", "ingredient", "inputs", "input", "key",
+            "base", "addition", "template", "ingredient1", "ingredient2");
 
     private DatapackExporter() {}
 
@@ -94,7 +100,14 @@ public final class DatapackExporter {
         valuesByPath.forEach((path, values) -> {
             JsonObject tag = new JsonObject();
             tag.addProperty("replace", false);
-            tag.add("values", JSON.toJsonTree(values));
+            JsonArray entries = new JsonArray();
+            for (String value : values) {
+                JsonObject entry = new JsonObject();
+                entry.addProperty("id", value);
+                entry.addProperty("required", false);
+                entries.add(entry);
+            }
+            tag.add("values", entries);
             files.put(path, json(tag));
         });
     }
@@ -118,13 +131,22 @@ public final class DatapackExporter {
             if (original == null) {
                 throw new IllegalArgumentException("Unknown recipe " + rewrite.recipeId());
             }
-            JsonObject recipe = changedRecipes.computeIfAbsent(original.id(), key -> parseRecipe(original));
-            String toTag = withoutTagPrefix(rewrite.toTag());
-            resourceFile(toTag, "tag");
-            rewriteItems(recipe, rewrite.fromItem(), toTag);
-            if (rewrite.outputCountOverride() != null) {
-                checkCount(rewrite.outputCountOverride());
-                overrideCount(recipe, original, rewrite.outputCountOverride(), modern);
+            if (!original.rewritable()) {
+                continue;
+            }
+            try {
+                JsonObject recipe = changedRecipes.computeIfAbsent(original.id(), key -> parseRecipe(original));
+                String toTag = withoutTagPrefix(rewrite.toTag());
+                resourceFile(toTag, "tag");
+                if (rewriteItems(recipe, rewrite.fromItem(), toTag, false) == 0) {
+                    throw new IllegalArgumentException("No ingredient matching " + rewrite.fromItem() + " in the source JSON");
+                }
+                if (rewrite.outputCountOverride() != null) {
+                    checkCount(rewrite.outputCountOverride());
+                    overrideCount(recipe, original, rewrite.outputCountOverride(), modern);
+                }
+            } catch (IllegalArgumentException ex) {
+                throw new IllegalArgumentException("Cannot rewrite recipe " + original.id() + ": " + ex.getMessage(), ex);
             }
         }
         return changedRecipes;
@@ -144,24 +166,62 @@ public final class DatapackExporter {
         throw new IllegalArgumentException("Missing recipe JSON object for " + recipe.id());
     }
 
-    private static void rewriteItems(JsonElement element, String fromItem, String toTag) {
+    private static int rewriteItems(JsonElement element, String fromItem, String toTag, boolean input) {
+        int count = 0;
         if (element.isJsonArray()) {
-            for (JsonElement entry : element.getAsJsonArray()) {
-                rewriteItems(entry, fromItem, toTag);
+            JsonArray array = element.getAsJsonArray();
+            for (int i = 0; i < array.size(); i++) {
+                JsonElement value = array.get(i);
+                if (input && matchesItem(value, fromItem)) {
+                    array.set(i, tagSelector(toTag));
+                    count++;
+                } else {
+                    count += rewriteItems(value, fromItem, toTag, input);
+                }
             }
         } else if (element.isJsonObject()) {
             JsonObject object = element.getAsJsonObject();
-            String item = stringValue(object.get("item"));
-            if (item != null && (item.equals(fromItem) || (item.indexOf(':') < 0 && ("minecraft:" + item).equals(fromItem)))) {
+            if (matchesItem(object.get("item"), fromItem)) {
                 object.remove("item");
                 object.addProperty("tag", toTag);
+                count++;
             }
-            object.entrySet().forEach(entry -> {
-                if (!OUTPUT_KEYS.contains(entry.getKey()) && !NON_INGREDIENT_KEYS.contains(entry.getKey())) {
-                    rewriteItems(entry.getValue(), fromItem, toTag);
+            for (var entry : object.entrySet()) {
+                String field = entry.getKey();
+                if (OUTPUT_KEYS.contains(field) || NON_INGREDIENT_KEYS.contains(field)) {
+                    continue;
                 }
-            });
+                boolean selector = input || INPUT_KEYS.contains(field);
+                if (selector && matchesItem(entry.getValue(), fromItem)) {
+                    entry.setValue(tagSelector(toTag));
+                    count++;
+                } else {
+                    count += rewriteItems(entry.getValue(), fromItem, toTag, selector);
+                }
+            }
         }
+        return count;
+    }
+
+    private static boolean matchesItem(JsonElement value, String fromItem) {
+        String item = stringValue(value);
+        return item != null && (item.equals(fromItem) || (item.indexOf(':') < 0 && ("minecraft:" + item).equals(fromItem)));
+    }
+
+    private static JsonObject tagSelector(String tag) {
+        JsonObject selector = new JsonObject();
+        selector.addProperty("tag", tag);
+        return selector;
+    }
+
+    public static List<String> rewriteWarnings(RegistrySnapshot snapshot, PatchPlan plan) {
+        Set<String> missing = snapshot.recipes().stream().filter(recipe -> !recipe.rewritable())
+                .map(RecipeInfo::id).collect(Collectors.toSet());
+        Set<String> removals = Set.copyOf(plan.recipeRemovals());
+        return plan.recipeRewrites().stream().map(PatchPlan.RecipeRewrite::recipeId).distinct()
+                .filter(id -> missing.contains(id) && !removals.contains(id))
+                .map(id -> "Skipped recipe " + id + " because it has no source JSON. Use a manual removal or edit its source script.")
+                .toList();
     }
 
     private static void overrideCount(JsonObject recipe, RecipeInfo original, int count, boolean modern) {
@@ -265,7 +325,7 @@ public final class DatapackExporter {
                 ? element.getAsString() : null;
     }
 
-    private static String resourceFile(String id, String directory) {
+    static String resourceFile(String id, String directory) {
         if (id == null) {
             throw new IllegalArgumentException("Missing resource ID");
         }
@@ -280,7 +340,7 @@ public final class DatapackExporter {
         return "data/" + namespace + "/" + directory + "/" + path + ".json";
     }
 
-    private static String json(JsonObject object) {
+    static String json(JsonObject object) {
         return JSON.toJson(object) + "\n";
     }
 

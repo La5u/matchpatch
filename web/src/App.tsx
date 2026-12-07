@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
-import { applyRemote, checkPlan, connect, fetchSnapshot, previewRemote } from './api'
+import { applyRemote, changeAppliedState, checkPlan, connect, fetchSnapshot, fetchState, previewRemote } from './api'
 import { DEMO_REPORT, demoSnapshot } from './demo'
 import { generateOfflinePreview } from './offline'
 import Conversions from './Conversions'
@@ -8,13 +8,13 @@ import ManualFix from './ManualFix'
 import Preview from './Preview'
 import type { PreviewState } from './Preview'
 import { BrokenTagTable, CollisionTable, CoverageTable, DuplicateTable, isPositiveInteger, isResourceId, RecipeTable, UntaggedTable } from './Triage'
-import type { AuditReport, ExportFormat, HealthResponse, ManualPatch, PatchPlan, RecipeCollisionFinding, RegistrySnapshot } from './types'
+import type { ApplyState, AuditReport, ExportFormat, HealthResponse, ManualPatch, PatchPlan, RecipeCollisionFinding, RegistrySnapshot } from './types'
 
 const PACK_NAME = 'matchpatch_generated'
 
 const panels = [
   { id: 'untagged', icon: '◇', title: 'Untagged Lookalikes', description: 'Approve shared item tags for modded items that fit the same category.' },
-  { id: 'recipes', icon: '⇄', title: 'Hardcoded Recipes', description: 'Replace fixed vanilla ingredients with shared tags and adjust recipe yields.' },
+  { id: 'recipes', icon: '⇄', title: 'Hardcoded Recipes', description: 'Replace fixed ingredients with shared tags and adjust recipe yields.' },
   { id: 'collisions', icon: '×', title: 'Recipe Collisions', description: 'Choose which recipes to disable when the same input produces different items.' },
   { id: 'brokenTags', icon: '#', title: 'Broken / Split Tags', description: 'Review empty ingredient tags and bridge equivalent tags across namespaces.' },
   { id: 'duplicates', icon: '▤', title: 'Cross-Mod Duplicates', description: 'Group equivalent items from different mods under a shared item tag.' },
@@ -41,7 +41,7 @@ function useSelection() {
       return next
     })
   }
-  return { selected, setSelected }
+  return { selected, setSelected, setSelection }
 }
 
 function updateField(setter: Dispatch<SetStateAction<Record<string, string>>>, key: string, value: string) {
@@ -99,10 +99,76 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
   const [snapshotError, setSnapshotError] = useState('')
   const [snapshotAttempt, setSnapshotAttempt] = useState(0)
   const [format, setFormat] = useState<ExportFormat>('datapack')
+  const [target, setTarget] = useState('')
+  const [applied, setApplied] = useState<ApplyState | null>(null)
+  const [stateError, setStateError] = useState('')
+  const [stateAttempt, setStateAttempt] = useState(0)
   const [preview, setPreview] = useState<PreviewState | null>(null)
   const [planCheck, setPlanCheck] = useState<{ key: string; findings: RecipeCollisionFinding[]; error?: string }>()
   const [applying, setApplying] = useState(false)
-  const [applyStatus, setApplyStatus] = useState<{ text: string; error: boolean } | null>(null)
+  const [applyStatus, setApplyStatus] = useState<{ text: string; error: boolean; issues?: string[] } | null>(null)
+
+  function hydrate(state: ApplyState) {
+    const saved = state.plan
+    const savedTags = new Map((saved?.tagAdditions ?? []).map(({ tag, items }) =>
+      [tag.replace(/^#/, ''), new Set(items)],
+    ))
+    // Consume matching audit selections first. Fixes that no longer appear in the live audit
+    // remain editable in Manual Fix, including disabled recipes and rewrites already on disk.
+    function take(tag: string, ids: string[]) {
+      const members = savedTags.get(tag.replace(/^#/, ''))
+      if (!members || !ids.every(id => members.has(id))) return false
+      ids.forEach(id => members.delete(id))
+      return true
+    }
+    const groupIds = report.duplicateGroups.filter(group => take(group.suggestedTag, group.items.map(item => item.id)))
+      .map(group => group.id)
+    duplicates.setSelection(new Set(groupIds))
+    untagged.setSelection(new Set(report.untaggedLookalikes.filter(finding => take(finding.suggestedTag, [finding.itemId]))
+      .map(finding => finding.id)))
+    bridges.setSelection(new Set((report.brokenTags ?? []).filter(finding =>
+      finding.suggestedBridgeTag && take(finding.tag, [finding.suggestedBridgeTag]),
+    ).map(finding => finding.id)))
+    const existing = new Map((saved?.recipeRewrites ?? []).map(rewrite => [`${rewrite.recipeId} ${rewrite.fromItem}`, rewrite]))
+    const counts: Record<string, string> = {}
+    const selected = report.hardcodedRecipes.filter(finding => {
+      const key = `${finding.recipeId} ${finding.hardcodedItem}`
+      const rewrite = existing.get(key)
+      if (!rewrite || finding.rewritable === false || rewrite.toTag !== finding.suggestedTag) return false
+      if (finding.duplicateGroupId && report.duplicateGroups.some(group => group.id === finding.duplicateGroupId)
+        && !groupIds.includes(finding.duplicateGroupId)) return false
+      existing.delete(key)
+      if (rewrite.outputCountOverride !== null) counts[rewrite.recipeId] = String(rewrite.outputCountOverride)
+      return true
+    })
+    recipes.setSelection(new Set(selected.map(finding => finding.id)))
+    setOverrides(counts)
+    setEditedTags({})
+    const removed = new Set(saved?.recipeRemovals ?? [])
+    const collisionRecipes = new Set((report.recipeCollisions ?? []).flatMap(finding => [finding.recipeA, finding.recipeB]))
+    removals.setSelection(new Set([...removed].filter(id => collisionRecipes.has(id))))
+    setManualPatch({
+      tagAdditions: [...savedTags].flatMap(([tag, members]) => [...members].map(item => ({ tag, item }))),
+      recipeRewrites: [...existing.values()],
+      recipeRemovals: [...removed].filter(id => !collisionRecipes.has(id)),
+    })
+    setConversions(saved?.customConversions ?? [])
+    setFormat(state.format ?? 'datapack')
+    setTarget(state.activeTarget ?? state.availableTargets.find(option => option.id !== 'world')?.id ?? 'world')
+    setApplied(state)
+  }
+
+  useEffect(() => {
+    if (!health) return
+    const controller = new AbortController()
+    setStateError('')
+    fetchState(AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]))
+      .then(state => { if (!controller.signal.aborted) hydrate(state) })
+      .catch(error => {
+        if (!controller.signal.aborted) setStateError(error instanceof Error ? error.message : 'Could not load applied fixes.')
+      })
+    return () => controller.abort()
+  }, [health, stateAttempt])
 
   useEffect(() => {
     if (tab !== 'manual' || !health || liveSnapshot) return
@@ -129,14 +195,19 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
 
   let invalidTag = false
   let invalidOverride = false
+  const groups = new Map(report.duplicateGroups.map(group => [group.id, group]))
+  function includeGroup(group: AuditReport['duplicateGroups'][number]) {
+    const tag = (editedTags[group.id] ?? group.suggestedTag).trim()
+    if (!isResourceId(tag)) invalidTag = true
+    addTagItems(tag, group.items.map(item => item.id))
+    return tag
+  }
   for (const finding of report.untaggedLookalikes) {
     if (untagged.selected.has(finding.id)) addTagItems(finding.suggestedTag, [finding.itemId])
   }
   for (const group of report.duplicateGroups) {
     if (!duplicates.selected.has(group.id)) continue
-    const tag = (editedTags[group.id] ?? group.suggestedTag).trim()
-    if (!isResourceId(tag)) invalidTag = true
-    addTagItems(tag, group.items.map(item => item.id))
+    includeGroup(group)
   }
 
   for (const finding of report.brokenTags ?? []) {
@@ -161,10 +232,11 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
     if (!recipes.selected.has(finding.id) || recipeRemovals.has(finding.recipeId)) continue
     automaticRecipes.add(finding.recipeId)
     if (manualRewrites.has(key)) continue
+    const group = finding.duplicateGroupId ? groups.get(finding.duplicateGroupId) : undefined
     rewrites.set(key, {
       recipeId: finding.recipeId,
       fromItem: finding.hardcodedItem,
-      toTag: finding.suggestedTag,
+      toTag: group ? includeGroup(group) : finding.suggestedTag,
       outputCountOverride: null,
     })
   }
@@ -214,14 +286,17 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [checkKey])
+  }, [checkKey, applied])
 
+  const availableTargets = applied?.availableTargets ?? health?.availableTargets ?? []
+  const kubejsInstalled = applied?.kubejsInstalled ?? health?.kubejsInstalled
+  const effectiveTarget = format === 'kubejs' ? 'kubejs/data' : target
   const applyBlocked = !health ? 'Apply is available when connected to Minecraft.'
     : !health.canApply ? 'This Minecraft server has disabled applying patches.'
-    : invalid || (!total ? 'Select at least one fix to apply.' : '')
-      || (checking ? 'Checking for new recipe collisions…' : '')
-  const liveKubeOverrides = health && format === 'kubejs' &&
-    recipeRewrites.some(rewrite => rewrite.outputCountOverride !== null)
+    : !applied ? 'Load applied fixes before making changes.'
+    : format === 'kubejs' && !kubejsInstalled ? 'Install KubeJS to apply this format. Preview and download are available.'
+    : !availableTargets.some(option => option.id === effectiveTarget) ? 'Choose an available apply target.'
+    : invalid || (checking ? 'Checking for new recipe collisions…' : '')
   const counts = {
     untagged: report.summary.untaggedCount,
     recipes: report.summary.hardcodedRecipeCount,
@@ -238,8 +313,8 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
     const pending = { format: nextFormat }
     setPreview(pending)
     try {
-      const files = health ? await previewRemote(nextFormat, nextPlan) : generateOfflinePreview(nextFormat, nextPlan)
-      setPreview(current => current === pending ? { format: nextFormat, files } : current)
+      const output = health ? await previewRemote(nextFormat, nextPlan) : { files: generateOfflinePreview(nextFormat, nextPlan) }
+      setPreview(current => current === pending ? { format: nextFormat, ...output } : current)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Preview failed.'
       setPreview(current => current === pending ? { format: nextFormat, error: message } : current)
@@ -266,22 +341,46 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
     <CollisionWarning findings={currentCheck?.findings ?? []} onDisable={disableCollidingRecipe} />
   </>
 
-  async function apply() {
+  async function apply(action: 'apply' | 'undo' | 'reset') {
+    if (action === 'reset' && !window.confirm('Clear every applied Match & Patch fix and its undo history?')) return
     setApplying(true)
     setApplyStatus(null)
     try {
-      const result = await applyRemote(format, plan)
-      if (!result.ok) throw new Error('Minecraft could not apply the patch.')
-      const count = result.writtenFiles.length
+      const result = action === 'apply' ? await applyRemote(format, effectiveTarget, plan) : await changeAppliedState(action)
+      if (!result.ok || !result.reloaded) throw new Error('Minecraft could not reload the patch.')
+      const state = await fetchState()
+      setApplied(state)
+      setLiveSnapshot(null)
+      setPlanCheck(undefined)
+      if (action !== 'apply') hydrate(state)
+      const verification = result.verification
+      const counts = verification && [
+        [verification.tagAdditions, 'tag additions'],
+        [verification.recipeRemovals, 'removals'],
+        [verification.recipeRewrites, 'rewrites'],
+        [verification.conversions, 'conversions'],
+      ] as const
+      const issues = [...result.warnings, ...(verification?.unconfirmed ?? [])]
+      const verified = counts && counts.map(([count, label]) => `${count.confirmed}/${count.requested} ${label}`).join(', ')
       setApplyStatus({
-        text: `Wrote ${count} ${count === 1 ? 'file' : 'files'}. ${result.reloaded ? 'Minecraft reloaded.' : 'Minecraft still needs a reload.'}`,
-        error: !result.reloaded,
+        text: action === 'reset' ? 'Cleared all applied fixes and reloaded Minecraft.'
+          : `Minecraft reloaded. ${verified ? `Confirmed ${verified}.` : 'Restored the previous state.'}`,
+        error: issues.length > 0,
+        issues,
       })
     } catch (error) {
       setApplyStatus({ text: error instanceof Error ? error.message : 'Apply failed.', error: true })
     } finally {
       setApplying(false)
     }
+  }
+
+  if (health?.canApply && !applied) {
+    return <main className="connection-message">
+      {stateError ? <><p role="alert">{stateError}</p><button className="button" type="button"
+        onClick={() => setStateAttempt(value => value + 1)}>Retry applied fixes</button></>
+        : <p role="status">Loading applied fixes…</p>}
+    </main>
   }
 
   return <div className="workspace">
@@ -322,6 +421,10 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
           <span>Explore a sample modpack and export fixes locally.</span>
         </div>}
         <Metrics report={report} />
+        {report.warnings && report.warnings.length > 0 && <details className="export-status export-warning">
+          <summary>{report.warnings.length} registry scan warnings</summary>
+          <ul>{report.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>
+        </details>}
         <section className="triage-panel" role="tabpanel" id="audit-panel" aria-labelledby={`tab-${tab}`}>
           <div className="section-heading">
             <h2>{info.title}</h2><p>{info.description}</p>
@@ -347,11 +450,33 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
       </main>
       <footer className="export-panel" aria-label="Export and apply">
         {collisionStatus}
-        {!invalid && liveKubeOverrides && <p className="export-status export-warning">
-          The Minecraft KubeJS exporter skips output count overrides. Live Datapack exports include them.
+        {stateError && <p className="export-status error-text" role="alert">{stateError}{' '}
+          <button className="button" type="button" onClick={() => setStateAttempt(value => value + 1)}>Retry applied fixes</button>
         </p>}
+        {health && format === 'kubejs' && !kubejsInstalled && <p className="export-status export-warning">{applyBlocked}</p>}
+        {health && effectiveTarget === 'world' && <p className="export-status">
+          This applies only to the current world at <code>{availableTargets.find(option => option.id === 'world')?.path}</code>.
+        </p>}
+        {health && applied && <div className="export-row">
+          {format === 'datapack' ? <label>Apply to{' '}
+            <select value={target} onChange={event => setTarget(event.target.value)} disabled={applying}>
+              {!availableTargets.some(option => option.id === target) && <option value={target}>Select an available target</option>}
+              {availableTargets.map(option => <option key={option.id} value={option.id}>
+                {option.label}{option.id !== 'world' ? ` · ${option.path}` : ''}
+              </option>)}
+            </select>
+          </label> : kubejsInstalled && <span>Apply to Whole Modpack (Global) · kubejs</span>}
+          <button className="button" type="button" onClick={() => void apply('undo')} disabled={applying || !applied.canUndo}>Undo Last Apply</button>
+          <button className="button" type="button" onClick={() => void apply('reset')} disabled={applying || !applied.plan}>Clear All Applied Fixes</button>
+        </div>}
         {(invalid || applyStatus) && <div className={`export-status ${invalid || applyStatus?.error ? 'error-text' : ''}`}
-          role={invalid || applyStatus?.error ? 'alert' : 'status'}>{invalid || applyStatus?.text}</div>}
+          role={invalid || applyStatus?.error ? 'alert' : 'status'}>
+          {invalid || applyStatus?.text}
+          {applyStatus?.issues && applyStatus.issues.length > 0 && <details>
+            <summary>{applyStatus.issues.length} verification warnings</summary>
+            <ul>{applyStatus.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>
+          </details>}
+        </div>}
         <div className="export-row">
           <div className="selection-summary" aria-live="polite">
             <div><span className="selection-count">{total}</span> <strong>{total === 1 ? 'fix' : 'fixes'} selected</strong></div>
@@ -367,7 +492,7 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
           </button>
           <span className="apply-control" title={applyBlocked || undefined} tabIndex={applyBlocked ? 0 : undefined}
             aria-label={applyBlocked || undefined}>
-            <button className="button primary" type="button" onClick={apply} disabled={Boolean(applyBlocked) || applying}>
+            <button className="button primary" type="button" onClick={() => void apply('apply')} disabled={Boolean(applyBlocked) || applying}>
               {applying ? 'Applying…' : 'Apply & /reload in Minecraft'}
             </button>
           </span>

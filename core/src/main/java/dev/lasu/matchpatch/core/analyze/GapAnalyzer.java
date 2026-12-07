@@ -7,8 +7,9 @@ public final class GapAnalyzer {
     public static AuditReport analyze(RegistrySnapshot snapshot) {
         TagIndex index = new TagIndex(snapshot);
         var untagged = UntaggedLookalikeDetector.detect(snapshot, index);
-        var hardcoded = HardcodedVanillaDetector.detect(snapshot, index);
-        var duplicates = DuplicateNameDetector.detect(snapshot, index);
+        var groups = DuplicateNameDetector.detect(snapshot, index, true);
+        var hardcoded = HardcodedVanillaDetector.detect(snapshot, index, groups);
+        var duplicates = groups.stream().filter(group -> !group.sharedTags().contains(group.suggestedTag())).toList();
         var collisions = RecipeCollisionDetector.detect(snapshot, index);
         var brokenTags = BrokenTagDetector.detect(snapshot, index);
         var wood = WoodMatrixDetector.detect(snapshot, index);
@@ -33,7 +34,7 @@ public final class GapAnalyzer {
         Summary summary = new Summary(snapshot.mods().size(), snapshot.items().size(), snapshot.recipes().size(),
                 untagged.size(), hardcoded.size(), duplicates.size(), woodGaps, score, collisions.size(), brokenTags.size());
         return new AuditReport(snapshot.mcVersion(), snapshot.loader(), snapshot.tagNamespace(),
-                summary, untagged, hardcoded, duplicates, wood, collisions, brokenTags);
+                summary, untagged, hardcoded, duplicates, wood, collisions, brokenTags, snapshot.warnings());
     }
 
     private static double proportion(long affected, long total) {

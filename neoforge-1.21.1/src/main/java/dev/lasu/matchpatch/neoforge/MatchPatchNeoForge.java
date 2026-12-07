@@ -1,7 +1,6 @@
 package dev.lasu.matchpatch.neoforge;
 
 import com.mojang.logging.LogUtils;
-import dev.lasu.matchpatch.core.analyze.GapAnalyzer;
 import dev.lasu.matchpatch.core.analyze.Summary;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import dev.lasu.matchpatch.core.server.CompatHttpServer;
@@ -47,21 +46,27 @@ public final class MatchPatchNeoForge {
     private int open(CommandSourceStack source) {
         try {
             MinecraftServer minecraft = source.getServer();
-            RegistrySnapshot snapshot = NeoForgeRegistryExtractor.extract(minecraft);
-            Summary summary = GapAnalyzer.analyze(snapshot).summary();
-            closeServer();
-
-            CompatHttpServer http = new CompatHttpServer(
-                    snapshot, new NeoForgePackApplier(minecraft, snapshot));
-            try {
-                http.start();
-            } catch (RuntimeException e) {
-                http.close();
-                throw e;
+            if (active == null) {
+                RegistrySnapshot snapshot = NeoForgeRegistryExtractor.extract(minecraft);
+                CompatHttpServer http = new CompatHttpServer(snapshot, NeoForgePackApplier.create(minecraft, snapshot));
+                try {
+                    http.start();
+                } catch (RuntimeException e) {
+                    http.close();
+                    throw e;
+                }
+                active = new ActiveServer(http);
+            } else {
+                active.http().refresh(() -> NeoForgeRegistryExtractor.extract(minecraft));
             }
-            active = new ActiveServer(http, summary);
             String url = active.url();
             source.sendSuccess(() -> Component.literal("Match & Patch is available at ").append(link(url)), false);
+            if (!minecraft.isSingleplayer()) {
+                LOGGER.info("Match & Patch is available at {}", url);
+                String tunnel = active.http().sshTunnelHint();
+                LOGGER.info("{}", tunnel);
+                if (source.getEntity() != null) source.sendSuccess(() -> Component.literal(tunnel), false);
+            }
             return 1;
         } catch (IOException | RuntimeException e) {
             LOGGER.error("Could not open Match & Patch", e);
@@ -77,7 +82,7 @@ public final class MatchPatchNeoForge {
             return 0;
         }
 
-        Summary summary = current.summary();
+        Summary summary = current.http().summary();
         source.sendSuccess(() -> Component.literal("Match & Patch is running at ").append(link(current.url()))
                 .append(Component.literal(
                         "\nScanned %d mods, %d items, and %d recipes."
@@ -117,7 +122,7 @@ public final class MatchPatchNeoForge {
                 .withClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, url)));
     }
 
-    private record ActiveServer(CompatHttpServer http, Summary summary) {
+    private record ActiveServer(CompatHttpServer http) {
         private String url() {
             return "http://127.0.0.1:" + http.getPort() + "/";
         }

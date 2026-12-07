@@ -1,6 +1,8 @@
 package dev.lasu.matchpatch.core.analyze;
 
 import dev.lasu.matchpatch.core.model.ItemInfo;
+import dev.lasu.matchpatch.core.model.IngredientRef;
+import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import java.util.List;
 import java.util.Map;
@@ -60,6 +62,32 @@ class DuplicateNameDetectorTest {
         ));
         assertEquals(List.of("lavender", "lettuce"), groups.stream().map(DuplicateGroup::normalizedName).toList());
         assertEquals("forge:crops/lettuce", groups.get(1).suggestedTag());
+    }
+
+    @Test
+    void localizedDisplayNamesDoNotChangeGroupIdentityOrTag() {
+        var groups = detect(List.of(item("create:wheat_flour", "Пшеничная мука", false),
+                item("bakery:flour", "小麦粉", false), item("example:flour_from_wheat", "小麦の粉", false)));
+        assertEquals(1, groups.size());
+        assertEquals("flour", groups.get(0).normalizedName());
+        assertEquals("forge:flour", groups.get(0).suggestedTag());
+        assertEquals(3, groups.get(0).items().size());
+    }
+
+    @Test
+    void hardcodedModdedDuplicateGetsRewriteToTheUnifyingTag() {
+        var recipe = new RecipeInfo("bakery:bread", "bakery", "example:milling", "bakery:bread", 1,
+                List.of(new IngredientRef("item", "create:wheat_flour", 1)),
+                "{\"input\":\"create:wheat_flour\",\"output\":\"bakery:bread\"}");
+        var snapshot = new RegistrySnapshot("1.20.1", "forge", "forge", "", List.of(),
+                List.of(item("create:wheat_flour", "小麦粉", false), item("bakery:flour", "Мука", false)),
+                Map.of(), List.of(recipe));
+        var audit = GapAnalyzer.analyze(snapshot);
+        var finding = audit.hardcodedRecipes().get(0);
+        assertEquals(recipe.id(), finding.recipeId());
+        assertEquals("create:wheat_flour", finding.hardcodedItem());
+        assertEquals(audit.duplicateGroups().get(0).suggestedTag(), finding.suggestedTag());
+        assertEquals(audit.duplicateGroups().get(0).id(), finding.duplicateGroupId());
     }
 
     private static List<DuplicateGroup> detect(List<ItemInfo> items) {

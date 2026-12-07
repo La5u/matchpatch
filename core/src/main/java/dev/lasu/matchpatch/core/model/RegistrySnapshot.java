@@ -8,7 +8,7 @@ import java.util.Map;
 public record RegistrySnapshot(
         String mcVersion, String loader, String tagNamespace, String generatedAt,
         List<ModInfo> mods, List<ItemInfo> items, Map<String, List<String>> tags,
-        List<RecipeInfo> recipes) {
+        List<RecipeInfo> recipes, List<String> skippedRecipes, List<String> warnings) {
 
     public RegistrySnapshot {
         mods = List.copyOf(mods);
@@ -17,5 +17,17 @@ public record RegistrySnapshot(
         tags.forEach((tag, members) -> tagCopy.put(tag, List.copyOf(members)));
         tags = Collections.unmodifiableMap(tagCopy);
         recipes = List.copyOf(recipes);
+        skippedRecipes = skippedRecipes == null ? List.of() : List.copyOf(skippedRecipes);
+        warnings = warnings == null ? List.of() : List.copyOf(warnings);
+    }
+
+    public RegistrySnapshot(String mcVersion, String loader, String tagNamespace, String generatedAt,
+                            List<ModInfo> mods, List<ItemInfo> items, Map<String, List<String>> tags,
+                            List<RecipeInfo> recipes) {
+        this(mcVersion, loader, tagNamespace, generatedAt, mods, items, tags, recipes, List.of(), List.of());
+    }
+
+    public boolean kubejsInstalled() {
+        return mods.stream().anyMatch(mod -> "kubejs".equals(mod.modId()));
     }
 }

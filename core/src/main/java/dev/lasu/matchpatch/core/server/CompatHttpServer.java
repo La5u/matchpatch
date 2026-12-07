@@ -8,6 +8,7 @@ import com.sun.net.httpserver.HttpServer;
 import dev.lasu.matchpatch.core.analyze.AuditReport;
 import dev.lasu.matchpatch.core.analyze.GapAnalyzer;
 import dev.lasu.matchpatch.core.analyze.PlanCollisionChecker;
+import dev.lasu.matchpatch.core.analyze.Summary;
 import dev.lasu.matchpatch.core.export.DatapackExporter;
 import dev.lasu.matchpatch.core.export.KubeJSExporter;
 import dev.lasu.matchpatch.core.export.PatchPlan;
@@ -23,6 +24,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 public final class CompatHttpServer implements AutoCloseable {
     public static final int PREFERRED_PORT = 18472;
@@ -33,10 +36,11 @@ public final class CompatHttpServer implements AutoCloseable {
             .serializeNulls()
             .create();
 
-    private final RegistrySnapshot snapshot;
-    private final AuditReport audit;
+    private record View(RegistrySnapshot snapshot, AuditReport audit) {}
+
+    private volatile View view;
     private final PackApplier applier;
-    private final Object applyLock = new Object();
+    private final ReentrantLock applyLock = new ReentrantLock();
     private final HttpServer server;
     private final ExecutorService executor;
     private boolean started;
@@ -48,8 +52,7 @@ public final class CompatHttpServer implements AutoCloseable {
 
     public CompatHttpServer(RegistrySnapshot snapshot, PackApplier applier, int preferredPort)
             throws IOException {
-        this.snapshot = Objects.requireNonNull(snapshot, "snapshot");
-        this.audit = GapAnalyzer.analyze(snapshot);
+        this.view = new View(Objects.requireNonNull(snapshot, "snapshot"), GapAnalyzer.analyze(snapshot));
         this.applier = applier;
         this.server = bind(preferredPort);
         this.executor = Executors.newFixedThreadPool(4);
@@ -72,12 +75,33 @@ public final class CompatHttpServer implements AutoCloseable {
         return server.getAddress().getPort();
     }
 
+    public void refresh(Supplier<RegistrySnapshot> scan) {
+        // The Minecraft thread must stay available to finish an in-progress HTTP reload.
+        if (!applyLock.tryLock()) return;
+        try {
+            RegistrySnapshot snapshot = scan.get();
+            if (applier != null) applier.refreshSnapshot(snapshot);
+            view = new View(snapshot, GapAnalyzer.analyze(snapshot));
+        } finally {
+            applyLock.unlock();
+        }
+    }
+
+    public Summary summary() {
+        return view.audit().summary();
+    }
+
+    public String sshTunnelHint() {
+        int port = getPort();
+        return "SSH tunnel: ssh -L " + port + ":127.0.0.1:" + port + " <server>";
+    }
+
     @Override
     public synchronized void close() {
         if (!closed) {
             closed = true;
             server.stop(0);
-            executor.shutdownNow();
+            executor.shutdown();
         }
     }
 
@@ -111,8 +135,9 @@ public final class CompatHttpServer implements AutoCloseable {
 
     private void handleApi(HttpExchange exchange, String path) throws IOException {
         String method = switch (path) {
-            case "/api/health", "/api/snapshot", "/api/audit" -> "GET";
-            case "/api/preview/datapack", "/api/preview/kubejs", "/api/check-plan", "/api/apply" -> "POST";
+            case "/api/health", "/api/snapshot", "/api/audit", "/api/state" -> "GET";
+            case "/api/preview/datapack", "/api/preview/kubejs", "/api/check-plan",
+                    "/api/apply", "/api/undo", "/api/reset" -> "POST";
             default -> null;
         };
         if (method == null) {
@@ -124,31 +149,41 @@ public final class CompatHttpServer implements AutoCloseable {
             return;
         }
 
+        View current = view;
+        RegistrySnapshot snapshot = current.snapshot();
         switch (path) {
             case "/api/health" -> sendJson(exchange, 200, Map.of(
                     "status", "ok", "mcVersion", snapshot.mcVersion(),
-                    "loader", snapshot.loader(), "canApply", applier != null));
+                    "loader", snapshot.loader(), "canApply", applier != null,
+                    "kubejsInstalled", snapshot.kubejsInstalled(), "availableTargets", state(snapshot).availableTargets()));
+            case "/api/state" -> sendJson(exchange, 200, state(snapshot));
             case "/api/snapshot" -> sendJson(exchange, 200, snapshot);
-            case "/api/audit" -> sendJson(exchange, 200, audit);
-            case "/api/preview/datapack" -> {
+            case "/api/audit" -> sendJson(exchange, 200, current.audit());
+            case "/api/preview/datapack", "/api/preview/kubejs" -> {
                 PatchPlan plan = readJson(exchange, PatchPlan.class);
-                sendJson(exchange, 200, Map.of("files", DatapackExporter.export(snapshot, plan)));
-            }
-            case "/api/preview/kubejs" -> {
-                PatchPlan plan = readJson(exchange, PatchPlan.class);
-                sendJson(exchange, 200, Map.of("filename", KubeJSExporter.FILENAME,
-                        "content", KubeJSExporter.export(plan)));
+                checkVersion(snapshot, plan);
+                RegistrySnapshot source = applier == null ? snapshot : applier.exportSnapshot(snapshot);
+                var files = path.endsWith("/datapack") ? DatapackExporter.export(source, plan)
+                        : KubeJSExporter.export(source, plan);
+                sendJson(exchange, 200, Map.of("files", files,
+                        "warnings", DatapackExporter.rewriteWarnings(source, plan)));
             }
             case "/api/check-plan" -> {
                 PatchPlan plan = readJson(exchange, PatchPlan.class);
+                RegistrySnapshot source = applier == null ? snapshot : applier.exportSnapshot(snapshot);
                 sendJson(exchange, 200, Map.of("newCollisions",
-                        PlanCollisionChecker.check(snapshot, plan, audit.recipeCollisions())));
+                        PlanCollisionChecker.check(source, plan, current.audit().recipeCollisions())));
             }
-            case "/api/apply" -> apply(exchange);
+            case "/api/apply", "/api/undo", "/api/reset" -> mutate(exchange, path);
         }
     }
 
-    private void apply(HttpExchange exchange) throws IOException {
+    private ApplyState state(RegistrySnapshot snapshot) {
+        return applier == null ? new ApplyState(null, false, null, null, snapshot.kubejsInstalled(), java.util.List.of())
+                : applier.state(snapshot);
+    }
+
+    private void mutate(HttpExchange exchange, String path) throws IOException {
         if (applier == null) {
             error(exchange, 503, "Pack application is unavailable");
             return;
@@ -159,29 +194,47 @@ public final class CompatHttpServer implements AutoCloseable {
             error(exchange, 403, "Pack application requires a local origin");
             return;
         }
-        ApplyRequest request = readJson(exchange, ApplyRequest.class);
-        if (!"datapack".equals(request.format()) && !"kubejs".equals(request.format())) {
-            throw new IllegalArgumentException("Expected format datapack or kubejs");
-        }
-        if (request.plan() == null) {
-            throw new IllegalArgumentException("Expected a patch plan");
-        }
-        if (!snapshot.mcVersion().equals(request.plan().mcVersion())) {
-            throw new IllegalArgumentException("The patch plan targets a different Minecraft version");
-        }
-
         ApplyResult result;
+        ApplyRequest request = path.endsWith("/apply") ? readJson(exchange, ApplyRequest.class) : null;
+        applyLock.lock();
         try {
-            synchronized (applyLock) {
-                result = Objects.requireNonNull(applier.apply(request.format(), request.plan()));
+            if (request != null) {
+                if (!"datapack".equals(request.format()) && !"kubejs".equals(request.format())) {
+                    throw new IllegalArgumentException("Expected format datapack or kubejs");
+                }
+                RegistrySnapshot snapshot = view.snapshot();
+                checkVersion(snapshot, request.plan());
+                if ("kubejs".equals(request.format()) && !snapshot.kubejsInstalled()) {
+                    throw new IllegalArgumentException("Install KubeJS to apply this format, or choose Datapack.");
+                }
+                result = applier.apply(request.format(), request.target(), request.plan());
+            } else {
+                result = path.endsWith("/undo") ? applier.undo() : applier.reset();
             }
+            RegistrySnapshot refreshed = applier.refreshedSnapshot();
+            if (refreshed != null) {
+                view = new View(refreshed, GapAnalyzer.analyze(refreshed));
+            }
+        } catch (IllegalArgumentException e) {
+            throw e;
         } catch (RuntimeException e) {
             System.getLogger(CompatHttpServer.class.getName()).log(
                     System.Logger.Level.ERROR, "Failed to apply Match & Patch patch", e);
-            error(exchange, 500, "Pack application failed");
+            error(exchange, 500, e.getMessage() == null ? "Pack application failed. Check the server log." : e.getMessage());
             return;
+        } finally {
+            applyLock.unlock();
         }
         sendJson(exchange, 200, result);
+    }
+
+    private static void checkVersion(RegistrySnapshot snapshot, PatchPlan plan) {
+        if (plan == null) {
+            throw new IllegalArgumentException("Expected a patch plan");
+        }
+        if (!snapshot.mcVersion().equals(plan.mcVersion())) {
+            throw new IllegalArgumentException("The patch plan targets a different Minecraft version");
+        }
     }
 
     private static <T> T readJson(HttpExchange exchange, Class<T> type) throws IOException {
@@ -280,7 +333,7 @@ public final class CompatHttpServer implements AutoCloseable {
         exchange.getResponseBody().write(bytes);
     }
 
-    private record ApplyRequest(String format, PatchPlan plan) {}
+    private record ApplyRequest(String format, String target, PatchPlan plan) {}
 
     private static final class RequestTooLarge extends IOException {}
 }

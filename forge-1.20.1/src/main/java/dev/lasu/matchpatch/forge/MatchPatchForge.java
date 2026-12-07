@@ -1,7 +1,6 @@
 package dev.lasu.matchpatch.forge;
 
 import com.mojang.logging.LogUtils;
-import dev.lasu.matchpatch.core.analyze.GapAnalyzer;
 import dev.lasu.matchpatch.core.analyze.Summary;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import dev.lasu.matchpatch.core.server.CompatHttpServer;
@@ -23,8 +22,6 @@ public final class MatchPatchForge {
     private static final Logger LOGGER = LogUtils.getLogger();
 
     private CompatHttpServer httpServer;
-    private RegistrySnapshot snapshot;
-    private Summary summary;
 
     public MatchPatchForge() {
         MinecraftForge.EVENT_BUS.addListener(this::registerCommands);
@@ -47,16 +44,18 @@ public final class MatchPatchForge {
 
     private int open(CommandSourceStack source) {
         try {
-            RegistrySnapshot liveSnapshot = ForgeRegistryExtractor.extract(source.getServer());
-            closeHttpServer();
-            httpServer = new CompatHttpServer(liveSnapshot, new ForgePackApplier(source.getServer(), liveSnapshot));
-            try {
-                httpServer.start();
-            } catch (RuntimeException e) {
-                closeHttpServer();
-                throw e;
+            if (httpServer == null) {
+                RegistrySnapshot liveSnapshot = ForgeRegistryExtractor.extract(source.getServer());
+                httpServer = new CompatHttpServer(liveSnapshot, ForgePackApplier.create(source.getServer(), liveSnapshot));
+                try {
+                    httpServer.start();
+                } catch (RuntimeException e) {
+                    closeHttpServer();
+                    throw e;
+                }
+            } else {
+                httpServer.refresh(() -> ForgeRegistryExtractor.extract(source.getServer()));
             }
-            snapshot = liveSnapshot;
         } catch (IOException | RuntimeException e) {
             LOGGER.error("Could not start Match & Patch", e);
             source.sendFailure(Component.literal("Could not start Match & Patch. See the server log."));
@@ -65,6 +64,12 @@ public final class MatchPatchForge {
 
         Component link = serverLink();
         source.sendSuccess(() -> Component.literal("Open Match & Patch at ").append(link), false);
+        if (!source.getServer().isSingleplayer()) {
+            LOGGER.info("Match & Patch is available at {}", link.getString());
+            String tunnel = httpServer.sshTunnelHint();
+            LOGGER.info("{}", tunnel);
+            if (source.getEntity() != null) source.sendSuccess(() -> Component.literal(tunnel), false);
+        }
         return 1;
     }
 
@@ -73,9 +78,7 @@ public final class MatchPatchForge {
             source.sendSuccess(() -> Component.literal("Match & Patch is stopped."), false);
             return 0;
         }
-        if (summary == null) {
-            summary = GapAnalyzer.analyze(snapshot).summary();
-        }
+        Summary summary = httpServer.summary();
 
         Component link = serverLink();
         String counts = ("%nScanned %d mods, %d items and %d recipes."
@@ -113,8 +116,6 @@ public final class MatchPatchForge {
         if (httpServer != null) {
             httpServer.close();
             httpServer = null;
-            snapshot = null;
-            summary = null;
         }
     }
 }

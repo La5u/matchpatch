@@ -1,116 +1,73 @@
 package dev.lasu.matchpatch.forge;
 
-import com.mojang.logging.LogUtils;
-import dev.lasu.matchpatch.core.export.DatapackExporter;
-import dev.lasu.matchpatch.core.export.KubeJSExporter;
-import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
-import dev.lasu.matchpatch.core.server.ApplyResult;
-import dev.lasu.matchpatch.core.server.PackApplier;
+import dev.lasu.matchpatch.core.server.PersistentPackApplier;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.packs.repository.PackRepository;
 import net.minecraft.world.level.storage.LevelResource;
 import net.minecraftforge.fml.loading.FMLPaths;
-import org.slf4j.Logger;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.regex.Pattern;
+import java.util.concurrent.CompletionException;
 
-public final class ForgePackApplier implements PackApplier {
-    private static final Logger LOGGER = LogUtils.getLogger();
-    private static final String DEFAULT_PACK_NAME = "matchpatch_generated";
-    private static final Pattern PACK_NAME = Pattern.compile("[A-Za-z0-9_-][A-Za-z0-9_.-]*");
+final class ForgePackApplier {
+    private ForgePackApplier() {}
 
-    private final MinecraftServer server;
-    private final RegistrySnapshot snapshot;
-
-    public ForgePackApplier(MinecraftServer server, RegistrySnapshot snapshot) {
-        this.server = server;
-        this.snapshot = snapshot;
+    static PersistentPackApplier create(MinecraftServer server, RegistrySnapshot snapshot) throws IOException {
+        return new PersistentPackApplier(FMLPaths.GAMEDIR.get(), server.getWorldPath(LevelResource.DATAPACK_DIR),
+                snapshot, pack -> reloadAndScan(server, pack));
     }
 
-    @Override
-    public ApplyResult apply(String format, PatchPlan plan) {
-        if (!snapshot.mcVersion().equals(plan.mcVersion())) {
-            throw new IllegalArgumentException("The patch plan targets a different Minecraft version");
-        }
-
-        String packId = null;
-        List<String> writtenFiles;
+    private static RegistrySnapshot reloadAndScan(MinecraftServer server, Path pack) {
         try {
-            switch (format) {
-                case "datapack" -> {
-                    String packName = plan.packName() == null ? DEFAULT_PACK_NAME : plan.packName();
-                    if (!PACK_NAME.matcher(packName).matches()) {
-                        throw new IllegalArgumentException("Invalid datapack name: " + packName);
-                    }
-                    Path pack = server.getWorldPath(LevelResource.DATAPACK_DIR).resolve(packName);
-                    if (Files.isSymbolicLink(pack)) {
-                        throw new IOException("Datapack directory is a symbolic link: " + pack);
-                    }
-                    writtenFiles = writeFiles(pack, DatapackExporter.export(snapshot, plan));
-                    packId = "file/" + packName;
-                }
-                case "kubejs" -> writtenFiles = writeFiles(FMLPaths.GAMEDIR.get(),
-                        Map.of(KubeJSExporter.FILENAME, KubeJSExporter.export(plan)));
-                default -> throw new IllegalArgumentException("Unsupported patch format: " + format);
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException("Could not write Match & Patch patch files", e);
+            return server.submit(() -> reload(server, pack)).thenCompose(reload -> reload)
+                    .thenCompose(ignored -> server.submit(() -> ForgeRegistryExtractor.extract(server)))
+                    .join();
+        } catch (CompletionException e) {
+            throw new IllegalStateException("Minecraft reload or registry scan failed: " + e.getCause().getMessage(), e);
         }
-
-        return new ApplyResult(true, writtenFiles, reloadAndWait(packId));
     }
 
-    private static List<String> writeFiles(Path directory, Map<String, String> files) throws IOException {
-        DatapackExporter.writeToDirectory(directory, files);
-        Path root = directory.toRealPath();
-        return files.keySet().stream().map(root::resolve).map(Path::toString).toList();
-    }
-
-    private boolean reloadAndWait(String packId) {
-        CompletableFuture<CompletableFuture<Void>> request = CompletableFuture.supplyAsync(
-                () -> reload(packId), server);
-        CompletableFuture<Void> completion = request.thenCompose(future -> future);
-        if (server.isSameThread()) {
-            server.managedBlock(completion::isDone);
-        }
-
-        try {
-            completion.get();
-            return true;
-        } catch (InterruptedException e) {
-            request.cancel(false);
-            Thread.currentThread().interrupt();
-        } catch (ExecutionException e) {
-            LOGGER.error("Could not reload resources after writing Match & Patch patch files", e.getCause());
-        }
-        return false;
-    }
-
-    private CompletableFuture<Void> reload(String packId) {
+    private static CompletableFuture<Void> reload(MinecraftServer server, Path pack) {
         if (!server.isRunning()) {
             return CompletableFuture.failedFuture(new IllegalStateException("Minecraft is stopping"));
         }
-
-        PackRepository packs = server.getPackRepository();
-        packs.reload();
-        Set<String> selected = new LinkedHashSet<>(packs.getSelectedIds());
-        if (packId != null) {
-            if (!packs.isAvailable(packId)) {
-                return CompletableFuture.failedFuture(new IllegalStateException("Cannot find datapack " + packId));
+        var repository = server.getPackRepository();
+        repository.reload();
+        var selected = new LinkedHashSet<>(repository.getSelectedIds());
+        var available = repository.getAvailableIds();
+        selected.retainAll(available);
+        if (pack != null && pack.equals(server.getWorldPath(LevelResource.DATAPACK_DIR)
+                .toAbsolutePath().normalize().resolve(PersistentPackApplier.PACK_NAME))) {
+            String id = "file/" + PersistentPackApplier.PACK_NAME;
+            if (!available.contains(id)) {
+                throw new IllegalStateException("Minecraft did not discover datapack " + pack);
             }
-            selected.remove(packId);
-            selected.add(packId);
+            selected.remove(id);
+            selected.add(id);
+        } else if (pack != null) {
+            String name = pack.getFileName().toString();
+            var matches = available.stream()
+                    .filter(id -> id.equals(name) || id.endsWith("/" + name) || id.endsWith(":" + name))
+                    .toList();
+            String folder = pack.getParent().getFileName().toString();
+            String expected = switch (folder) {
+                case "datapacks" -> name; // Paxi
+                case "data", "packs" -> available.contains("openloader/" + pack)
+                        ? "openloader/" + pack : "data/" + name;
+                default -> null;
+            };
+            if (expected != null && available.contains(expected)) {
+                matches = java.util.List.of(expected);
+            }
+            if (matches.size() != 1) {
+                throw new IllegalStateException("Minecraft could not identify the global datapack in " + pack
+                        + ". Check that its global datapack loader is installed and configured for that folder.");
+            }
+            selected.remove(matches.get(0));
+            selected.add(matches.get(0));
         }
         return server.reloadResources(selected);
     }

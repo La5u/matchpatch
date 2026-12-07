@@ -7,7 +7,7 @@ Install the mod, run `/matchpatch` in-game, and open the local web UI in your br
 ## What It Detects
 
 1. **Untagged Lookalikes** — Modded fish, mushrooms, crops, flour, salt, milk, berries, cheese, dough, meat, planks, and logs missing standard `#forge:` (1.20.1) or `#c:` (1.21.1) tags, using live `FoodProperties` / `DataComponents.FOOD` and smart naming rules.
-2. **Hardcoded Vanilla Recipes** — Modded recipes referencing `minecraft:cod`, `minecraft:brown_mushroom`, `minecraft:milk_bucket`, `minecraft:oak_planks`, etc. directly instead of tags, with optional output count/proportion overrides.
+2. **Hardcoded Recipes** — Modded recipes referencing `minecraft:cod`, `minecraft:brown_mushroom`, `minecraft:milk_bucket`, `minecraft:oak_planks`, or a hardcoded member of a cross-mod duplicate group, with optional output count overrides.
 3. **Cross-Mod Duplicates** — Equivalent items from multiple mods (e.g. `create:wheat_flour` + `bakery:flour`) that don't share a unified tag.
 4. **Wood & Decor Coverage Matrix** — Wood sets vs. furniture/decor mods, highlighting 0-coverage gaps.
 
@@ -23,7 +23,11 @@ Both `/matchpatch` and its alias `/mp` require operator level 2 and accept the s
 - `/matchpatch status` — Shows active URL and gap summary counts.
 - `/matchpatch stop` — Stops the embedded HTTP server.
 
-From the web UI, review findings with checkboxes, tweak proportions/conversions, preview the generated **Datapack** (version-aware: `pack_format 15` plural paths for 1.20.1, `pack_format 48` singular paths for 1.21.1) or **KubeJS** script, and click **Apply & /reload in Minecraft**. Once exported, you can even remove Match & Patch from the server—the generated datapack/KubeJS script has zero runtime dependency.
+From the web UI, review findings with checkboxes, tweak proportions/conversions, preview the generated **Datapack** (version-aware: `pack_format 15` plural paths for 1.20.1, `pack_format 48` singular paths for 1.21.1) or **KubeJS** files, and click **Apply & /reload in Minecraft**. Once exported, you can even remove Match & Patch from the server—the generated files run independently of Match & Patch.
+
+Applied fixes are saved and restored when you reopen the UI. Choose **This World** for a test save or **Whole Modpack (Global)** when a global loader is available. The UI shows which changes Minecraft confirmed after reloading. Use **Undo Last Apply** to restore the previous plan or **Clear All Applied Fixes** to remove the generated files.
+
+On dedicated servers, the console prints a loopback URL and an SSH tunnel command using the actual bound port. Run the command on your computer, replacing `<server>` with your SSH destination, then open the printed URL locally.
 
 ## Repository Layout
 

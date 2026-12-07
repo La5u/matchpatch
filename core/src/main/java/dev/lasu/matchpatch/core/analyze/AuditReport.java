@@ -12,5 +12,6 @@ public record AuditReport(
         List<DuplicateGroup> duplicateGroups,
         WoodMatrix woodMatrix,
         List<RecipeCollisionFinding> recipeCollisions,
-        List<BrokenTagFinding> brokenTags
+        List<BrokenTagFinding> brokenTags,
+        List<String> warnings
 ) {}

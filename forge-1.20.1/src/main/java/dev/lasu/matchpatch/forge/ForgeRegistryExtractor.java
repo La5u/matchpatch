@@ -7,6 +7,7 @@ import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.ItemInfo;
 import dev.lasu.matchpatch.core.model.ModInfo;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.model.RecipeJsonIngredients;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
@@ -30,6 +31,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 public final class ForgeRegistryExtractor {
     private static final Logger LOGGER = LogUtils.getLogger();
@@ -56,17 +58,50 @@ public final class ForgeRegistryExtractor {
                     }
                 });
 
+        List<String> warnings = new ArrayList<>();
+        List<String> skippedRecipes = new ArrayList<>();
         List<ItemInfo> items = ForgeRegistries.ITEMS.getEntries().stream()
-                .map(entry -> itemInfo(entry.getKey().location(), entry.getValue(), tagsByItem))
+                .map(entry -> safely("item", entry.getKey().location().toString(), warnings,
+                        () -> itemInfo(entry.getKey().location(), entry.getValue(), tagsByItem)))
+                .filter(Objects::nonNull)
                 .sorted(Comparator.comparing(ItemInfo::id))
                 .toList();
         List<RecipeInfo> recipes = server.getRecipeManager().getRecipes().stream()
-                .map(recipe -> recipeInfo(server, recipe))
+                .map(recipe -> extractRecipe(server, recipe, skippedRecipes, warnings))
+                .filter(Objects::nonNull)
                 .sorted(Comparator.comparing(RecipeInfo::id))
                 .toList();
 
         return new RegistrySnapshot("1.20.1", "forge", "forge", Instant.now().toString(),
-                mods, items, tags, recipes);
+                mods, items, tags, recipes, skippedRecipes, warnings);
+    }
+
+    private static RecipeInfo extractRecipe(MinecraftServer server, Recipe<?> recipe,
+                                            List<String> skippedRecipes, List<String> warnings) {
+        String id = "<unknown>";
+        try {
+            id = Objects.toString(recipe.getId(), id);
+            return Objects.requireNonNull(recipeInfo(server, recipe), "No recipe snapshot");
+        } catch (RuntimeException | LinkageError error) {
+            skippedRecipes.add(id);
+            recordWarning("recipe", id, warnings, error);
+            return null;
+        }
+    }
+
+    private static <T> T safely(String kind, String id, List<String> warnings, java.util.function.Supplier<T> extract) {
+        try {
+            return Objects.requireNonNull(extract.get(), "No registry entry");
+        } catch (RuntimeException | LinkageError error) {
+            recordWarning(kind, id, warnings, error);
+            return null;
+        }
+    }
+
+    private static void recordWarning(String kind, String id, List<String> warnings, Throwable error) {
+        String warning = "Skipped " + kind + " " + id + " during the registry scan";
+        LOGGER.warn(warning, error);
+        warnings.add(warning + " (" + error.getClass().getSimpleName() + ")");
     }
 
     private static ItemInfo itemInfo(ResourceLocation id, Item item, Map<String, List<String>> tagsByItem) {
@@ -84,19 +119,28 @@ public final class ForgeRegistryExtractor {
         String type = ForgeRegistries.RECIPE_SERIALIZERS.getKey(recipe.getSerializer()).toString();
         ItemStack result = recipe.getResultItem(server.registryAccess());
         Map<IngredientKey, Integer> counts = new LinkedHashMap<>();
-        for (Ingredient ingredient : recipe.getIngredients()) {
-            // Serializing the live ingredient keeps tag selectors from expanding into concrete items.
-            readIngredient(ingredient.toJson(), counts);
+        var liveIngredients = recipe.getIngredients();
+        if (liveIngredients != null) {
+            for (Ingredient ingredient : liveIngredients) {
+                if (ingredient != null) {
+                    // Serializing the live ingredient preserves tag selectors.
+                    readIngredient(ingredient.toJson(), counts);
+                }
+            }
         }
         List<IngredientRef> ingredients = counts.entrySet().stream()
                 .map(entry -> new IngredientRef(entry.getKey().kind(), entry.getKey().value(), entry.getValue()))
                 .toList();
 
+        String rawJson = rawRecipe(server.getResourceManager(), id);
         return new RecipeInfo(id.toString(), id.getNamespace(), type, itemId(result.getItem()), result.getCount(),
-                ingredients, rawRecipe(server.getResourceManager(), id));
+                RecipeJsonIngredients.fallback(ingredients, rawJson), rawJson);
     }
 
     private static void readIngredient(JsonElement json, Map<IngredientKey, Integer> counts) {
+        if (json == null) {
+            return;
+        }
         if (json.isJsonArray()) {
             json.getAsJsonArray().forEach(child -> readIngredient(child, counts));
         } else if (json.isJsonObject()) {

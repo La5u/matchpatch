@@ -9,6 +9,7 @@ import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -17,6 +18,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -86,8 +89,8 @@ class CompatHttpServerTest {
                 .contains("aquaculture:atlantic_cod"));
 
         JsonObject script = json(post("/api/preview/kubejs", PLAN), 200);
-        assertEquals(KubeJSExporter.FILENAME, script.get("filename").getAsString());
-        assertTrue(script.get("content").getAsString().contains("forge:raw_fishes"));
+        assertTrue(script.getAsJsonObject("files").get(KubeJSExporter.FILENAME)
+                .getAsString().contains("forge:raw_fishes"));
         assertNull(applied.get());
 
         JsonObject result = json(post("/api/apply", "{\"format\":\"datapack\",\"plan\":" + PLAN + "}"), 200);
@@ -170,14 +173,16 @@ class CompatHttpServerTest {
     }
 
     @Test
-    void acceptsApplyFromTheBundledUiAndRejectsCrossOriginApply() throws Exception {
+    void rejectsCrossOriginApplyAndKubeJsApplyWithoutTheMod() throws Exception {
         String body = "{\"format\":\"kubejs\",\"plan\":" + PLAN + "}";
         json(send(request("/api/apply").header("Origin", "https://example.test")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build()), 403);
         assertNull(applied.get());
         json(send(request("/api/apply").header("Origin", "http://127.0.0.1:" + port)
-                .POST(HttpRequest.BodyPublishers.ofString(body)).build()), 200);
-        assertEquals("kubejs/matchpatch_generated", applied.get());
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build()), 400);
+        assertFalse(json(get("/api/health"), 200).get("kubejsInstalled").getAsBoolean());
+        assertFalse(json(get("/api/state"), 200).get("kubejsInstalled").getAsBoolean());
+        assertNull(applied.get());
     }
 
     @Test
@@ -192,6 +197,54 @@ class CompatHttpServerTest {
             assertEquals("neoforge", health.get("loader").getAsString());
             json(post("/api/apply", "{\"format\":\"datapack\",\"plan\":" + PLAN + "}"), 503);
         }
+    }
+
+    @Test
+    void reportsSpecificRecipeExportErrors(@TempDir Path game) throws Exception {
+        var snapshot = DemoSnapshotFactory.create();
+        server.close();
+        server = new CompatHttpServer(snapshot, new PersistentPackApplier(game, game.resolve("world/datapacks"), snapshot,
+                pack -> fail("Should not reload an invalid plan")), 0);
+        port = server.start();
+        String body = PLAN.replace("\"recipeRewrites\": []", """
+                "recipeRewrites": [{"recipeId":"missing:recipe","fromItem":"minecraft:cod","toTag":"forge:fish"}]
+                """);
+        for (String endpoint : List.of("/api/preview/datapack", "/api/preview/kubejs", "/api/apply")) {
+            String request = endpoint.equals("/api/apply") ? "{\"format\":\"datapack\",\"plan\":" + body + "}" : body;
+            assertTrue(json(post(endpoint, request), 400).get("error").getAsString().contains("missing:recipe"));
+        }
+    }
+
+    @Test
+    void exposesPersistentStateAndRefreshedVerificationAndSupportsUndoAndReset(@TempDir Path game) throws Exception {
+        var original = DemoSnapshotFactory.create();
+        var refreshed = new RegistrySnapshot(original.mcVersion(), original.loader(), original.tagNamespace(),
+                "after-reload", original.mods(), original.items(),
+                Map.of("forge:raw_fishes", List.of("aquaculture:atlantic_cod")), original.recipes());
+        Path world = game.resolve("world/datapacks");
+        Files.createDirectories(game.resolve("config/paxi/datapacks"));
+        var packApplier = new PersistentPackApplier(game, world, original, pack -> pack == null ? original : refreshed);
+        server.close();
+        server = new CompatHttpServer(original, packApplier, 0);
+        port = server.start();
+
+        assertEquals("SSH tunnel: ssh -L " + port + ":127.0.0.1:" + port + " <server>", server.sshTunnelHint());
+        assertEquals(2, json(get("/api/health"), 200).getAsJsonArray("availableTargets").size());
+        var result = json(post("/api/apply", "{\"format\":\"datapack\",\"target\":\"world\",\"plan\":" + PLAN + "}"), 200);
+        assertEquals(1, result.getAsJsonObject("verification").getAsJsonObject("tagAdditions").get("confirmed").getAsInt());
+        assertEquals("after-reload", json(get("/api/snapshot"), 200).get("generatedAt").getAsString());
+        var state = json(get("/api/state"), 200);
+        assertEquals("world", state.get("activeTarget").getAsString());
+        assertTrue(state.get("canUndo").getAsBoolean());
+        assertEquals(JsonParser.parseString(PLAN).getAsJsonObject().get("tagAdditions"),
+                state.getAsJsonObject("plan").get("tagAdditions"));
+
+        json(post("/api/undo", "{}"), 200);
+        assertTrue(json(get("/api/state"), 200).get("plan").isJsonNull());
+        json(post("/api/apply", "{\"format\":\"datapack\",\"target\":\"world\",\"plan\":" + PLAN + "}"), 200);
+        json(post("/api/reset", "{}"), 200);
+        assertFalse(Files.exists(world.resolve("matchpatch_generated")));
+        assertFalse(json(get("/api/state"), 200).get("canUndo").getAsBoolean());
     }
 
     private HttpRequest.Builder request(String path) {

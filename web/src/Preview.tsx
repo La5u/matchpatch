@@ -7,6 +7,7 @@ export interface PreviewState {
   format: ExportFormat
   files?: Record<string, string>
   error?: string
+  warnings?: string[]
 }
 
 interface FileNode {
@@ -118,7 +119,7 @@ export default function Preview({ preview, packName, collisionStatus, onClose }:
 
   function downloadAll() {
     if (!files || !paths.length) return
-    if (preview.format === 'kubejs') {
+    if (preview.format === 'kubejs' && paths.length === 1 && currentPath.endsWith('.js')) {
       download(currentPath.split('/').at(-1)!, new Blob([content], { type: 'text/javascript' }))
       return
     }
@@ -136,6 +137,7 @@ export default function Preview({ preview, packName, collisionStatus, onClose }:
       <button type="button" className="button icon-button" aria-label="Close preview" onClick={onClose}>×</button>
     </header>
     {collisionStatus}
+    {preview.warnings?.map(warning => <p key={warning} className="export-status export-warning">{warning}</p>)}
     {preview.error ? <p className="dialog-message error-text" role="alert">{preview.error}</p> : files ?
       (paths.length ? <div className="preview-body">
         <nav className="file-sidebar" aria-label="Generated files"><FileTree nodes={fileTree(paths)} selected={currentPath}
@@ -147,7 +149,7 @@ export default function Preview({ preview, packName, collisionStatus, onClose }:
       <span role="status">{feedback}</span>
       <button type="button" className="button" onClick={copyFile}>Copy file</button>
       <button type="button" className="button primary" onClick={downloadAll}>
-        {preview.format === 'datapack' ? 'Download datapack ZIP' : 'Download script'}
+        {preview.format === 'datapack' ? 'Download datapack ZIP' : paths.length === 1 && currentPath.endsWith('.js') ? 'Download script' : 'Download KubeJS ZIP'}
       </button>
     </footer>}
   </dialog>

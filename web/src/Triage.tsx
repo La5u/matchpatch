@@ -137,6 +137,8 @@ export function UntaggedTable({ findings, selected, setSelected }: SelectionProp
   </div>
 }
 
+export const NO_RECIPE_SOURCE = 'Code-generated recipe — no source JSON; use KubeJS or Manual Removal.'
+
 export function RecipeTable({ findings, selected, setSelected, overrides, setOverride }: SelectionProps & {
   findings: HardcodedRecipeFinding[]
   overrides: Record<string, string>
@@ -158,14 +160,17 @@ export function RecipeTable({ findings, selected, setSelected, overrides, setOve
           {filters.visible.map(finding => {
             const value = overrides[finding.recipeId] ?? ''
             return <tr key={finding.id} className={selected.has(finding.id) ? 'selected-row' : undefined}>
-              <td><input type="checkbox" aria-label={`Convert ${finding.hardcodedItem} in ${finding.recipeId}`}
+              <td title={finding.rewritable === false ? NO_RECIPE_SOURCE : undefined}>
+                <input type="checkbox" disabled={finding.rewritable === false}
+                aria-label={`Convert ${finding.hardcodedItem} in ${finding.recipeId}`}
                 checked={selected.has(finding.id)} onChange={event => setSelected([finding.id], event.target.checked)} /></td>
               <td><code className="strong">{finding.recipeId}</code><code className="subtle block">{finding.recipeType}</code></td>
               <td><span className="result-count">{finding.resultCount}×</span> <code>{finding.resultItem}</code></td>
               <td><code className="block">{finding.hardcodedItem}</code>
                 <span className="change-arrow" aria-hidden="true">↳</span> <code className="chip tag">#{finding.suggestedTag}</code>
               </td>
-              <td><input type="number" className="count-input" min="1" max="2147483647" step="1"
+              <td title={finding.rewritable === false ? NO_RECIPE_SOURCE : undefined}>
+                <input type="number" disabled={finding.rewritable === false} className="count-input" min="1" max="2147483647" step="1"
                 aria-label={`Output count override for ${finding.recipeId} (${finding.hardcodedItem})`}
                 aria-invalid={value !== '' && !isPositiveInteger(value)}
                 value={value} placeholder={String(finding.resultCount)}

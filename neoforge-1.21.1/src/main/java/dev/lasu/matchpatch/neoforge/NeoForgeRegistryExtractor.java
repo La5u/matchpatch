@@ -5,6 +5,7 @@ import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.ItemInfo;
 import dev.lasu.matchpatch.core.model.ModInfo;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.model.RecipeJsonIngredients;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -13,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import net.minecraft.core.Holder;
 import net.minecraft.core.HolderLookup;
@@ -41,8 +43,11 @@ public final class NeoForgeRegistryExtractor {
                 .map(mod -> new ModInfo(mod.getModId(), mod.getDisplayName(), mod.getVersion().toString()))
                 .sorted(Comparator.comparing(ModInfo::modId))
                 .toList();
+        List<String> warnings = new ArrayList<>();
+        List<String> skippedRecipes = new ArrayList<>();
         List<ItemInfo> items = BuiltInRegistries.ITEM.holders()
-                .map(NeoForgeRegistryExtractor::itemInfo)
+                .map(holder -> safely("item", holder.key().location().toString(), warnings, () -> itemInfo(holder)))
+                .filter(Objects::nonNull)
                 .sorted(Comparator.comparing(ItemInfo::id))
                 .toList();
         Map<String, List<String>> tags = new TreeMap<>();
@@ -53,12 +58,41 @@ public final class NeoForgeRegistryExtractor {
         ResourceManager resources = server.getResourceManager();
         HolderLookup.Provider registries = server.registryAccess();
         List<RecipeInfo> recipes = server.getRecipeManager().getRecipes().stream()
-                .map(holder -> recipeInfo(holder, registries, resources))
+                .map(holder -> extractRecipe(holder, registries, resources, skippedRecipes, warnings))
+                .filter(Objects::nonNull)
                 .sorted(Comparator.comparing(RecipeInfo::id))
                 .toList();
 
         return new RegistrySnapshot("1.21.1", "neoforge", "c", Instant.now().toString(),
-                mods, items, tags, recipes);
+                mods, items, tags, recipes, skippedRecipes, warnings);
+    }
+
+    private static RecipeInfo extractRecipe(RecipeHolder<?> holder, HolderLookup.Provider registries, ResourceManager resources,
+                                            List<String> skippedRecipes, List<String> warnings) {
+        String id = "<unknown>";
+        try {
+            id = Objects.toString(holder.id(), id);
+            return Objects.requireNonNull(recipeInfo(holder, registries, resources), "No recipe snapshot");
+        } catch (RuntimeException | LinkageError error) {
+            skippedRecipes.add(id);
+            recordWarning("recipe", id, warnings, error);
+            return null;
+        }
+    }
+
+    private static <T> T safely(String kind, String id, List<String> warnings, java.util.function.Supplier<T> extract) {
+        try {
+            return Objects.requireNonNull(extract.get(), "No registry entry");
+        } catch (RuntimeException | LinkageError error) {
+            recordWarning(kind, id, warnings, error);
+            return null;
+        }
+    }
+
+    private static void recordWarning(String kind, String id, List<String> warnings, Throwable error) {
+        String warning = "Skipped " + kind + " " + id + " during the registry scan";
+        LOGGER.warn(warning, error);
+        warnings.add(warning + " (" + error.getClass().getSimpleName() + ")");
     }
 
     private static ItemInfo itemInfo(Holder.Reference<Item> holder) {
@@ -78,12 +112,16 @@ public final class NeoForgeRegistryExtractor {
         var recipe = holder.value();
         ItemStack result = recipe.getResultItem(registries);
         List<IngredientRef> ingredients = new ArrayList<>();
-        recipe.getIngredients().forEach(ingredient -> addIngredient(ingredient, ingredients));
+        var liveIngredients = recipe.getIngredients();
+        if (liveIngredients != null) {
+            liveIngredients.stream().filter(Objects::nonNull).forEach(ingredient -> addIngredient(ingredient, ingredients));
+        }
 
         // The serializer ID is the recipe's "type" in data packs.
         ResourceLocation type = BuiltInRegistries.RECIPE_SERIALIZER.getKey(recipe.getSerializer());
+        String rawJson = readRecipeJson(resources, id);
         return new RecipeInfo(id.toString(), id.getNamespace(), type.toString(), itemId(result.getItem()),
-                result.getCount(), ingredients, readRecipeJson(resources, id));
+                result.getCount(), RecipeJsonIngredients.fallback(ingredients, rawJson), rawJson);
     }
 
     private static void addIngredient(Ingredient ingredient, List<IngredientRef> ingredients) {

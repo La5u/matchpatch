@@ -162,9 +162,10 @@ Note: `tagNamespace` is `"forge"` for 1.20.1 Forge and `"c"` for 1.21.1 NeoForge
 
 ## HTTP API (`CompatHttpServer`)
 - `GET /` and `GET /assets/*` — Serves static Web UI from classpath `assets/matchpatch/web/`
-- `GET /api/health` — `{ "status": "ok", "mcVersion": "...", "loader": "...", "canApply": true }`
-- `GET /api/snapshot` — Full `RegistrySnapshot` JSON
-- `GET /api/audit` — Full `AuditReport` JSON
-- `POST /api/preview/datapack` — Body: `PatchPlan` -> Returns `{ "files": { "pack.mcmeta": "...", "data/...": "..." } }`
-- `POST /api/preview/kubejs` — Body: `PatchPlan` -> Returns `{ "filename": "kubejs/server_scripts/matchpatch_generated.js", "content": "..." }`
-- `POST /api/apply` — Body: `{ "format": "datapack" | "kubejs", "plan": PatchPlan }` -> Writes files to disk and triggers `/reload` via callback -> Returns `{ "ok": true, "writtenFiles": [...], "reloaded": true }`
+- `GET /api/health` returns the Minecraft version, loader, apply capability, KubeJS installation status, and available targets.
+- `GET /api/snapshot` and `GET /api/audit` return the latest live registry snapshot and audit, including scan warnings.
+- `GET /api/state` returns the saved plan, active target, format, Undo availability, and apply capabilities.
+- `POST /api/preview/datapack` and `POST /api/preview/kubejs` accept a `PatchPlan` and return a `files` map and export warnings. KubeJS output can contain a server script and full recipe JSON files.
+- `POST /api/apply` accepts `{ "format": "datapack" | "kubejs", "target": "...", "plan": PatchPlan }`. Apply replaces the saved plan. The browser starts edits from that plan, and sending an empty plan removes its generated files.
+- `POST /api/undo` restores the previous plan and target. `POST /api/reset` removes managed files and clears Undo history.
+- Mutations reload the server, refresh the snapshot and audit, and return verification counts for tag additions, removals, rewrites, and conversions. The instance stores the active plan, previous plan, and file manifest in `.matchpatch/state.json`.

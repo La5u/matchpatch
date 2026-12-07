@@ -13,6 +13,8 @@ export interface UntaggedFinding {
 }
 
 export interface HardcodedRecipeFinding {
+  rewritable?: boolean
+  duplicateGroupId?: string | null
   id: string
   recipeId: string
   modId: string
@@ -86,6 +88,7 @@ export interface AuditReport {
   woodMatrix: WoodMatrix
   recipeCollisions: RecipeCollisionFinding[]
   brokenTags: BrokenTagFinding[]
+  warnings?: string[]
 }
 
 export interface PatchPlan {
@@ -113,6 +116,42 @@ export interface HealthResponse {
   mcVersion: string
   loader: string
   canApply: boolean
+  kubejsInstalled: boolean
+  availableTargets: ApplyTarget[]
+}
+
+export interface ApplyTarget {
+  id: string
+  label: string
+  path: string
+}
+
+export interface ApplyState {
+  plan: PatchPlan | null
+  canUndo: boolean
+  activeTarget: string | null
+  format: ExportFormat | null
+  kubejsInstalled: boolean
+  availableTargets: ApplyTarget[]
+}
+
+interface VerificationCount {
+  requested: number
+  confirmed: number
+}
+
+export interface ApplyResult {
+  ok: boolean
+  writtenFiles: string[]
+  reloaded: boolean
+  warnings: string[]
+  verification: {
+    tagAdditions: VerificationCount
+    recipeRemovals: VerificationCount
+    recipeRewrites: VerificationCount
+    conversions: VerificationCount
+    unconfirmed: string[]
+  } | null
 }
 
 export interface ManualPatch {
@@ -142,6 +181,7 @@ export interface SnapshotRecipe {
   resultCount: number
   ingredients: { kind: string; value: string; count: number }[]
   rawJson?: string | null
+  rewritable?: boolean
 }
 
 export interface RegistrySnapshot {

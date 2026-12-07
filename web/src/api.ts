@@ -1,4 +1,4 @@
-import type { AuditReport, ExportFormat, HealthResponse, PatchPlan, RecipeCollisionFinding, RegistrySnapshot } from './types'
+import type { ApplyResult, ApplyState, AuditReport, ExportFormat, HealthResponse, PatchPlan, RecipeCollisionFinding, RegistrySnapshot } from './types'
 
 async function request<T>(path: string, signal: AbortSignal, body?: unknown): Promise<T> {
   const response = await fetch(path, {
@@ -45,12 +45,7 @@ export async function fetchSnapshot(signal = AbortSignal.timeout(30_000)) {
 
 export async function previewRemote(format: ExportFormat, plan: PatchPlan) {
   const signal = AbortSignal.timeout(30_000)
-  if (format === 'datapack') {
-    const { files } = await request<{ files: Record<string, string> }>('/api/preview/datapack', signal, plan)
-    return files
-  }
-  const { filename, content } = await request<{ filename: string; content: string }>('/api/preview/kubejs', signal, plan)
-  return { [filename]: content }
+  return request<{ files: Record<string, string>; warnings: string[] }>(`/api/preview/${format}`, signal, plan)
 }
 
 export async function checkPlan(plan: PatchPlan | null, signal = AbortSignal.timeout(30_000)) {
@@ -59,8 +54,14 @@ export async function checkPlan(plan: PatchPlan | null, signal = AbortSignal.tim
   return newCollisions
 }
 
-export function applyRemote(format: ExportFormat, plan: PatchPlan) {
-  return request<{ ok: boolean; writtenFiles: string[]; reloaded: boolean }>(
-    '/api/apply', AbortSignal.timeout(60_000), { format, plan },
-  )
+export function fetchState(signal = AbortSignal.timeout(30_000)) {
+  return request<ApplyState>('/api/state', signal)
+}
+
+export function applyRemote(format: ExportFormat, target: string, plan: PatchPlan) {
+  return request<ApplyResult>('/api/apply', AbortSignal.timeout(180_000), { format, target, plan })
+}
+
+export function changeAppliedState(action: 'undo' | 'reset') {
+  return request<ApplyResult>(`/api/${action}`, AbortSignal.timeout(180_000), {})
 }
