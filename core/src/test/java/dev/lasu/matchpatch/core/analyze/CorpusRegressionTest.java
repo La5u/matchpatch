@@ -10,8 +10,38 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CorpusRegressionTest {
+    @Test
+    void matchesCulinaryEggsWithoutCountingHatchableDragonEggs() {
+        var items = List.of(
+                item("hybrid_birds:guinea_fowl_egg", "Guinea Fowl Egg", false),
+                item("choups_drakvyrn_mod:black_drakvyrn_egg", "Black Drakvyrn Egg", false,
+                        "choups_drakvyrn_mod:drakvyrn_eggs"));
+        var findings = GapAnalyzer.analyze(snapshot(items,
+                List.of(recipe("bossominium:ghost_tart_rec", "bossominium:ghost_tart", "egg")))).hardcodedRecipes();
+        assertEquals(1, findings.size());
+        assertTrue(findings.get(0).reason().endsWith("1 modded item belongs to egg"));
+    }
+
+    @Test
+    void preservesRequiredSpeciesAndStrippedWoodInNicheRecipes() {
+        var items = List.of(
+                item("hybrid_birds:duck", "Raw Duck", false),
+                item("abyssbound:duskpine_stem", "Duskpine Stem", true, "minecraft:logs"));
+        var recipes = List.of(
+                recipe("hybrid_birds:turducken", "hybrid_birds:turducken", "chicken"),
+                recipe("goblins_tyranny:totem_recipe", "goblins_tyranny:totem_block", "stripped_spruce_log"));
+        assertEquals(List.of(), GapAnalyzer.analyze(snapshot(items, recipes)).hardcodedRecipes());
+
+        var withStripped = List.of(item("woods:stripped_maple_log", "Stripped Maple Log", true,
+                "minecraft:logs", "forge:stripped_logs"));
+        var findings = GapAnalyzer.analyze(snapshot(withStripped, recipes)).hardcodedRecipes();
+        assertEquals(List.of("forge:stripped_logs"),
+                findings.stream().map(HardcodedRecipeFinding::suggestedTag).toList());
+    }
+
     @Test
     void excludesHouseholdItemsAndPreparedFoodsWithIngredientNames() {
         var items = List.of(
@@ -34,7 +64,8 @@ class CorpusRegressionTest {
                 item("alexsmobs:blobfish_bucket", "Bucket of Blobfish", false),
                 item("naturalist:duck_spawn_egg", "Duck Spawn Egg", false),
                 item("farm_and_charm:strawberry_bag", "Bag of Strawberries", true),
-                item("farmersdelight:rotten_tomato", "Rotten Tomato", false)
+                item("farmersdelight:rotten_tomato", "Rotten Tomato", false),
+                item("botanicalmachinery:mechanical_daisy", "Mechanical Daisy", true)
         );
         assertEquals(List.of(), GapAnalyzer.analyze(snapshot(items, List.of())).untaggedLookalikes());
     }

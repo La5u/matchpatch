@@ -24,6 +24,32 @@ final class RecipeConditions {
         this.index = index;
     }
 
+    JsonObject activeRecipe(JsonObject recipe) {
+        if (!key.equals("conditions") || !"forge:conditional".equals(string(recipe.get("type")))) {
+            return recipe;
+        }
+        JsonElement branches = recipe.get("recipes");
+        var outerRequirements = requirements(recipe);
+        if (!isArray(branches) || outerRequirements == null || !outerRequirements.isEmpty()) {
+            return null;
+        }
+        // Forge picks the first enabled branch. An unresolved earlier branch can shadow later ones.
+        for (JsonElement branch : branches.getAsJsonArray()) {
+            if (!branch.isJsonObject()) {
+                return null;
+            }
+            JsonObject candidate = branch.getAsJsonObject();
+            var requirements = requirements(candidate);
+            if (requirements == null) {
+                continue;
+            }
+            JsonElement nested = candidate.get("recipe");
+            return requirements.isEmpty() && nested != null && nested.isJsonObject()
+                    ? activeRecipe(nested.getAsJsonObject()) : null;
+        }
+        return null;
+    }
+
     Map<JsonElement, Boolean> requirements(JsonObject recipe) {
         JsonElement list = recipe.get(key);
         if (list == null) {

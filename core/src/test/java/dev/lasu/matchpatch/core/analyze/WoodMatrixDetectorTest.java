@@ -1,6 +1,7 @@
 package dev.lasu.matchpatch.core.analyze;
 
 import dev.lasu.matchpatch.core.model.ItemInfo;
+import dev.lasu.matchpatch.core.model.ModInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import java.util.List;
 import java.util.Map;
@@ -107,6 +108,53 @@ class WoodMatrixDetectorTest {
         ), Map.of());
         assertEquals(Map.of("minecraft:birch", Map.of("chipped", 1),
                 "minecraft:spruce", Map.of("chipped", 1)), result.coverage());
+    }
+
+    @Test
+    void creditsEveryCompatToTheDecorModAndUsesTheExplicitWoodNamespace() {
+        var items = List.of(
+                block("minecraft:oak_planks", "Oak Planks"),
+                block("another_furniture:oak_chair", "Oak Chair"),
+                block("another_furniture:oak_table", "Oak Table"),
+                block("biomesoplenty:mahogany_planks", "Mahogany Planks"),
+                block("otherwoods:mahogany_planks", "Mahogany Planks"));
+        var tags = Map.of("minecraft:planks",
+                List.of("biomesoplenty:mahogany_planks", "otherwoods:mahogany_planks"));
+        var mods = List.of(new ModInfo("another_furniture", "Another Furniture", "1"));
+        assertEquals(0, detect(items, tags).coverage().get("biomesoplenty:mahogany").get("another_furniture"));
+
+        var withCompat = new java.util.ArrayList<>(items);
+        withCompat.add(block("everycomp:af/biomesoplenty/mahogany_chair", "Mahogany Chair"));
+        var result = WoodMatrixDetector.detect(
+                new RegistrySnapshot("1.20.1", "forge", "forge", "", mods, withCompat, tags, List.of()));
+        assertEquals(List.of(new WoodMatrix.DecorMod("another_furniture", "Another Furniture")), result.decorMods());
+        assertEquals(1, result.coverage().get("biomesoplenty:mahogany").get("another_furniture"));
+        assertEquals(0, result.coverage().get("otherwoods:mahogany").get("another_furniture"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "db, column, decorative_blocks", "db, beam, decorative_blocks", "db, palisade, decorative_blocks",
+            "mcf, fence, mcwfences", "mcf, wall, mcwfences", "mcf, chair, mcwfurnitures",
+            "mcf, desk, mcwfurnitures", "mcf, wardrobe, mcwfurnitures", "mcwfences, fence, mcwfences",
+            "q, bookshelf, quark", "fd, cabinet, farmersdelight", "hc, table, handcrafted",
+            "mcd, door, mcwdoors", "mcw, window, mcwwindows", "mcb, bridge, mcwbridges",
+            "sd, drawers, storagedrawers", "sup, counter, supplementaries", "ap, board_window, architects_palette",
+            "tw, shutters, twigs", "c, table, create", "cf, drawers, refurbished_furniture",
+            "custom_decor, columns, custom_decor", "unknown, beam, everycomp"
+    })
+    void recognizesFurnitureTokensAndResolvesModuleAliases(String module, String furniture, String target) {
+        var mods = java.util.stream.Stream.of(target, "mcwfences", "mcwfurnitures").distinct()
+                .map(id -> new ModInfo(id, id, "1")).toList();
+        var items = List.of(
+                block("minecraft:oak_planks", "Oak Planks"),
+                block("minecraft:birch_planks", "Birch Planks"),
+                block("everycomp:" + module + "/minecraft/oak_" + furniture, "Oak"),
+                block("everycomp:" + module + "/minecraft/birch_" + furniture, "Birch"));
+        var result = WoodMatrixDetector.detect(
+                new RegistrySnapshot("1.20.1", "forge", "forge", "", mods, items, Map.of(), List.of()));
+        assertEquals(Map.of("minecraft:oak", Map.of(target, 1),
+                "minecraft:birch", Map.of(target, 1)), result.coverage());
     }
 
     private static WoodMatrix detect(List<ItemInfo> items, Map<String, List<String>> tags) {

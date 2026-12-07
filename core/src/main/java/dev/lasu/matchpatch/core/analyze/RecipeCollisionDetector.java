@@ -88,7 +88,10 @@ public final class RecipeCollisionDetector {
             return null;
         }
         try {
-            JsonObject json = JsonParser.parseString(recipe.rawJson()).getAsJsonObject();
+            JsonObject json = conditions.activeRecipe(JsonParser.parseString(recipe.rawJson()).getAsJsonObject());
+            if (json == null) {
+                return null;
+            }
             String serializer = string(json.get("type"));
             if (serializer == null || !type.equals(resourceId(serializer))) {
                 return null;

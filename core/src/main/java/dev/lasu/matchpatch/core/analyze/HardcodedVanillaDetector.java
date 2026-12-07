@@ -30,6 +30,7 @@ public final class HardcodedVanillaDetector {
     private static final Pattern SPECIES_PROCESSING = ItemNames.tokens("mincer|cutting|chopping_board");
     private static final Pattern BACKPACK_RECIPE = ItemNames.tokens("backpack");
     private static final Pattern MILK_BOTTLING = ItemNames.tokens("milk_(?:bottle|jar)|(?:bottle|jar)_of_milk");
+    private static final Pattern TURDUCKEN = ItemNames.tokens("turducken");
     private static final Pattern WOOL_NAME = Pattern.compile(
             "(?:white|orange|magenta|light_blue|yellow|lime|pink|gray|light_gray|cyan|purple|blue|brown|green|red|black)_wool");
 
@@ -96,7 +97,14 @@ public final class HardcodedVanillaDetector {
                 String tag = category == MILK ? IngredientClassifier.milkTag(snapshot.tagNamespace(), index)
                         : MaterialForms.tag(category, snapshot.tagNamespace(), ingredient);
                 Set<String> alternatives = substitutes.getOrDefault(category, Set.of());
-                if (category == DEEPSLATE && MaterialForms.isCobbled(ingredient)) {
+                if (category == LOG && ItemNames.path(ingredient).startsWith("stripped_")) {
+                    tag = snapshot.tagNamespace() + ":stripped_logs";
+                    Set<String> members = index.members(tag);
+                    if (members.stream().anyMatch(id -> !ItemNames.path(id).startsWith("stripped_"))) {
+                        continue;
+                    }
+                    alternatives = alternatives.stream().filter(members::contains).collect(Collectors.toSet());
+                } else if (category == DEEPSLATE && MaterialForms.isCobbled(ingredient)) {
                     String utilityTag = MaterialRecipeRules.deepslateUtilityTag(recipe);
                     if (stoneUtilityMembers.containsKey(utilityTag)) {
                         tag = utilityTag;
@@ -156,6 +164,9 @@ public final class HardcodedVanillaDetector {
         }
         if (category == MILK) {
             return MILK_BOTTLING.matcher(result).find();
+        }
+        if (category == RAW_MEAT && TURDUCKEN.matcher(result).find()) {
+            return true;
         }
         if (category == WHEAT || category == SUGAR || category == EGG) {
             return false;

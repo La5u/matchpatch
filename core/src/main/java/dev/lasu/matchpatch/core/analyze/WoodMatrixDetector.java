@@ -24,7 +24,26 @@ public final class WoodMatrixDetector {
     private static final Pattern VARIANT_PREFIX = Pattern.compile("^(?:vertical|mossy|reinforced)_(.+)$");
     private static final Pattern FURNITURE = ItemNames.tokens(
             "chairs?|tables?|shel(?:f|ves)|bookshel(?:f|ves)|cabinets?|pillars?|bench(?:es)?|"
-                    + "fences?|doors?|trapdoors?|bridges?|beds?|stools?");
+                    + "fences?|doors?|trapdoors?|bridges?|beds?|stools?|columns?|beams?|palisades?|"
+                    + "desks?|counters?|drawers?|wardrobes?|shutters?|windows?|walls?");
+    private static final Pattern FENCE = ItemNames.tokens("fences?|walls?|palisades?");
+    private static final Map<String, List<String>> EVERY_COMP_MODULES = Map.ofEntries(
+            Map.entry("af", List.of("another_furniture")),
+            Map.entry("db", List.of("decorative_blocks")),
+            Map.entry("q", List.of("quark")),
+            Map.entry("fd", List.of("farmersdelight")),
+            Map.entry("hc", List.of("handcrafted")),
+            Map.entry("mcd", List.of("mcwdoors")),
+            Map.entry("mcw", List.of("mcwwindows")),
+            Map.entry("mcb", List.of("mcwbridges")),
+            Map.entry("sd", List.of("storagedrawers")),
+            Map.entry("sup", List.of("supplementaries")),
+            Map.entry("ap", List.of("architects_palette")),
+            Map.entry("tw", List.of("twigs")),
+            Map.entry("c", List.of("create")),
+            Map.entry("cf", List.of("cfm", "refurbished_furniture")),
+            Map.entry("cfm", List.of("cfm")),
+            Map.entry("rfm", List.of("refurbished_furniture")));
 
     public static WoodMatrix detect(RegistrySnapshot snapshot) {
         return detect(snapshot, new TagIndex(snapshot));
@@ -52,12 +71,27 @@ public final class WoodMatrixDetector {
             if (!FURNITURE.matcher(name).find() && !FURNITURE.matcher(display).find()) {
                 continue;
             }
-            WoodMatrix.WoodSet wood = findWood(name, item.modId(), woodByName, woodNames);
+            String decorMod = item.modId();
+            WoodMatrix.WoodSet wood = null;
+            if ("everycomp".equals(ItemNames.namespace(item.id()))) {
+                decorMod = "everycomp";
+                String[] parts = ItemNames.path(item.id()).split("/", -1);
+                if (parts.length == 3 && !parts[0].isEmpty() && !parts[1].isEmpty() && !parts[2].isEmpty()) {
+                    decorMod = everyCompatDecorMod(parts[0], name, modNames.keySet());
+                    wood = findWoodInNamespace(name, parts[1], woodSets, woodNames);
+                    if (wood == null) {
+                        wood = findWoodInNamespace(display, parts[1], woodSets, woodNames);
+                    }
+                }
+            }
             if (wood == null) {
-                wood = findWood(display, item.modId(), woodByName, woodNames);
+                wood = findWood(name, decorMod, woodByName, woodNames);
+            }
+            if (wood == null) {
+                wood = findWood(display, decorMod, woodByName, woodNames);
             }
             if (wood != null) {
-                furniture.computeIfAbsent(item.modId(), key -> new LinkedHashMap<>())
+                furniture.computeIfAbsent(decorMod, key -> new LinkedHashMap<>())
                         .put(item.id(), wood.woodId());
             }
         }
@@ -83,6 +117,33 @@ public final class WoodMatrixDetector {
 
         coverage.replaceAll((key, row) -> Collections.unmodifiableMap(row));
         return new WoodMatrix(List.copyOf(woodSets.values()), decorMods, Collections.unmodifiableMap(coverage));
+    }
+
+    private static String everyCompatDecorMod(String module, String name, Set<String> loadedMods) {
+        if (loadedMods.contains(module)) {
+            return module;
+        }
+        List<String> candidates = EVERY_COMP_MODULES.getOrDefault(module, List.of("everycomp"));
+        if ("mcf".equals(module)) {
+            candidates = FENCE.matcher(name).find()
+                    ? List.of("mcwfences", "mcwfurnitures")
+                    : List.of("mcwfurnitures", "mcwfences");
+        }
+        return candidates.stream().filter(loadedMods::contains).findFirst().orElse(candidates.get(0));
+    }
+
+    private static WoodMatrix.WoodSet findWoodInNamespace(String name, String namespace,
+            Map<String, WoodMatrix.WoodSet> woodSets, List<String> woodNames) {
+        String padded = "_" + name + "_";
+        for (String woodName : woodNames) {
+            if (padded.contains("_" + woodName + "_")) {
+                WoodMatrix.WoodSet wood = woodSets.get(namespace + ":" + woodName);
+                if (wood != null) {
+                    return wood;
+                }
+            }
+        }
+        return null;
     }
 
     private static Map<String, WoodMatrix.WoodSet> findWoodSets(RegistrySnapshot snapshot, TagIndex index) {

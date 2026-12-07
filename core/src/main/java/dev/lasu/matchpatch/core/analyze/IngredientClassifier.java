@@ -46,6 +46,8 @@ final class IngredientClassifier {
             "(?:.*_)?milk(?:_(?:bucket|bottle|jar))?|(?:bucket|bottle|jar)_of_(?:.*_)?milk");
     private static final List<String> MILK_TAGS = List.of("c:drinks/milk", "c:foods/milk");
     private static final Pattern EGG_NAME = Pattern.compile("(?:[\\p{L}\\p{N}]+_)*eggs?");
+    private static final Pattern POULTRY_EGG = Pattern.compile(
+            "(?:(?:raw|chicken|duck|goose|guinea_fowl|ostrich|peacock|quail|swan|turkey)_)?eggs?");
     private static final Set<String> FISH_TAGS = Set.of("minecraft:fishes", "forge:fishes", "c:fishes");
     private static final Pattern MEAT_OR_FISH_TAG = Pattern.compile(
             "(?:forge|c):(?:foods/)?(?:(?:raw|cooked)_)?(?:meats?|fish(?:es)?|seafood)(?:/.*)?");
@@ -119,8 +121,7 @@ final class IngredientClassifier {
             return match(category, item, tags, "Fish naming pattern");
         }
 
-        if (!cooked && (EGG.matchingTag(tags) != null
-                || (!item.isBlockItem() && names.matchesEntire(EGG_NAME)))) {
+        if (!cooked && (EGG.matchingTag(tags) != null || looksLikeCulinaryEgg(item, names, tags, index))) {
             return match(EGG, item, tags, "Culinary egg name");
         }
         // Broad produce tags sometimes contain items of a more specific category.
@@ -167,6 +168,12 @@ final class IngredientClassifier {
             }
         }
         return null;
+    }
+
+    private static boolean looksLikeCulinaryEgg(ItemInfo item, Names names, Set<String> tags, TagIndex index) {
+        return !item.isBlockItem() && names.matchesEntire(EGG_NAME)
+                && (names.matchesEntire(POULTRY_EGG) || item.isFood()
+                        || tags.stream().anyMatch(tag -> index.members(tag).contains("minecraft:egg")));
     }
 
     static Match classifyOriginsMeat(ItemInfo item, Set<String> tags) {

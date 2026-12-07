@@ -18,7 +18,7 @@ final class UtilityTagDetector {
                     + "dandelion|allium|sunflower|cornflower|bellflower|coneflower|wildflower|glowflower|waterlily|lilac|peony|bluebell|snowdrop|"
                     + "azalea_blossom|azure_bluet|lily_of_the_valley|rose_bush|wither_rose)");
     private static final Pattern FLOWER_EXCLUSION = ItemNames.tokens(
-            "potted|petals?|dye|stew|soup|tea|seed[^_]*|wallpaper|carpet|banner|pot|vase|wreath|garland|bricks?[^_]*|planks?[^_]*|wood|logs?|leaves|sapling|crates?|bags?|track|armchair|shutter");
+            "potted|petals?|dye|stew|soup|tea|seed[^_]*|wallpaper|carpet|banner|pot|vase|wreath|garland|bricks?[^_]*|planks?[^_]*|wood|logs?|leaves|sapling|crates?|bags?|track|armchair|shutter|mechanical");
     private static final Pattern SEED_CONTAINER = ItemNames.tokens("seed_(?:bags?|pouch(?:es)?|oil|crates?)");
     private static final Pattern SEED_SNACK = Pattern.compile("(?:roasted|cooked|toasted)_(?:.*_)?seeds");
     private static final Pattern DRINK_NAME = Pattern.compile(

@@ -116,6 +116,30 @@ class RecipeCollisionDetectorTest {
         return findings.get(0);
     }
 
+    @Test
+    void detectsCollisionsInTheFirstEnabledForgeConditionalBranch() {
+        var conditional = new RecipeInfo("botanicalmachinery:mechanical_mana_infuser", "botanicalmachinery",
+                "minecraft:crafting_shaped", "botanicalmachinery:mechanical_mana_infuser", 1, List.of(), """
+                {"type":"forge:conditional","recipes":[
+                  {"conditions":[{"type":"forge:mod_loaded","modid":"mythicbotany"}],
+                   "recipe":{"type":"minecraft:crafting_shaped","pattern":["A"],"key":{"A":{"item":"oak_log"}},
+                             "result":{"item":"botanicalmachinery:mechanical_mana_infuser"}}},
+                  {"conditions":[{"type":"forge:true"}],"recipe":{"type":"libx:empty"}}
+                ]}
+                """);
+        var other = shaped("example:alternate", "minecraft:stick",
+                "\"pattern\":[\"A\"],\"key\":{\"A\":{\"item\":\"oak_log\"}}");
+        var recipes = List.of(conditional, other);
+        var missing = new RegistrySnapshot("1.20.1", "forge", "forge", "",
+                List.of(new ModInfo("botanicalmachinery", "Botanical Machinery", "1")), List.of(), Map.of(), recipes);
+        var loaded = new RegistrySnapshot("1.20.1", "forge", "forge", "",
+                List.of(new ModInfo("mythicbotany", "MythicBotany", "1")), List.of(), Map.of(), recipes);
+        assertTrue(RecipeCollisionDetector.detect(missing).isEmpty());
+        var collisions = RecipeCollisionDetector.detect(loaded);
+        assertEquals(1, collisions.size());
+        assertEquals("minecraft:oak_log", collisions.get(0).conflictingInput());
+    }
+
     private static List<RecipeCollisionFinding> detect(RecipeInfo... recipes) {
         return RecipeCollisionDetector.detect(new RegistrySnapshot("1.20.1", "forge", "forge", "",
                 List.of(), List.of(), Map.of("forge:logs", List.of("#minecraft:logs"),
