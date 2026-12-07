@@ -12,6 +12,9 @@ displayURL="https://github.com/La5u/matchpatch"
 logoFile="matchpatch_icon.png"
 description="Audits live modpack registries for cross-mod compatibility gaps and exports Datapack or KubeJS fixes from a local web UI."
 
+[[mixins]]
+config="matchpatch-neoforge.mixins.json"
+
 [[dependencies.matchpatch]]
 modId="neoforge"
 type="required"
