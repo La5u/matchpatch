@@ -45,9 +45,12 @@ public final class DuplicateNameDetector {
 
     static List<DuplicateGroup> detect(RegistrySnapshot snapshot, TagIndex index) {
         Map<String, Map<Boolean, List<ItemInfo>>> byName = new TreeMap<>();
+        Map<String, ConventionalMaterialForm> forms = new HashMap<>();
         for (ItemInfo item : snapshot.items()) {
             if (ItemNames.modded(item)) {
-                String name = duplicateName(item);
+                var form = ConventionalMaterialForm.detect(item, index);
+                String name = form == null ? duplicateName(item) : form.name();
+                String key = form == null ? name : form.path();
                 String path = ItemNames.basename(item.id());
                 if (!name.isEmpty() && !AMBIGUOUS_NAMES.contains(name)
                         && !HOST_SPECIFIC.matcher(name).find()
@@ -55,8 +58,11 @@ public final class DuplicateNameDetector {
                         && !DISC_ID.matcher(path).find()
                         && !index.tags(item.id()).contains("minecraft:music_discs")) {
                     boolean block = item.isBlockItem() && !item.isFood();
-                    byName.computeIfAbsent(name, key -> new HashMap<>())
-                            .computeIfAbsent(block, key -> new ArrayList<>()).add(item);
+                    if (form != null) {
+                        forms.put(key, form);
+                    }
+                    byName.computeIfAbsent(key, ignored -> new HashMap<>())
+                            .computeIfAbsent(block, ignored -> new ArrayList<>()).add(item);
                 }
             }
         }
@@ -68,7 +74,9 @@ public final class DuplicateNameDetector {
             }
         }
         var groups = new ArrayList<DuplicateGroup>();
-        byName.forEach((name, types) -> {
+        byName.forEach((key, types) -> {
+            var form = forms.get(key);
+            String name = form == null ? key : form.name();
             var candidates = types.values().stream()
                     .filter(items -> items.stream().map(ItemInfo::modId).distinct().limit(2).count() == 2)
                     .toList();
@@ -81,13 +89,17 @@ public final class DuplicateNameDetector {
             for (int i = 1; i < items.size() && !sharedTags.isEmpty(); i++) {
                 sharedTags.retainAll(index.tags(items.get(i).id()));
             }
-            if (sharedTags.stream().noneMatch(tag -> isSpecific(tag, name, items.size(), tagSizes))) {
+            String tag = form == null ? suggestedTag(name, snapshot.tagNamespace(), items, index)
+                    : form.tag(snapshot.tagNamespace());
+            boolean alreadyShared = form == null
+                    ? sharedTags.stream().anyMatch(shared -> isSpecific(shared, name, items.size(), tagSizes))
+                    : sharedTags.contains(tag);
+            if (!alreadyShared) {
                 List<DuplicateGroup.Item> members = items.stream()
                         .sorted(Comparator.comparing(ItemInfo::id))
                         .map(item -> new DuplicateGroup.Item(item.id(), item.modId(), item.displayName()))
                         .toList();
-                groups.add(new DuplicateGroup("dup:" + name, name,
-                        suggestedTag(name, snapshot.tagNamespace(), items, index), members, List.copyOf(sharedTags)));
+                groups.add(new DuplicateGroup("dup:" + key, name, tag, members, List.copyOf(sharedTags)));
             }
         });
         return List.copyOf(groups);

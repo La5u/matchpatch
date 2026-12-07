@@ -10,5 +10,7 @@ public record AuditReport(
         List<UntaggedFinding> untaggedLookalikes,
         List<HardcodedRecipeFinding> hardcodedRecipes,
         List<DuplicateGroup> duplicateGroups,
-        WoodMatrix woodMatrix
+        WoodMatrix woodMatrix,
+        List<RecipeCollisionFinding> recipeCollisions,
+        List<BrokenTagFinding> brokenTags
 ) {}

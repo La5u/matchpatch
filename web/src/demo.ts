@@ -52,6 +52,16 @@ export const DEMO_RECIPES = {
     result: { item: 'bakery:bread', count: 2 },
     show_notification: true,
   },
+  'tide:kelp_roll': {
+    type: 'minecraft:crafting_shapeless',
+    ingredients: [tag('c:foods/raw_fish'), item('minecraft:dried_kelp'), tag('forge:crops/rice')],
+    result: { item: 'tide:kelp_roll', count: 1 },
+  },
+  'tide:salmon_snack': {
+    type: 'minecraft:crafting_shapeless',
+    ingredients: [item('minecraft:salmon'), item('minecraft:dried_kelp'), tag('forge:crops/rice')],
+    result: { item: 'tide:salmon_snack', count: 1 },
+  },
   'bakery:cornbread': {
     type: 'minecraft:crafting_shapeless',
     category: 'misc',
@@ -161,6 +171,30 @@ const woods: [string, string, number][] = [
   ['biomesoplenty:willow', 'Willow', 0],
 ]
 
+const recipeCollisions: AuditReport['recipeCollisions'] = [{
+  id: 'collision:farmersdelight:salmon_roll|tide:salmon_snack',
+  recipeA: 'farmersdelight:salmon_roll',
+  recipeB: 'tide:salmon_snack',
+  modA: 'farmersdelight',
+  modB: 'tide',
+  recipeType: 'minecraft:crafting_shapeless',
+  resultA: 'farmersdelight:salmon_roll',
+  resultB: 'tide:salmon_snack',
+  conflictingInput: 'minecraft:salmon + minecraft:dried_kelp + farmersdelight:rice',
+  reason: 'Both recipes accept this crafting input.',
+}]
+
+const brokenTags: AuditReport['brokenTags'] = [{
+  id: 'split_namespace:c:foods/raw_fish',
+  tag: 'c:foods/raw_fish',
+  issueKind: 'split_namespace',
+  recipeCount: 1,
+  sampleRecipes: ['tide:kelp_roll'],
+  suggestedBridgeTag: '#forge:raw_fishes',
+  bridgeMemberCount: 2,
+  reason: 'The recipe tag uses a different namespace. Bridging it adds members from #forge:raw_fishes.',
+}]
+
 export const DEMO_REPORT: AuditReport = {
   mcVersion: '1.20.1',
   loader: 'forge',
@@ -174,10 +208,14 @@ export const DEMO_REPORT: AuditReport = {
     duplicateGroupCount: duplicateGroups.length,
     woodGapCount: woods.filter(([, , count]) => count === 0).length,
     healthScore: 74,
+    collisionCount: recipeCollisions.length,
+    brokenTagCount: brokenTags.length,
   },
   untaggedLookalikes,
   hardcodedRecipes,
   duplicateGroups,
+  recipeCollisions,
+  brokenTags,
   woodMatrix: {
     woodSets: woods.map(([woodId, name]) => ({
       woodId,

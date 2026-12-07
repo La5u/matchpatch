@@ -334,3 +334,19 @@ meter::-moz-meter-bar { background: currentColor; border-radius: 3px; }
   .preview-body { grid-template-columns: minmax(0, 1fr); }
   .file-sidebar { max-height: 125px; border-right: 0; border-bottom: 1px solid var(--line); }
 }
+
+.collision-table td, .broken-tag-table td {
+  vertical-align: top;
+}
+
+.collision-table code, .broken-tag-table code {
+  overflow-wrap: anywhere;
+}
+
+.finding-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.35rem 0;
+  cursor: pointer;
+}

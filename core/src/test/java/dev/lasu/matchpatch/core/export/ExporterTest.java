@@ -26,6 +26,37 @@ class ExporterTest {
     @TempDir
     Path temporaryDirectory;
 
+    @ParameterizedTest
+    @CsvSource({"1.20.1,forge,recipes,tags/items,conditions", "1.21.1,neoforge,recipe,tags/item,neoforge:conditions"})
+    void bridgesTagsAndDisablesRecipesWithLoaderConditions(String version, String loader, String recipeDirectory,
+                                                           String tagDirectory, String key) {
+        var plan = new PatchPlan(version, loader, "test",
+                List.of(new PatchPlan.TagAddition("#forge:milk", List.of("#c:buckets/milk", "example:milk"))),
+                List.of(new PatchPlan.RecipeRewrite("example:cooking/milk", "example:milk", "forge:milk", null)),
+                List.of(), List.of("example:cooking/milk", "example:cooking/milk"));
+
+        var files = DatapackExporter.export(snapshot(version), plan);
+        assertEquals(parse("""
+                {"replace":false,"values":["#c:buckets/milk","example:milk"]}
+                """), object(files, "data/forge/" + tagDirectory + "/milk.json"));
+        assertEquals(parse("""
+                {"%s":[{"type":"%s:false"}]}
+                """.formatted(key, loader)), object(files, "data/example/" + recipeDirectory + "/cooking/milk.json"));
+        String script = KubeJSExporter.export(plan);
+        assertTrue(script.contains("event.add(\"forge:milk\", \"#c:buckets/milk\")"));
+        assertTrue(script.contains("event.add(\"forge:milk\", [\"example:milk\"])"));
+        assertEquals(1, script.lines().filter(line -> line.contains("event.remove({ id: \"example:cooking/milk\" })")).count());
+        assertFalse(script.contains("replaceInput"));
+    }
+
+    @Test
+    void readsOlderPatchPlansWithoutRemovals() {
+        var plan = new com.google.gson.Gson().fromJson("""
+                {"mcVersion":"1.20.1","loader":"forge","tagAdditions":[]}
+                """, PatchPlan.class);
+        assertEquals(List.of(), plan.recipeRemovals());
+    }
+
     @Test
     void exportsForgePackAndMergesTagAdditionsAndRewrites() {
         RecipeInfo stew = recipe("farmersdelight:cooking/fish_stew", "farmersdelight:cooking", "farmersdelight:fish_stew", """

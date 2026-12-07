@@ -40,6 +40,30 @@ export interface WoodMatrix {
   coverage: Record<string, Record<string, number>>
 }
 
+export interface RecipeCollisionFinding {
+  id: string
+  recipeA: string
+  recipeB: string
+  modA: string
+  modB: string
+  recipeType: string
+  resultA: string
+  resultB: string
+  conflictingInput: string
+  reason: string
+}
+
+export interface BrokenTagFinding {
+  id: string
+  tag: string
+  issueKind: 'split_namespace' | 'empty_tag'
+  recipeCount: number
+  sampleRecipes: string[]
+  suggestedBridgeTag?: string
+  bridgeMemberCount: number
+  reason: string
+}
+
 export interface AuditReport {
   mcVersion: string
   loader: string
@@ -53,11 +77,15 @@ export interface AuditReport {
     duplicateGroupCount: number
     woodGapCount: number
     healthScore: number
+    collisionCount: number
+    brokenTagCount: number
   }
   untaggedLookalikes: UntaggedFinding[]
   hardcodedRecipes: HardcodedRecipeFinding[]
   duplicateGroups: DuplicateGroup[]
   woodMatrix: WoodMatrix
+  recipeCollisions: RecipeCollisionFinding[]
+  brokenTags: BrokenTagFinding[]
 }
 
 export interface PatchPlan {
@@ -71,6 +99,7 @@ export interface PatchPlan {
     toTag: string
     outputCountOverride: number | null
   }[]
+  recipeRemovals: string[]
   customConversions: {
     id: string
     inputItem: string

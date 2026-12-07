@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { DuplicateGroup, HardcodedRecipeFinding, UntaggedFinding, WoodMatrix } from './types'
+import type { BrokenTagFinding, DuplicateGroup, HardcodedRecipeFinding, RecipeCollisionFinding, UntaggedFinding, WoodMatrix } from './types'
 
 const modNames: Record<string, string> = {
   aquaculture: 'Aquaculture 2',
@@ -254,4 +254,80 @@ export function CoverageTable({ matrix }: { matrix: WoodMatrix }) {
       </p>
     </aside>
   </>
+}
+
+export function CollisionTable({ findings, selected, setSelected }: SelectionProps & { findings: RecipeCollisionFinding[] }) {
+  const [query, setQuery] = useState('')
+  const needle = query.trim().toLowerCase()
+  const visible = findings.filter(finding => [finding.recipeA, finding.recipeB, finding.resultA,
+    finding.resultB, finding.recipeType, finding.conflictingInput].some(value => value.toLowerCase().includes(needle)))
+  return <div className="table-card">
+    <div className="filter-bar">
+      <label className="search-box">
+        <span className="search-icon" aria-hidden="true" />
+        <input type="search" aria-label="Search collisions" placeholder="Search collisions" value={query}
+          onChange={event => setQuery(event.target.value)} />
+      </label>
+    </div>
+    <div className="table-scroll">
+      <table className="collision-table">
+        <thead><tr><th>Recipe A</th><th>Recipe B</th><th>Shared input</th></tr></thead>
+        <tbody>
+          {visible.map(finding => <tr key={finding.id}>
+            {([
+              ['A', finding.recipeA, finding.resultA, finding.modA],
+              ['B', finding.recipeB, finding.resultB, finding.modB],
+            ] as const).map(([side, id, result, mod]) => <td key={side}>
+              <Mod id={mod} />
+              <div><code>{id}</code></div>
+              <div>Produces <code>{result}</code></div>
+              <label className="finding-action">
+                <input type="checkbox" checked={selected.has(id)} aria-label={`Disable Recipe ${side}: ${id}`}
+                  onChange={event => setSelected([id], event.target.checked)} />
+                Disable Recipe {side}
+              </label>
+            </td>)}
+            <td><code>{finding.conflictingInput}</code>
+              <div className="reason">{humanize(finding.recipeType.replace(/^minecraft:/, ''))} · {finding.reason}</div>
+            </td>
+          </tr>)}
+          {!visible.length && <tr><td colSpan={3}>No matching recipe collisions.</td></tr>}
+        </tbody>
+      </table>
+    </div>
+    <TableCounts shown={visible.length} total={findings.length} selected={selected.size}
+      noun="collisions" clear={() => setSelected([...selected], false)} />
+  </div>
+}
+
+export function BrokenTagTable({ findings, selected, setSelected }: SelectionProps & { findings: BrokenTagFinding[] }) {
+  return <div className="table-card">
+    <div className="table-scroll">
+      <table className="broken-tag-table">
+        <thead><tr><th>Ingredient tag</th><th>Recipes</th><th>Suggested fix</th></tr></thead>
+        <tbody>
+          {findings.map(finding => <tr key={finding.id}>
+            <td><code>#{finding.tag}</code>
+              <div>{finding.issueKind === 'split_namespace' ? 'Split namespace' : 'Empty tag'}</div>
+              <div className="reason">{finding.reason}</div>
+            </td>
+            <td>{finding.recipeCount} {finding.recipeCount === 1 ? 'recipe' : 'recipes'}
+              {finding.sampleRecipes.map(id => <div key={id}><code>{id}</code></div>)}
+            </td>
+            <td>{finding.suggestedBridgeTag ? <>
+              <label className="finding-action">
+                <input type="checkbox" checked={selected.has(finding.id)}
+                  onChange={event => setSelected([finding.id], event.target.checked)} />
+                <span>Bridge to <code>{finding.suggestedBridgeTag}</code></span>
+              </label>
+              <div>{finding.bridgeMemberCount} items in counterpart</div>
+            </> : 'No conventional counterpart found'}</td>
+          </tr>)}
+          {!findings.length && <tr><td colSpan={3}>No broken or split tags found.</td></tr>}
+        </tbody>
+      </table>
+    </div>
+    <TableCounts shown={findings.length} total={findings.length} selected={selected.size}
+      noun="tags" clear={() => setSelected([...selected], false)} />
+  </div>
 }

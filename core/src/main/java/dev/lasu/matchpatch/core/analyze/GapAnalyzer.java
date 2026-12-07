@@ -9,6 +9,8 @@ public final class GapAnalyzer {
         var untagged = UntaggedLookalikeDetector.detect(snapshot, index);
         var hardcoded = HardcodedVanillaDetector.detect(snapshot, index);
         var duplicates = DuplicateNameDetector.detect(snapshot, index);
+        var collisions = RecipeCollisionDetector.detect(snapshot, index);
+        var brokenTags = BrokenTagDetector.detect(snapshot, index);
         var wood = WoodMatrixDetector.detect(snapshot, index);
 
         int woodGaps = 0;
@@ -29,9 +31,9 @@ public final class GapAnalyzer {
                 + proportion(duplicateItems, moddedItems) + proportion(woodGaps, woodCells);
         int score = 100 - (int) Math.ceil(25 * share);
         Summary summary = new Summary(snapshot.mods().size(), snapshot.items().size(), snapshot.recipes().size(),
-                untagged.size(), hardcoded.size(), duplicates.size(), woodGaps, score);
+                untagged.size(), hardcoded.size(), duplicates.size(), woodGaps, score, collisions.size(), brokenTags.size());
         return new AuditReport(snapshot.mcVersion(), snapshot.loader(), snapshot.tagNamespace(),
-                summary, untagged, hardcoded, duplicates, wood);
+                summary, untagged, hardcoded, duplicates, wood, collisions, brokenTags);
     }
 
     private static double proportion(long affected, long total) {

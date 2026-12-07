@@ -34,6 +34,18 @@ public final class UntaggedLookalikeDetector {
                             " for Origins carnivore and vegetarian diet compatibility");
                 }
             }
+            var form = ConventionalMaterialForm.detect(item, index);
+            if (form != null) {
+                String materialTag = form.tag(namespace);
+                // A populated conventional tag corroborates singleton suggestions.
+                if (!tags.contains(materialTag) && !index.members(materialTag).isEmpty()) {
+                    findings.add(new UntaggedFinding("untagged:" + item.id() + "->" + materialTag,
+                            item.id(), item.modId(), item.displayName(), form.family(), materialTag, 0.94,
+                            "Item ID and form match the existing #" + materialTag + " tag.", List.copyOf(tags),
+                            item.isFood(), item.nutrition()));
+                    continue;
+                }
+            }
             var match = IngredientClassifier.classify(item, tags, index);
             if (match == null || switch (match.category()) {
                 case WHEAT, EGG, SUGAR -> true;

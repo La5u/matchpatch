@@ -8,5 +8,7 @@ public record Summary(
         int hardcodedRecipeCount,
         int duplicateGroupCount,
         int woodGapCount,
-        int healthScore
+        int healthScore,
+        int collisionCount,
+        int brokenTagCount
 ) {}

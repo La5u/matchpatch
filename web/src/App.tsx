@@ -6,7 +6,7 @@ import { generateOfflinePreview } from './offline'
 import Conversions from './Conversions'
 import Preview from './Preview'
 import type { PreviewState } from './Preview'
-import { CoverageTable, DuplicateTable, isPositiveInteger, isResourceId, RecipeTable, UntaggedTable } from './Triage'
+import { BrokenTagTable, CollisionTable, CoverageTable, DuplicateTable, isPositiveInteger, isResourceId, RecipeTable, UntaggedTable } from './Triage'
 import type { AuditReport, ExportFormat, HealthResponse, PatchPlan } from './types'
 
 const PACK_NAME = 'matchpatch_generated'
@@ -14,6 +14,8 @@ const PACK_NAME = 'matchpatch_generated'
 const panels = [
   { id: 'untagged', icon: '◇', title: 'Untagged Lookalikes', description: 'Approve shared item tags for modded items that fit the same category.' },
   { id: 'recipes', icon: '⇄', title: 'Hardcoded Recipes', description: 'Replace fixed vanilla ingredients with shared tags and adjust recipe yields.' },
+  { id: 'collisions', icon: '×', title: 'Recipe Collisions', description: 'Choose which recipes to disable when the same input produces different items.' },
+  { id: 'brokenTags', icon: '#', title: 'Broken / Split Tags', description: 'Review empty ingredient tags and bridge equivalent tags across namespaces.' },
   { id: 'duplicates', icon: '▤', title: 'Cross-Mod Duplicates', description: 'Group equivalent items from different mods under a shared item tag.' },
   { id: 'wood', icon: '▦', title: 'Wood & Decor Matrix', description: 'See which decor mods provide variants for each wood set.' },
   { id: 'conversions', icon: '+', title: 'Custom Conversions', description: 'Turn one input item into a set number of output items with a shapeless recipe.' },
@@ -69,6 +71,8 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
   const untagged = useSelection()
   const recipes = useSelection()
   const duplicates = useSelection()
+  const removals = useSelection()
+  const bridges = useSelection()
   const [overrides, setOverrides] = useState<Record<string, string>>({})
   const [editedTags, setEditedTags] = useState<Record<string, string>>({})
   const [conversions, setConversions] = useState<PatchPlan['customConversions']>([])
@@ -96,7 +100,15 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
     addTagItems(tag, group.items.map(item => item.id))
   }
 
-  const recipeRewrites = report.hardcodedRecipes.filter(finding => recipes.selected.has(finding.id)).map(finding => {
+  for (const finding of report.brokenTags ?? []) {
+    if (finding.suggestedBridgeTag && bridges.selected.has(finding.id)) {
+      addTagItems(finding.tag, [finding.suggestedBridgeTag])
+    }
+  }
+
+  const recipeRewrites = report.hardcodedRecipes.filter(finding =>
+    recipes.selected.has(finding.id) && !removals.selected.has(finding.recipeId),
+  ).map(finding => {
     const override = overrides[finding.recipeId] ?? ''
     if (override && !isPositiveInteger(override)) invalidOverride = true
     return {
@@ -112,11 +124,12 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
     packName: PACK_NAME,
     tagAdditions: [...tagItems].map(([tag, items]) => ({ tag, items: [...items] })),
     recipeRewrites,
+    recipeRemovals: [...removals.selected],
     customConversions: conversions,
   }
 
   const additions = plan.tagAdditions.reduce((count, addition) => count + addition.items.length, 0)
-  const total = additions + recipeRewrites.length + conversions.length
+  const total = additions + recipeRewrites.length + plan.recipeRemovals.length + conversions.length
   const invalid = invalidTag ? 'Use a namespaced tag such as forge:flour for every selected duplicate group.'
     : invalidOverride ? 'Use a positive whole number for each selected recipe’s output count.' : ''
   const applyBlocked = !health ? 'Apply is available when connected to Minecraft.'
@@ -128,6 +141,8 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
     untagged: report.summary.untaggedCount,
     recipes: report.summary.hardcodedRecipeCount,
     duplicates: report.summary.duplicateGroupCount,
+    collisions: report.summary.collisionCount ?? 0,
+    brokenTags: report.summary.brokenTagCount ?? 0,
     wood: report.summary.woodGapCount,
     conversions: conversions.length,
   }
@@ -208,6 +223,8 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
           {tab === 'untagged' && <UntaggedTable findings={report.untaggedLookalikes} {...untagged} />}
           {tab === 'recipes' && <RecipeTable findings={report.hardcodedRecipes} {...recipes} overrides={overrides}
             setOverride={(id, value) => updateField(setOverrides, id, value)} />}
+          {tab === 'collisions' && <CollisionTable findings={report.recipeCollisions ?? []} {...removals} />}
+          {tab === 'brokenTags' && <BrokenTagTable findings={report.brokenTags ?? []} {...bridges} />}
           {tab === 'duplicates' && <DuplicateTable groups={report.duplicateGroups} {...duplicates} editedTags={editedTags}
             setTag={(id, value) => updateField(setEditedTags, id, value)} />}
           {tab === 'wood' && <CoverageTable matrix={report.woodMatrix} />}
@@ -223,7 +240,7 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
         <div className="export-row">
           <div className="selection-summary" aria-live="polite">
             <div><span className="selection-count">{total}</span> <strong>{total === 1 ? 'fix' : 'fixes'} selected</strong></div>
-            <span>{additions} tag additions · {recipeRewrites.length} recipe rewrites · {conversions.length} conversions</span>
+            <span>{additions} tag additions · {recipeRewrites.length} recipe rewrites · {plan.recipeRemovals.length} recipe removals · {conversions.length} conversions</span>
           </div>
           <fieldset className="format-switch">
             <legend className="sr-only">Export format</legend>

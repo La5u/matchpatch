@@ -55,7 +55,23 @@ public final class DatapackExporter {
         files.put("pack.mcmeta", json(metadata));
 
         addTags(plan, modern, files);
-        addRewrites(snapshot, plan, modern, files);
+        Set<String> removals = Set.copyOf(plan.recipeRemovals());
+        addRewrites(snapshot, plan, modern, removals, files);
+        if (!removals.isEmpty()) {
+            String loader = snapshot.loader();
+            if (!(modern ? "neoforge" : "forge").equalsIgnoreCase(loader)) {
+                throw new IllegalArgumentException("Recipe removal is unsupported on " + loader);
+            }
+            JsonObject disabled = new JsonObject();
+            JsonObject condition = new JsonObject();
+            condition.addProperty("type", modern ? "neoforge:false" : "forge:false");
+            JsonArray conditions = new JsonArray();
+            conditions.add(condition);
+            disabled.add(modern ? "neoforge:conditions" : "conditions", conditions);
+            for (String id : new LinkedHashSet<>(plan.recipeRemovals())) {
+                files.put(resourceFile(id, modern ? "recipe" : "recipes"), json(disabled));
+            }
+        }
         for (PatchPlan.CustomConversion conversion : plan.customConversions()) {
             String path = resourceFile(conversion.id(), modern ? "recipe" : "recipes");
             if (files.putIfAbsent(path, json(shapeless(conversion, modern))) != null) {
@@ -69,7 +85,10 @@ public final class DatapackExporter {
         Map<String, Set<String>> valuesByPath = new LinkedHashMap<>();
         for (PatchPlan.TagAddition addition : plan.tagAdditions()) {
             String path = resourceFile(withoutTagPrefix(addition.tag()), modern ? "tags/item" : "tags/items");
-            valuesByPath.computeIfAbsent(path, key -> new LinkedHashSet<>()).addAll(addition.items());
+            for (String item : addition.items()) {
+                resourceFile(item.startsWith("#") ? withoutTagPrefix(item) : item, "value");
+                valuesByPath.computeIfAbsent(path, key -> new LinkedHashSet<>()).add(item);
+            }
         }
         valuesByPath.forEach((path, values) -> {
             JsonObject tag = new JsonObject();
@@ -79,13 +98,17 @@ public final class DatapackExporter {
         });
     }
 
-    private static void addRewrites(RegistrySnapshot snapshot, PatchPlan plan, boolean modern, Map<String, String> files) {
+    private static void addRewrites(RegistrySnapshot snapshot, PatchPlan plan, boolean modern,
+                                    Set<String> removals, Map<String, String> files) {
         Map<String, RecipeInfo> recipes = new HashMap<>();
         for (RecipeInfo recipe : snapshot.recipes()) {
             recipes.put(recipe.id(), recipe);
         }
         Map<String, JsonObject> changedRecipes = new LinkedHashMap<>();
         for (PatchPlan.RecipeRewrite rewrite : plan.recipeRewrites()) {
+            if (removals.contains(rewrite.recipeId())) {
+                continue;
+            }
             RecipeInfo original = recipes.get(rewrite.recipeId());
             if (original == null) {
                 throw new IllegalArgumentException("Unknown recipe " + rewrite.recipeId());

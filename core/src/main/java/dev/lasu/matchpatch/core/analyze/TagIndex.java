@@ -12,6 +12,8 @@ import java.util.TreeSet;
 final class TagIndex {
     private final Set<String> itemIds = new HashSet<>();
     private final Map<String, Set<String>> itemTags = new HashMap<>();
+    private final Map<String, Set<String>> tagItems = new HashMap<>();
+    private final Map<String, Set<String>> childTags = new HashMap<>();
 
     TagIndex(RegistrySnapshot snapshot) {
         Map<String, Set<String>> parentTags = new HashMap<>();
@@ -25,7 +27,9 @@ final class TagIndex {
             String tag = stripHash(rawTag);
             for (String member : members) {
                 if (member.startsWith("#")) {
-                    parentTags.computeIfAbsent(stripHash(member), key -> new TreeSet<>()).add(tag);
+                    String child = stripHash(member);
+                    parentTags.computeIfAbsent(child, key -> new TreeSet<>()).add(tag);
+                    childTags.computeIfAbsent(tag, key -> new HashSet<>()).add(child);
                 } else {
                     add(member, tag);
                 }
@@ -44,6 +48,28 @@ final class TagIndex {
                 }
             });
         }
+        itemTags.forEach((item, tags) -> tags.forEach(tag ->
+                tagItems.computeIfAbsent(tag, key -> new TreeSet<>()).add(item)));
+    }
+
+    Set<String> members(String tag) {
+        return tagItems.getOrDefault(stripHash(tag), Set.of());
+    }
+
+    boolean dependsOn(String tag, String target) {
+        var pending = new ArrayDeque<String>();
+        var visited = new HashSet<String>();
+        pending.add(tag);
+        while (!pending.isEmpty()) {
+            String next = pending.removeFirst();
+            if (next.equals(target)) {
+                return true;
+            }
+            if (visited.add(next)) {
+                pending.addAll(childTags.getOrDefault(next, Set.of()));
+            }
+        }
+        return false;
     }
 
     Set<String> itemIds() {

@@ -8,12 +8,19 @@ public record PatchPlan(
         String packName,
         List<TagAddition> tagAdditions,
         List<RecipeRewrite> recipeRewrites,
-        List<CustomConversion> customConversions
+        List<CustomConversion> customConversions,
+        List<String> recipeRemovals
 ) {
     public PatchPlan {
         tagAdditions = copy(tagAdditions);
         recipeRewrites = copy(recipeRewrites);
         customConversions = copy(customConversions);
+        recipeRemovals = copy(recipeRemovals);
+    }
+
+    public PatchPlan(String mcVersion, String loader, String packName, List<TagAddition> tagAdditions,
+                     List<RecipeRewrite> recipeRewrites, List<CustomConversion> customConversions) {
+        this(mcVersion, loader, packName, tagAdditions, recipeRewrites, customConversions, List.of());
     }
 
     private static <T> List<T> copy(List<T> values) {
