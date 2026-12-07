@@ -50,6 +50,7 @@ tasks.named('processResources') {
 }
 
 tasks.named('jar') {
+    manifest.attributes('MixinConfigs': 'matchpatch-forge.mixins.json')
     inputs.files(configurations.bundledCore)
     from({ configurations.bundledCore.collect { zipTree(it) } }) {
         include 'dev/lasu/matchpatch/core/**'
