@@ -1,17 +1,21 @@
 modLoader = "javafml"
 loaderVersion = "[47,)"
-license = "All Rights Reserved"
+license = "MIT"
+issueTrackerURL = "https://github.com/La5u/matchpatch/issues"
 
 [[mods]]
 modId = "matchpatch"
 version = "0.1.0"
 displayName = "Match & Patch"
-description = "Audits modpack compatibility and generates datapack or KubeJS fixes."
+authors = "La5u"
+displayURL = "https://github.com/La5u/matchpatch"
+logoFile = "matchpatch_icon.png"
+description = "Audits live modpack registries for cross-mod compatibility gaps and exports Datapack or KubeJS fixes from a local web UI."
 
 [[dependencies.matchpatch]]
 modId = "forge"
 mandatory = true
-versionRange = "[47.3.0,48)"
+versionRange = "[47.1.0,48)"
 ordering = "NONE"
 side = "BOTH"
 

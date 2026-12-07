@@ -1,17 +1,21 @@
 modLoader="javafml"
 loaderVersion="[4,)"
-license="All Rights Reserved"
+license="MIT"
+issueTrackerURL="https://github.com/La5u/matchpatch/issues"
 
 [[mods]]
 modId="matchpatch"
 version="${file.jarVersion}"
 displayName="Match & Patch"
-description="Audit item, tag, and recipe compatibility and apply patches from a local web interface."
+authors="La5u"
+displayURL="https://github.com/La5u/matchpatch"
+logoFile="matchpatch_icon.png"
+description="Audits live modpack registries for cross-mod compatibility gaps and exports Datapack or KubeJS fixes from a local web UI."
 
 [[dependencies.matchpatch]]
 modId="neoforge"
 type="required"
-versionRange="[21.1.72,21.2)"
+versionRange="[21.1.0,21.2)"
 ordering="NONE"
 side="BOTH"
 
