@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
-import { applyRemote, connect, fetchSnapshot, previewRemote } from './api'
+import { applyRemote, checkPlan, connect, fetchSnapshot, previewRemote } from './api'
 import { DEMO_REPORT, demoSnapshot } from './demo'
 import { generateOfflinePreview } from './offline'
 import Conversions from './Conversions'
@@ -8,7 +8,7 @@ import ManualFix from './ManualFix'
 import Preview from './Preview'
 import type { PreviewState } from './Preview'
 import { BrokenTagTable, CollisionTable, CoverageTable, DuplicateTable, isPositiveInteger, isResourceId, RecipeTable, UntaggedTable } from './Triage'
-import type { AuditReport, ExportFormat, HealthResponse, ManualPatch, PatchPlan, RegistrySnapshot } from './types'
+import type { AuditReport, ExportFormat, HealthResponse, ManualPatch, PatchPlan, RecipeCollisionFinding, RegistrySnapshot } from './types'
 
 const PACK_NAME = 'matchpatch_generated'
 
@@ -68,6 +68,22 @@ function Metrics({ report }: { report: AuditReport }) {
   </section>
 }
 
+function CollisionWarning({ findings, onDisable }: {
+  findings: RecipeCollisionFinding[]
+  onDisable: (recipeId: string) => void
+}) {
+  if (!findings.length) return null
+  return <section className="collision-warning" aria-label="New recipe collisions">
+    <strong role="status">This plan introduces {findings.length} new {findings.length === 1 ? 'recipe collision' : 'recipe collisions'}.</strong>
+    <ul>
+      {findings.map(({ id, recipeA, recipeB }) => <li key={id}>
+        <span><code>{recipeA}</code> and <code>{recipeB}</code></span>
+        <button className="button" type="button" onClick={() => onDisable(recipeB)}>Disable {recipeB}</button>
+      </li>)}
+    </ul>
+  </section>
+}
+
 function AuditWorkspace({ report, health }: { report: AuditReport; health?: HealthResponse }) {
   const [tab, setTab] = useState<Tab>('untagged')
   const untagged = useSelection()
@@ -84,6 +100,7 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
   const [snapshotAttempt, setSnapshotAttempt] = useState(0)
   const [format, setFormat] = useState<ExportFormat>('datapack')
   const [preview, setPreview] = useState<PreviewState | null>(null)
+  const [planCheck, setPlanCheck] = useState<{ key: string; findings: RecipeCollisionFinding[]; error?: string }>()
   const [applying, setApplying] = useState(false)
   const [applyStatus, setApplyStatus] = useState<{ text: string; error: boolean } | null>(null)
 
@@ -176,9 +193,32 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
   const total = additions + recipeRewrites.length + plan.recipeRemovals.length + conversions.length
   const invalid = invalidTag ? 'Use a namespaced tag such as forge:flour for every selected duplicate group.'
     : invalidOverride ? 'Use a positive whole number for each selected recipe’s output count.' : ''
+  const checkKey = health && !invalid && (additions || recipeRewrites.length) ? JSON.stringify(plan) : ''
+  const currentCheck = checkKey && planCheck?.key === checkKey ? planCheck : undefined
+  const checking = Boolean(checkKey && !currentCheck)
+  useEffect(() => {
+    if (!checkKey) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      checkPlan(JSON.parse(checkKey) as PatchPlan, AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]))
+        .then(findings => {
+          if (!controller.signal.aborted) setPlanCheck({ key: checkKey, findings })
+        })
+        .catch(error => {
+          if (!controller.signal.aborted) setPlanCheck({ key: checkKey, findings: [],
+            error: error instanceof Error ? error.message : 'Collision check failed.' })
+        })
+    }, 250)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [checkKey])
+
   const applyBlocked = !health ? 'Apply is available when connected to Minecraft.'
     : !health.canApply ? 'This Minecraft server has disabled applying patches.'
     : invalid || (!total ? 'Select at least one fix to apply.' : '')
+      || (checking ? 'Checking for new recipe collisions…' : '')
   const liveKubeOverrides = health && format === 'kubejs' &&
     recipeRewrites.some(rewrite => rewrite.outputCountOverride !== null)
   const counts = {
@@ -193,17 +233,37 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
   }
   const info = panels.find(panel => panel.id === tab)!
 
-  async function openPreview() {
-    const pending = { format }
+  async function openPreview(nextPlan = plan, nextFormat = format) {
+    const pending = { format: nextFormat }
     setPreview(pending)
     try {
-      const files = health ? await previewRemote(format, plan) : generateOfflinePreview(format, plan)
-      setPreview(current => current === pending ? { format, files } : current)
+      const files = health ? await previewRemote(nextFormat, nextPlan) : generateOfflinePreview(nextFormat, nextPlan)
+      setPreview(current => current === pending ? { format: nextFormat, files } : current)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Preview failed.'
-      setPreview(current => current === pending ? { format, error: message } : current)
+      setPreview(current => current === pending ? { format: nextFormat, error: message } : current)
     }
   }
+
+  function disableCollidingRecipe(recipeId: string) {
+    if (recipeRemovals.has(recipeId)) return
+    setManualPatch(previous => ({ ...previous, recipeRemovals: [...previous.recipeRemovals, recipeId] }))
+    if (preview) {
+      void openPreview({
+        ...plan,
+        recipeRemovals: [...plan.recipeRemovals, recipeId],
+        recipeRewrites: plan.recipeRewrites.filter(rewrite => rewrite.recipeId !== recipeId),
+      }, preview.format)
+    }
+  }
+
+  const collisionStatus = <>
+    {checking && <p className="export-status" role="status">Checking for new recipe collisions…</p>}
+    {currentCheck?.error && <p className="export-status export-warning" role="status">
+      Could not check for new recipe collisions. {currentCheck.error}
+    </p>}
+    <CollisionWarning findings={currentCheck?.findings ?? []} onDisable={disableCollidingRecipe} />
+  </>
 
   async function apply() {
     setApplying(true)
@@ -285,6 +345,7 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
         </section>
       </main>
       <footer className="export-panel" aria-label="Export and apply">
+        {collisionStatus}
         {!invalid && liveKubeOverrides && <p className="export-status export-warning">
           The Minecraft KubeJS exporter skips output count overrides. Live Datapack exports include them.
         </p>}
@@ -300,7 +361,7 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
             <label><input type="radio" name="format" checked={format === 'datapack'} onChange={() => setFormat('datapack')} /><span>Datapack (JSON)</span></label>
             <label><input type="radio" name="format" checked={format === 'kubejs'} onChange={() => setFormat('kubejs')} /><span>KubeJS (.js)</span></label>
           </fieldset>
-          <button className="button preview-button" type="button" onClick={openPreview} disabled={Boolean(invalid)}>
+          <button className="button preview-button" type="button" onClick={() => void openPreview()} disabled={Boolean(invalid)}>
             Preview Generated Output
           </button>
           <span className="apply-control" title={applyBlocked || undefined} tabIndex={applyBlocked ? 0 : undefined}
@@ -312,7 +373,7 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
         </div>
       </footer>
     </div>
-    {preview && <Preview preview={preview} packName={PACK_NAME} onClose={() => setPreview(null)} />}
+    {preview && <Preview preview={preview} packName={PACK_NAME} collisionStatus={collisionStatus} onClose={() => setPreview(null)} />}
   </div>
 }
 

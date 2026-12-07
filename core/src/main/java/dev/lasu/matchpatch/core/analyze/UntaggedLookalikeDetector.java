@@ -20,6 +20,7 @@ public final class UntaggedLookalikeDetector {
                 .anyMatch(mod -> mod.modId() != null && ORIGINS_MOD_IDS.contains(mod.modId()))
                 || snapshot.tags().keySet().stream()
                         .anyMatch(tag -> tag.startsWith("origins:") || tag.startsWith("#origins:"));
+        boolean hasThirstMod = UtilityTagDetector.hasThirstMod(snapshot);
         String namespace = snapshot.tagNamespace();
         String originsMeatTag = IngredientCategory.ORIGINS_MEAT.tag(namespace);
         for (ItemInfo item : snapshot.items()) {
@@ -27,6 +28,7 @@ public final class UntaggedLookalikeDetector {
                 continue;
             }
             var tags = index.tags(item.id());
+            UtilityTagDetector.addFindings(findings, item, tags, namespace, hasThirstMod);
             if (hasOrigins && !tags.contains(originsMeatTag) && !tags.contains("origins:ignore_diet")) {
                 var dietMatch = IngredientClassifier.classifyOriginsMeat(item, tags);
                 if (dietMatch != null) {

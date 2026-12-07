@@ -56,7 +56,8 @@ public final class DatapackExporter {
 
         addTags(plan, modern, files);
         Set<String> removals = Set.copyOf(plan.recipeRemovals());
-        addRewrites(snapshot, plan, modern, removals, files);
+        rewrittenRecipes(snapshot, plan).forEach((id, recipe) ->
+                files.put(resourceFile(id, modern ? "recipe" : "recipes"), json(recipe)));
         if (!removals.isEmpty()) {
             String loader = snapshot.loader();
             if (!(modern ? "neoforge" : "forge").equalsIgnoreCase(loader)) {
@@ -98,8 +99,12 @@ public final class DatapackExporter {
         });
     }
 
-    private static void addRewrites(RegistrySnapshot snapshot, PatchPlan plan, boolean modern,
-                                    Set<String> removals, Map<String, String> files) {
+    public static Map<String, JsonObject> rewrittenRecipes(RegistrySnapshot snapshot, PatchPlan plan) {
+        if (plan.recipeRewrites().isEmpty()) {
+            return Map.of();
+        }
+        boolean modern = "1.21.1".equals(snapshot.mcVersion());
+        Set<String> removals = Set.copyOf(plan.recipeRemovals());
         Map<String, RecipeInfo> recipes = new HashMap<>();
         for (RecipeInfo recipe : snapshot.recipes()) {
             recipes.put(recipe.id(), recipe);
@@ -122,7 +127,7 @@ public final class DatapackExporter {
                 overrideCount(recipe, original, rewrite.outputCountOverride(), modern);
             }
         }
-        changedRecipes.forEach((id, recipe) -> files.put(resourceFile(id, modern ? "recipe" : "recipes"), json(recipe)));
+        return changedRecipes;
     }
 
     private static JsonObject parseRecipe(RecipeInfo recipe) {

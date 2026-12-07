@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { strToU8, zipSync } from 'fflate'
 import type { ExportFormat } from './types'
 
@@ -69,9 +70,10 @@ function Code({ content }: { content: string }) {
   })}</code></pre>
 }
 
-export default function Preview({ preview, packName, onClose }: {
+export default function Preview({ preview, packName, collisionStatus, onClose }: {
   preview: PreviewState
   packName: string
+  collisionStatus: ReactNode
   onClose: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -133,6 +135,7 @@ export default function Preview({ preview, packName, onClose }: {
       </div>
       <button type="button" className="button icon-button" aria-label="Close preview" onClick={onClose}>×</button>
     </header>
+    {collisionStatus}
     {preview.error ? <p className="dialog-message error-text" role="alert">{preview.error}</p> : files ?
       (paths.length ? <div className="preview-body">
         <nav className="file-sidebar" aria-label="Generated files"><FileTree nodes={fileTree(paths)} selected={currentPath}

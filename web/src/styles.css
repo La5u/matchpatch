@@ -283,6 +283,10 @@ meter::-moz-meter-bar { background: currentColor; border-radius: 3px; }
 .selection-count { display: inline-block; min-width: 20px; margin-right: 2px; border-radius: 3px; background: #254234; color: #a8edc8; text-align: center; padding: 2px 4px; font: 700 11px/1.2 var(--mono); }
 .export-status { padding: 9px 16px 0; font-size: 12px; }
 .export-warning { color: var(--amber); }
+.collision-warning { margin: 8px 16px; padding: 9px 12px; color: var(--amber); background: #30271b; border: 1px solid #6c5232; border-radius: 6px; font-size: 13px; }
+.collision-warning ul { display: grid; gap: 5px; max-height: 22dvh; overflow: auto; margin: 6px 0 0; padding: 0; list-style: none; }
+.collision-warning li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 5px 12px; }
+.collision-warning .button { min-height: 26px; padding: 3px 8px; color: inherit; overflow-wrap: anywhere; }
 .format-switch { display: flex; align-items: center; margin: 0; padding: 2px; border: 1px solid var(--line); border-radius: 6px; background: #10161c; }
 .format-switch label { position: relative; cursor: pointer; }
 .format-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }

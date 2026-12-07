@@ -86,7 +86,8 @@ class MaterialDetectorTest {
                 recipe("smoothie", "crafting_shapeless", "melon_slice"),
                 recipe("pie", "crafting_shapeless", "pumpkin"),
                 recipe("helmet", "crafting_shaped", "carved_pumpkin")));
-        assertEquals(Map.of(whole.id(), "pumpkin", carved.id(), "pumpkin", slice.id(), "melon_slice"),
+        assertEquals(Map.of(whole.id(), "pumpkin", carved.id(), "pumpkin", slice.id(), "melon_slice",
+                        seeds.id(), "seed"),
                 UntaggedLookalikeDetector.detect(snapshot).stream()
                         .collect(Collectors.toMap(UntaggedFinding::itemId, UntaggedFinding::category)));
         assertEquals("melon_slice", assertSingle(HardcodedVanillaDetector.detect(snapshot)).category());

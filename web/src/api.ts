@@ -1,4 +1,4 @@
-import type { AuditReport, ExportFormat, HealthResponse, PatchPlan, RegistrySnapshot } from './types'
+import type { AuditReport, ExportFormat, HealthResponse, PatchPlan, RecipeCollisionFinding, RegistrySnapshot } from './types'
 
 async function request<T>(path: string, signal: AbortSignal, body?: unknown): Promise<T> {
   const response = await fetch(path, {
@@ -51,6 +51,12 @@ export async function previewRemote(format: ExportFormat, plan: PatchPlan) {
   }
   const { filename, content } = await request<{ filename: string; content: string }>('/api/preview/kubejs', signal, plan)
   return { [filename]: content }
+}
+
+export async function checkPlan(plan: PatchPlan | null, signal = AbortSignal.timeout(30_000)) {
+  if (!plan || (!plan.tagAdditions.length && !plan.recipeRewrites.length)) return []
+  const { newCollisions } = await request<{ newCollisions: RecipeCollisionFinding[] }>('/api/check-plan', signal, plan)
+  return newCollisions
 }
 
 export function applyRemote(format: ExportFormat, plan: PatchPlan) {

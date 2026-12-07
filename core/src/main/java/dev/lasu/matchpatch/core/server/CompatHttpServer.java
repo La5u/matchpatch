@@ -7,6 +7,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import dev.lasu.matchpatch.core.analyze.AuditReport;
 import dev.lasu.matchpatch.core.analyze.GapAnalyzer;
+import dev.lasu.matchpatch.core.analyze.PlanCollisionChecker;
 import dev.lasu.matchpatch.core.export.DatapackExporter;
 import dev.lasu.matchpatch.core.export.KubeJSExporter;
 import dev.lasu.matchpatch.core.export.PatchPlan;
@@ -111,7 +112,7 @@ public final class CompatHttpServer implements AutoCloseable {
     private void handleApi(HttpExchange exchange, String path) throws IOException {
         String method = switch (path) {
             case "/api/health", "/api/snapshot", "/api/audit" -> "GET";
-            case "/api/preview/datapack", "/api/preview/kubejs", "/api/apply" -> "POST";
+            case "/api/preview/datapack", "/api/preview/kubejs", "/api/check-plan", "/api/apply" -> "POST";
             default -> null;
         };
         if (method == null) {
@@ -137,6 +138,11 @@ public final class CompatHttpServer implements AutoCloseable {
                 PatchPlan plan = readJson(exchange, PatchPlan.class);
                 sendJson(exchange, 200, Map.of("filename", KubeJSExporter.FILENAME,
                         "content", KubeJSExporter.export(plan)));
+            }
+            case "/api/check-plan" -> {
+                PatchPlan plan = readJson(exchange, PatchPlan.class);
+                sendJson(exchange, 200, Map.of("newCollisions",
+                        PlanCollisionChecker.check(snapshot, plan, audit.recipeCollisions())));
             }
             case "/api/apply" -> apply(exchange);
         }

@@ -4,6 +4,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.lasu.matchpatch.core.export.KubeJSExporter;
 import dev.lasu.matchpatch.core.model.DemoSnapshotFactory;
+import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,6 +19,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -95,6 +98,38 @@ class CompatHttpServerTest {
     }
 
     @Test
+    void checksForNewPlanCollisionsWithoutApplyingThePlan() throws Exception {
+        var snapshot = new RegistrySnapshot("1.20.1", "forge", "forge", "", List.of(), List.of(),
+                Map.of("forge:fruits", List.of("test:pear")),
+                List.of(fruitRecipe("a", "tag", "forge:fruits"), fruitRecipe("b", "item", "test:apple"),
+                        fruitRecipe("c", "tag", "forge:fruits")));
+        try (var checker = new CompatHttpServer(snapshot, null, 0)) {
+            port = checker.start();
+            String plan = """
+                    {"mcVersion":"1.20.1","loader":"forge",
+                     "tagAdditions":[{"tag":"forge:fruits","items":["test:apple"]}]}
+                    """;
+            var findings = json(post("/api/check-plan", plan), 200).getAsJsonArray("newCollisions");
+            assertEquals(2, findings.size());
+            assertEquals("collision:test:a|test:b", findings.get(0).getAsJsonObject().get("id").getAsString());
+            assertEquals("test:b", findings.get(0).getAsJsonObject().get("recipeB").getAsString());
+            assertEquals("collision:test:b|test:c", findings.get(1).getAsJsonObject().get("id").getAsString());
+
+            String resolved = plan.replace("\"tagAdditions\"", "\"recipeRemovals\":[\"test:b\"],\"tagAdditions\"");
+            assertTrue(json(post("/api/check-plan", resolved), 200).getAsJsonArray("newCollisions").isEmpty());
+            assertEquals(1, json(get("/api/audit"), 200).getAsJsonArray("recipeCollisions").size());
+            assertNull(applied.get());
+        }
+    }
+
+    private static RecipeInfo fruitRecipe(String name, String selector, String value) {
+        return new RecipeInfo("test:" + name, "test", "minecraft:crafting_shapeless", "test:result_" + name, 1,
+                List.of(), """
+                {"type":"minecraft:crafting_shapeless","ingredients":[{"%s":"%s"}]}
+                """.formatted(selector, value));
+    }
+
+    @Test
     void servesAssetsAndFallsBackForClientRoutes() throws Exception {
         HttpResponse<String> index = get("/");
         assertEquals(200, index.statusCode());
@@ -120,6 +155,12 @@ class CompatHttpServerTest {
         json(response, 405);
         assertEquals("POST", response.headers().firstValue("Allow").orElseThrow());
         json(post("/api/preview/kubejs", "{"), 400);
+        HttpResponse<String> check = get("/api/check-plan");
+        json(check, 405);
+        assertEquals("POST", check.headers().firstValue("Allow").orElseThrow());
+        json(post("/api/check-plan", "{"), 400);
+        json(post("/api/check-plan", "null"), 400);
+        json(post("/api/check-plan", "{\"tagAdditions\":[{}]}"), 400);
         json(post("/api/preview/datapack", "null"), 400);
         json(post("/api/preview/kubejs", "{\"tagAdditions\":[null]}"), 400);
         json(post("/api/apply", "{\"format\":\"zip\",\"plan\":" + PLAN + "}"), 400);
