@@ -54,7 +54,7 @@ export async function previewRemote(format: ExportFormat, plan: PatchPlan) {
 }
 
 export async function checkPlan(plan: PatchPlan | null, signal = AbortSignal.timeout(30_000)) {
-  if (!plan || (!plan.tagAdditions.length && !plan.recipeRewrites.length)) return []
+  if (!plan || (!plan.tagAdditions.length && !plan.recipeRewrites.length && !plan.customConversions.length)) return []
   const { newCollisions } = await request<{ newCollisions: RecipeCollisionFinding[] }>('/api/check-plan', signal, plan)
   return newCollisions
 }

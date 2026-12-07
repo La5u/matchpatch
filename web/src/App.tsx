@@ -193,7 +193,8 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
   const total = additions + recipeRewrites.length + plan.recipeRemovals.length + conversions.length
   const invalid = invalidTag ? 'Use a namespaced tag such as forge:flour for every selected duplicate group.'
     : invalidOverride ? 'Use a positive whole number for each selected recipe’s output count.' : ''
-  const checkKey = health && !invalid && (additions || recipeRewrites.length) ? JSON.stringify(plan) : ''
+  const checkKey = health && !invalid && (additions || recipeRewrites.length || conversions.length)
+    ? JSON.stringify(plan) : ''
   const currentCheck = checkKey && planCheck?.key === checkKey ? planCheck : undefined
   const checking = Boolean(checkKey && !currentCheck)
   useEffect(() => {

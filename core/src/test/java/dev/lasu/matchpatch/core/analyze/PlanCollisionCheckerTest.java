@@ -84,6 +84,17 @@ class PlanCollisionCheckerTest {
         assertEquals(List.of("collision:test:a|test:b"), ids(PlanCollisionChecker.check(snapshot, plan)));
     }
 
+    @Test
+    void checksConversionsWithoutOtherAdditionsAndRespectsRemovedRecipes() {
+        var snapshot = snapshot(Map.of(), recipe("a", "item", "test:apple"));
+        var conversions = List.of(new PatchPlan.CustomConversion("test:conversion", "test:apple", "test:result_b", 1));
+        var plan = new PatchPlan("1.20.1", "forge", "test", List.of(), List.of(), conversions);
+        assertEquals(List.of("collision:test:a|test:conversion"), ids(PlanCollisionChecker.check(snapshot, plan)));
+
+        var withRemoval = new PatchPlan("1.20.1", "forge", "test", List.of(), List.of(), conversions, List.of("test:a"));
+        assertTrue(PlanCollisionChecker.check(snapshot, withRemoval).isEmpty());
+    }
+
     private static RegistrySnapshot snapshot(Map<String, List<String>> tags, RecipeInfo... recipes) {
         var items = List.of("apple", "pear", "plum", "result_a", "result_b", "result_c").stream()
                 .map(name -> new ItemInfo("test:" + name, "test", name, false, 0, 0, false, List.of())).toList();

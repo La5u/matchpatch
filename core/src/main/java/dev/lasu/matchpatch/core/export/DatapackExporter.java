@@ -75,7 +75,7 @@ public final class DatapackExporter {
         }
         for (PatchPlan.CustomConversion conversion : plan.customConversions()) {
             String path = resourceFile(conversion.id(), modern ? "recipe" : "recipes");
-            if (files.putIfAbsent(path, json(shapeless(conversion, modern))) != null) {
+            if (files.putIfAbsent(path, json(conversionRecipe(conversion, modern))) != null) {
                 throw new IllegalArgumentException("Multiple recipes target " + conversion.id());
             }
         }
@@ -227,7 +227,7 @@ public final class DatapackExporter {
                 : stringValue(item);
     }
 
-    private static JsonObject shapeless(PatchPlan.CustomConversion conversion, boolean modern) {
+    public static JsonObject conversionRecipe(PatchPlan.CustomConversion conversion, boolean modern) {
         checkCount(conversion.outputCount());
         JsonObject ingredient = new JsonObject();
         ingredient.addProperty("item", conversion.inputItem());
