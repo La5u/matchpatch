@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
-import { applyRemote, connect, previewRemote } from './api'
-import { DEMO_REPORT } from './demo'
+import { applyRemote, connect, fetchSnapshot, previewRemote } from './api'
+import { DEMO_REPORT, demoSnapshot } from './demo'
 import { generateOfflinePreview } from './offline'
 import Conversions from './Conversions'
+import ManualFix from './ManualFix'
 import Preview from './Preview'
 import type { PreviewState } from './Preview'
 import { BrokenTagTable, CollisionTable, CoverageTable, DuplicateTable, isPositiveInteger, isResourceId, RecipeTable, UntaggedTable } from './Triage'
-import type { AuditReport, ExportFormat, HealthResponse, PatchPlan } from './types'
+import type { AuditReport, ExportFormat, HealthResponse, ManualPatch, PatchPlan, RegistrySnapshot } from './types'
 
 const PACK_NAME = 'matchpatch_generated'
 
@@ -19,6 +20,7 @@ const panels = [
   { id: 'duplicates', icon: '▤', title: 'Cross-Mod Duplicates', description: 'Group equivalent items from different mods under a shared item tag.' },
   { id: 'wood', icon: '▦', title: 'Wood & Decor Matrix', description: 'See which decor mods provide variants for each wood set.' },
   { id: 'conversions', icon: '+', title: 'Custom Conversions', description: 'Turn one input item into a set number of output items with a shapeless recipe.' },
+  { id: 'manual', icon: '✎', title: 'Manual Fix', description: 'Add item tags, replace recipe ingredients, or disable recipes from the modpack snapshot.' },
 ] as const
 
 type Tab = typeof panels[number]['id']
@@ -76,13 +78,33 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
   const [overrides, setOverrides] = useState<Record<string, string>>({})
   const [editedTags, setEditedTags] = useState<Record<string, string>>({})
   const [conversions, setConversions] = useState<PatchPlan['customConversions']>([])
+  const [manualPatch, setManualPatch] = useState<ManualPatch>({ tagAdditions: [], recipeRewrites: [], recipeRemovals: [] })
+  const [liveSnapshot, setLiveSnapshot] = useState<RegistrySnapshot | null>(null)
+  const [snapshotError, setSnapshotError] = useState('')
+  const [snapshotAttempt, setSnapshotAttempt] = useState(0)
   const [format, setFormat] = useState<ExportFormat>('datapack')
   const [preview, setPreview] = useState<PreviewState | null>(null)
   const [applying, setApplying] = useState(false)
   const [applyStatus, setApplyStatus] = useState<{ text: string; error: boolean } | null>(null)
 
+  useEffect(() => {
+    if (tab !== 'manual' || !health || liveSnapshot) return
+    const controller = new AbortController()
+    setSnapshotError('')
+    fetchSnapshot(AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]))
+      .then(snapshot => {
+        if (!controller.signal.aborted) setLiveSnapshot(snapshot)
+      })
+      .catch(error => {
+        if (!controller.signal.aborted) setSnapshotError(error instanceof Error ? error.message : 'Could not load the registry snapshot.')
+      })
+    return () => controller.abort()
+  }, [tab, health, liveSnapshot, snapshotAttempt])
+
+  const snapshot = health ? liveSnapshot : demoSnapshot
   const tagItems = new Map<string, Set<string>>()
   function addTagItems(tag: string, ids: string[]) {
+    tag = tag.replace(/^#/, '')
     const items = tagItems.get(tag) ?? new Set<string>()
     for (const id of ids) items.add(id)
     tagItems.set(tag, items)
@@ -106,25 +128,47 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
     }
   }
 
-  const recipeRewrites = report.hardcodedRecipes.filter(finding =>
-    recipes.selected.has(finding.id) && !removals.selected.has(finding.recipeId),
-  ).map(finding => {
-    const override = overrides[finding.recipeId] ?? ''
-    if (override && !isPositiveInteger(override)) invalidOverride = true
-    return {
+  for (const { tag, item } of manualPatch.tagAdditions) addTagItems(tag, [item])
+
+  const recipeRemovals = new Set([...removals.selected, ...manualPatch.recipeRemovals])
+  const manualRewrites = new Map(manualPatch.recipeRewrites.map(rewrite =>
+    [`${rewrite.recipeId} ${rewrite.fromItem}`, rewrite],
+  ))
+  const manualCounts = new Set(manualPatch.recipeRewrites
+    .filter(rewrite => rewrite.outputCountOverride !== null)
+    .map(rewrite => rewrite.recipeId))
+  const rewrites = new Map<string, PatchPlan['recipeRewrites'][number]>()
+  const automaticRecipes = new Set<string>()
+  for (const finding of report.hardcodedRecipes) {
+    const key = `${finding.recipeId} ${finding.hardcodedItem}`
+    if (!recipes.selected.has(finding.id) || recipeRemovals.has(finding.recipeId)) continue
+    automaticRecipes.add(finding.recipeId)
+    if (manualRewrites.has(key)) continue
+    rewrites.set(key, {
       recipeId: finding.recipeId,
       fromItem: finding.hardcodedItem,
       toTag: finding.suggestedTag,
-      outputCountOverride: override ? Number(override) : null,
+      outputCountOverride: null,
+    })
+  }
+  for (const [key, rewrite] of manualRewrites) {
+    if (!recipeRemovals.has(rewrite.recipeId)) rewrites.set(key, { ...rewrite })
+  }
+  for (const rewrite of rewrites.values()) {
+    if (automaticRecipes.has(rewrite.recipeId) && !manualCounts.has(rewrite.recipeId)) {
+      const override = overrides[rewrite.recipeId] ?? ''
+      if (override && !isPositiveInteger(override)) invalidOverride = true
+      rewrite.outputCountOverride = override ? Number(override) : null
     }
-  })
+  }
+  const recipeRewrites = [...rewrites.values()]
   const plan: PatchPlan = {
     mcVersion: report.mcVersion,
     loader: report.loader,
     packName: PACK_NAME,
     tagAdditions: [...tagItems].map(([tag, items]) => ({ tag, items: [...items] })),
     recipeRewrites,
-    recipeRemovals: [...removals.selected],
+    recipeRemovals: [...recipeRemovals],
     customConversions: conversions,
   }
 
@@ -145,6 +189,7 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
     brokenTags: report.summary.brokenTagCount ?? 0,
     wood: report.summary.woodGapCount,
     conversions: conversions.length,
+    manual: manualPatch.tagAdditions.length + manualPatch.recipeRewrites.length + manualPatch.recipeRemovals.length,
   }
   const info = panels.find(panel => panel.id === tab)!
 
@@ -229,6 +274,14 @@ function AuditWorkspace({ report, health }: { report: AuditReport; health?: Heal
             setTag={(id, value) => updateField(setEditedTags, id, value)} />}
           {tab === 'wood' && <CoverageTable matrix={report.woodMatrix} />}
           {tab === 'conversions' && <Conversions conversions={conversions} onChange={setConversions} demo={!health} />}
+          {tab === 'manual' && (snapshot
+            ? <ManualFix snapshot={snapshot} patch={manualPatch} setPatch={setManualPatch} removedRecipes={recipeRemovals} />
+            : snapshotError
+              ? <div className="manual-form"><p className="error-text" role="alert">{snapshotError}</p>
+                <button className="button" type="button" onClick={() => setSnapshotAttempt(previous => previous + 1)}>
+                  Retry snapshot
+                </button></div>
+              : <p role="status">Loading the modpack snapshot…</p>)}
         </section>
       </main>
       <footer className="export-panel" aria-label="Export and apply">

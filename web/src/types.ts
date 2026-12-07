@@ -115,4 +115,42 @@ export interface HealthResponse {
   canApply: boolean
 }
 
+export interface ManualPatch {
+  tagAdditions: { tag: string; item: string }[]
+  recipeRewrites: PatchPlan['recipeRewrites']
+  recipeRemovals: PatchPlan['recipeRemovals']
+}
+
 export type ExportFormat = 'datapack' | 'kubejs'
+
+export interface SnapshotItem {
+  id: string
+  modId: string
+  displayName: string
+  isFood: boolean
+  nutrition: number
+  saturation: number
+  isBlockItem: boolean
+  tags: string[]
+}
+
+export interface SnapshotRecipe {
+  id: string
+  modId: string
+  type: string
+  resultItem: string
+  resultCount: number
+  ingredients: { kind: string; value: string; count: number }[]
+  rawJson?: string | null
+}
+
+export interface RegistrySnapshot {
+  mcVersion: string
+  loader: string
+  tagNamespace: string
+  generatedAt: string
+  mods: { modId: string; name: string; version: string }[]
+  items: SnapshotItem[]
+  tags: Record<string, string[]>
+  recipes: SnapshotRecipe[]
+}

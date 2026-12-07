@@ -1,4 +1,4 @@
-import type { AuditReport } from './types'
+import type { AuditReport, RegistrySnapshot, SnapshotRecipe } from './types'
 
 const fishTag = 'forge:raw_fishes'
 const flourTag = 'forge:flour'
@@ -12,6 +12,8 @@ export const DEMO_MODS = [
   { modId: 'bakery', name: "Let's Do Bakery", version: '1.1.15' },
   { modId: 'biomesoplenty', name: "Biomes O' Plenty", version: '18.0.0' },
   { modId: 'mcw_furniture', name: "Macaw's Furniture", version: '3.3.0' },
+  { modId: 'origins', name: 'Origins', version: '1.10.0' },
+  { modId: 'toughasnails', name: 'Tough As Nails', version: '9.2.0' },
 ]
 
 const item = (id: string) => ({ item: id })
@@ -67,6 +69,17 @@ export const DEMO_RECIPES = {
     category: 'misc',
     ingredients: [item('bakery:corn'), item('bakery:flour'), item('minecraft:egg')],
     result: { item: 'bakery:cornbread', count: 2 },
+  },
+  'farmersdelight:flint_knife': {
+    type: 'minecraft:crafting_shapeless',
+    ingredients: [item('minecraft:flint'), item('minecraft:stick')],
+    result: { item: 'farmersdelight:flint_knife', count: 1 },
+  },
+  'toughasnails:purified_water_bottle': {
+    type: 'minecraft:smelting',
+    ingredient: item('toughasnails:dirty_water_bottle'),
+    result: { item: 'toughasnails:purified_water_bottle', count: 1 },
+    cookingtime: 200,
   },
 }
 
@@ -226,4 +239,71 @@ export const DEMO_REPORT: AuditReport = {
     decorMods: [{ modId: 'mcw_furniture', name: "Macaw's Furniture" }],
     coverage: Object.fromEntries(woods.map(([woodId, , count]) => [woodId, { mcw_furniture: count }])),
   },
+}
+
+const demoRecipes: SnapshotRecipe[] = Object.entries(DEMO_RECIPES).map(([id, recipe]) => {
+  const inputs = [
+    ...('ingredients' in recipe ? recipe.ingredients : []),
+    ...('ingredient' in recipe ? [recipe.ingredient] : []),
+    ...('key' in recipe ? Object.values(recipe.key) : []),
+  ]
+  return {
+    id,
+    modId: id.split(':')[0],
+    type: recipe.type,
+    resultItem: recipe.result.item,
+    resultCount: recipe.result.count,
+    ingredients: inputs.map(input => 'tag' in input
+      ? { kind: 'tag', value: input.tag, count: 1 }
+      : { kind: 'item', value: input.item, count: 1 }),
+    rawJson: JSON.stringify(recipe),
+  }
+})
+
+const demoTags: RegistrySnapshot['tags'] = {
+  'minecraft:fishes': ['minecraft:cod', 'minecraft:salmon', ...fish.map(([id]) => id)],
+  'minecraft:planks': DEMO_REPORT.woodMatrix.woodSets.map(wood => wood.plankId),
+  [fishTag]: ['minecraft:cod', 'minecraft:salmon'],
+  [flourTag]: ['farmersdelight:wheat_flour'],
+  [cornTag]: ['farmersdelight:corn'],
+  [saltTag]: ['farmersdelight:salt'],
+  'forge:crops/tomato': ['farmersdelight:tomato'],
+  'forge:crops/rice': ['farmersdelight:rice'],
+  'forge:tools/knives': ['farmersdelight:flint_knife', 'farmersdelight:iron_knife'],
+  'c:tools/knife': ['farmersdelight:iron_knife'],
+  'c:foods/raw_fish': [],
+  'origins:meat': ['minecraft:beef', 'minecraft:porkchop'],
+  'toughasnails:drinks': ['toughasnails:purified_water_bottle'],
+}
+
+const demoItemIds = new Set([
+  ...Object.values(demoTags).flat(),
+  ...duplicateGroups.flatMap(group => group.items.map(({ id }) => id)),
+  ...demoRecipes.flatMap(recipe => [recipe.resultItem, ...recipe.ingredients
+    .filter(ingredient => ingredient.kind === 'item').map(ingredient => ingredient.value)]),
+  'aquaculture:neptunium_fillet_knife', 'toughasnails:canteen',
+])
+
+export const demoSnapshot: RegistrySnapshot = {
+  mcVersion: DEMO_REPORT.mcVersion,
+  loader: DEMO_REPORT.loader,
+  tagNamespace: DEMO_REPORT.tagNamespace,
+  generatedAt: '2025-01-01T00:00:00Z',
+  mods: DEMO_MODS,
+  tags: demoTags,
+  recipes: demoRecipes,
+  items: [...demoItemIds].sort().map(id => {
+    const [modId, path] = id.split(':')
+    const food = untaggedLookalikes.find(item => item.itemId === id)
+    return {
+      id,
+      modId,
+      displayName: food?.displayName ?? path.replaceAll('_', ' ').replace(/\b\w/g, letter => letter.toUpperCase()),
+      isFood: Boolean(food),
+      nutrition: food?.nutrition ?? 0,
+      saturation: 0,
+      isBlockItem: path.endsWith('_planks'),
+      tags: Object.keys(demoTags).filter(tag => demoTags[tag].includes(id)),
+    }
+  }),
 }

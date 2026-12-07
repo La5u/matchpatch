@@ -1,4 +1,4 @@
-import type { AuditReport, ExportFormat, HealthResponse, PatchPlan } from './types'
+import type { AuditReport, ExportFormat, HealthResponse, PatchPlan, RegistrySnapshot } from './types'
 
 async function request<T>(path: string, signal: AbortSignal, body?: unknown): Promise<T> {
   const response = await fetch(path, {
@@ -32,6 +32,15 @@ export async function connect(signal: AbortSignal) {
     return { health: health.value, report: null, error: 'The Minecraft API returned an invalid audit report.' }
   }
   return { health: health.value, report: audit.value, error: null }
+}
+
+export async function fetchSnapshot(signal = AbortSignal.timeout(30_000)) {
+  const snapshot = await request<RegistrySnapshot>('/api/snapshot', signal)
+  if (!Array.isArray(snapshot?.items) || !Array.isArray(snapshot.recipes) ||
+      !snapshot.tags || typeof snapshot.tags !== 'object' || Array.isArray(snapshot.tags)) {
+    throw new Error('Minecraft returned an invalid registry snapshot.')
+  }
+  return snapshot
 }
 
 export async function previewRemote(format: ExportFormat, plan: PatchPlan) {

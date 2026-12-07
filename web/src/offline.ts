@@ -59,6 +59,7 @@ function rewriteRecipes(plan: PatchPlan, modern: boolean, removals: ReadonlySet<
     const recipe = {
       ...base,
       ...('ingredients' in base ? { ingredients: replaceIngredients(base.ingredients, replacements) } : {}),
+      ...('ingredient' in base ? { ingredient: replaceIngredients(base.ingredient, replacements) } : {}),
       ...('key' in base ? { key: replaceIngredients(base.key, replacements) } : {}),
       result: makeResult(base.result.item, overrides.values().next().value ?? base.result.count, modern),
     }

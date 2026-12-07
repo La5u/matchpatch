@@ -146,7 +146,8 @@ public final class DatapackExporter {
             }
         } else if (element.isJsonObject()) {
             JsonObject object = element.getAsJsonObject();
-            if (fromItem != null && fromItem.equals(stringValue(object.get("item")))) {
+            String item = stringValue(object.get("item"));
+            if (item != null && (item.equals(fromItem) || (item.indexOf(':') < 0 && ("minecraft:" + item).equals(fromItem)))) {
                 object.remove("item");
                 object.addProperty("tag", toTag);
             }

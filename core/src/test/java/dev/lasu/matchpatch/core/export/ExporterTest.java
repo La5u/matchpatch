@@ -65,7 +65,7 @@ class ExporterTest {
                   "ingredients": [
                     [{"item": "minecraft:cod"}, {"item": "minecraft:salmon"}],
                     {"item": "minecraft:brown_mushroom"},
-                    {"item": "minecraft:cod"},
+                    {"item": "cod"},
                     {"tag": "forge:vegetables"}
                   ],
                   "container": {"item": "minecraft:bowl"},
