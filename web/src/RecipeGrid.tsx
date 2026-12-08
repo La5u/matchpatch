@@ -32,7 +32,7 @@ function options(value: unknown): string[] {
 }
 
 function slot(value: unknown): Slot {
-  const ids = options(value)
+  const ids = [...new Set(options(value))]
   const count = object(value).count
   return ids.length ? { options: ids, count: typeof count === 'number' && count > 1 ? count : undefined } : null
 }
@@ -62,10 +62,8 @@ function slotsFor(recipe: Recipe) {
     inputs = [slot(raw.ingredient ?? raw.input)]
   }
   if (!inputs.some(Boolean)) {
-    inputs = recipe.ingredients.map(({ kind, value, count }) => ({
-      options: [kind === 'tag' ? `#${value}` : value],
-      count: count > 1 ? count : undefined,
-    }))
+    inputs = recipe.ingredients.map(({ kind, value, count }) =>
+      slot({ [kind === 'tag' ? 'tag' : 'item']: value, count }))
   }
   if (cooking && raw.container) inputs.push(slot(raw.container))
 
@@ -78,13 +76,17 @@ function slotsFor(recipe: Recipe) {
   }
 }
 
+function ingredientIcon(id: string, tags: RegistrySnapshot['tags']) {
+  return id.startsWith('#') ? tags[id.slice(1)]?.[0] ?? id : id
+}
+
 function Ingredient({ value, inline = false }: { value: Slot; inline?: boolean }) {
   const { tags } = useContext(RecipeAssets)
   if (!value) return <ItemIcon />
   const id = value.options[0]
   const label = value.options.map(option => option.startsWith('#')
     ? `${displayName(option)} (#${option.slice(1)})` : displayName(option)).join(' / ')
-  const item = id.startsWith('#') ? tags[id.slice(1)]?.[0] ?? id : id
+  const item = ingredientIcon(id, tags)
   return <ItemIcon id={item} label={label} count={value.count} countPrefix={inline ? '×' : ''} />
 }
 
@@ -120,15 +122,21 @@ export function RecipePreview({ recipe, children, hoverWithin }: {
   recipe: Recipe; children?: ReactNode; hoverWithin?: 'tr' | 'td'
 }) {
   const trigger = useRef<HTMLSpanElement>(null)
+  const { tags } = useContext(RecipeAssets)
   const [position, setPosition] = useState<{ left: number; top: number; above: boolean } | null>(null)
   const data = useMemo(() => slotsFor(recipe), [recipe])
   const stacked = new Map<string, { options: string[]; count: number }>()
+  const optionGroups = new Map<string, string>()
   for (const value of data.inputs) {
     if (!value) continue
-    const key = [...new Set(value.options)].sort().join(' ')
+    const optionKey = [...value.options].sort().join(' ')
+    const icon = ingredientIcon(value.options[0], tags)
+    const key = optionGroups.get(optionKey) ?? (icon.startsWith('#') ? icon : displayName(icon).toLowerCase())
+    optionGroups.set(optionKey, key)
     const previous = stacked.get(key)
     const count = (previous?.count ?? 0) + (value.count ?? 1)
-    stacked.set(key, { options: previous?.options ?? value.options, count })
+    const options = previous ? [...new Set([...previous.options, ...value.options])] : value.options
+    stacked.set(key, { options, count })
   }
   const ingredients = [...stacked]
   const limit = 5

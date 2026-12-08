@@ -12,6 +12,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -21,7 +22,7 @@ import java.util.regex.Pattern;
 
 public final class JarIconExtractor implements Function<String, byte[]> {
     private static final Pattern RESOURCE_ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9_./-]+");
-    private static final List<String> TEXTURES = List.of("layer0", "all", "front", "side");
+    private static final List<String> TEXTURES = List.of("layer0", "all", "particle", "planks", "front", "side");
     private static final int MAX_MODELS = 8;
     private static final int MAX_BYTES = 512 * 1024;
     private static final int CACHE_CAPACITY = 256;
@@ -75,7 +76,9 @@ public final class JarIconExtractor implements Function<String, byte[]> {
             }
         }
 
-        for (String layer : TEXTURES) {
+        var layers = new LinkedHashSet<>(TEXTURES);
+        layers.addAll(textures.keySet());
+        for (String layer : layers) {
             String texture = textures.getOrDefault(layer, "");
             for (int depth = 0; depth < MAX_MODELS && texture.startsWith("#"); depth++) {
                 texture = textures.getOrDefault(texture.substring(1), "");

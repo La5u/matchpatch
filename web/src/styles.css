@@ -293,7 +293,11 @@ td.empty { color: var(--muted); text-align: center; padding: 26px; }
 }
 /* In table rows the icon stands alone; the slot bevel only belongs in the 3×3 grid. */
 .item-name > .item-slot, .item-list .item-slot { border: 0; background: none; }
-.item-slot img, .item-slot svg { display: block; width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+.item-slot img { display: block; width: 28px; height: 28px; object-fit: contain; image-rendering: pixelated; }
+.item-placeholder {
+  display: grid; place-items: center; width: 24px; height: 24px;
+  border: 1px solid var(--line); color: var(--muted); font: 700 11px/1 var(--mono);
+}
 .item-input > .item-slot { margin-inline-start: 4px; border: 0; background: none; }
 .slot-count { position: absolute; right: 0; bottom: 0; max-width: 100%; overflow: hidden; padding-inline: 1px; background: var(--bg); font: 700 13px/1 var(--pixel); }
 .recipe-preview { display: inline-grid; justify-items: start; gap: 5px; max-width: 100%; cursor: help; }

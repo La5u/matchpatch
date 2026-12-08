@@ -4,7 +4,6 @@ import { applyRemote, changeAppliedState, checkPlan, connect, fetchSnapshot, fet
 import { DEMO_REPORT, demoSnapshot } from './demo'
 import { generateOfflinePreview } from './offline'
 import Conversions from './Conversions'
-import { LiveIcons } from './ItemIcon'
 import { RecipeAssets } from './RecipeGrid'
 import ManualFix from './ManualFix'
 import Preview, { downloadGeneratedFiles } from './Preview'
@@ -577,37 +576,35 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
           <ul>{report.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>
         </details>}
         <section className="triage-panel" role="tabpanel" id="audit-panel" aria-labelledby={`tab-${tab}`}>
-          <LiveIcons.Provider value={Boolean(health)}>
-            <RecipeAssets.Provider value={recipeAssets}>
-              {tab === 'untagged' && <UntaggedTable findings={report.untaggedLookalikes} showTechnical={showTechnical} {...untagged} />}
-              {tab === 'recipes' && <RecipeTable findings={report.hardcodedRecipes} groups={report.duplicateGroups}
-                showTechnical={showTechnical} {...recipes} overrides={overrides}
-                setOverride={(id, value) => updateField(setOverrides, id, value)} />}
-              {tab === 'collisions' && <CollisionTable findings={report.recipeCollisions ?? []} selected={recipeRemovals}
-                showTechnical={showTechnical} chooseRecipe={chooseConflictRecipe} />}
-              {tab === 'brokenTags' && <BrokenTagTable findings={report.brokenTags ?? []} showTechnical={showTechnical} {...bridges} />}
-              {tab === 'duplicates' && <DuplicateTable groups={report.duplicateGroups} showTechnical={showTechnical} {...duplicates} editedTags={editedTags}
-                setTag={(id, value) => updateField(setEditedTags, id, value)} />}
-              {tab === 'wood' && <>
-                <CoverageTable matrix={report.woodMatrix} showTechnical={showTechnical}
-                  recipeDataReady={Boolean(snapshot)}
-                  canQueue={modId => woodRewrites.get(modId)?.some(rewrite => !recipeRemovals.has(rewrite.recipeId)) ?? false}
-                  isQueued={(woodId, modId) => woodQueue.has(`${woodId} ${modId}`)} onToggle={toggleWoodGap} />
-                {!snapshot && (snapshotError ? <p className="matrix-note" role="alert">{snapshotError}{' '}
-                  <button className="text-button" type="button" onClick={() => setSnapshotAttempt(value => value + 1)}>Retry</button>
-                </p> : <p className="matrix-note" role="status">Loading furniture recipes…</p>)}
-              </>}
-              {tab === 'conversions' && <Conversions conversions={conversions} onChange={setConversions} demo={!health} showTechnical={showTechnical} />}
-              {tab === 'manual' && (snapshot
-                ? <ManualFix snapshot={snapshot} patch={manualPatch} setPatch={setManualPatch} removedRecipes={recipeRemovals} showTechnical={showTechnical} />
-                : snapshotError
-                  ? <div className="manual-form"><p className="error-text" role="alert">{snapshotError}</p>
-                    <button className="button" type="button" onClick={() => setSnapshotAttempt(previous => previous + 1)}>
-                      Retry snapshot
-                    </button></div>
-                  : <p role="status">Loading the modpack snapshot…</p>)}
-            </RecipeAssets.Provider>
-          </LiveIcons.Provider>
+          <RecipeAssets.Provider value={recipeAssets}>
+            {tab === 'untagged' && <UntaggedTable findings={report.untaggedLookalikes} showTechnical={showTechnical} {...untagged} />}
+            {tab === 'recipes' && <RecipeTable findings={report.hardcodedRecipes} groups={report.duplicateGroups}
+              showTechnical={showTechnical} {...recipes} overrides={overrides}
+              setOverride={(id, value) => updateField(setOverrides, id, value)} />}
+            {tab === 'collisions' && <CollisionTable findings={report.recipeCollisions ?? []} selected={recipeRemovals}
+              showTechnical={showTechnical} chooseRecipe={chooseConflictRecipe} />}
+            {tab === 'brokenTags' && <BrokenTagTable findings={report.brokenTags ?? []} showTechnical={showTechnical} {...bridges} />}
+            {tab === 'duplicates' && <DuplicateTable groups={report.duplicateGroups} showTechnical={showTechnical} {...duplicates} editedTags={editedTags}
+              setTag={(id, value) => updateField(setEditedTags, id, value)} />}
+            {tab === 'wood' && <>
+              <CoverageTable matrix={report.woodMatrix} showTechnical={showTechnical}
+                recipeDataReady={Boolean(snapshot)}
+                canQueue={modId => woodRewrites.get(modId)?.some(rewrite => !recipeRemovals.has(rewrite.recipeId)) ?? false}
+                isQueued={(woodId, modId) => woodQueue.has(`${woodId} ${modId}`)} onToggle={toggleWoodGap} />
+              {!snapshot && (snapshotError ? <p className="matrix-note" role="alert">{snapshotError}{' '}
+                <button className="text-button" type="button" onClick={() => setSnapshotAttempt(value => value + 1)}>Retry</button>
+              </p> : <p className="matrix-note" role="status">Loading furniture recipes…</p>)}
+            </>}
+            {tab === 'conversions' && <Conversions conversions={conversions} onChange={setConversions} demo={!health} showTechnical={showTechnical} />}
+            {tab === 'manual' && (snapshot
+              ? <ManualFix snapshot={snapshot} patch={manualPatch} setPatch={setManualPatch} removedRecipes={recipeRemovals} showTechnical={showTechnical} />
+              : snapshotError
+                ? <div className="manual-form"><p className="error-text" role="alert">{snapshotError}</p>
+                  <button className="button" type="button" onClick={() => setSnapshotAttempt(previous => previous + 1)}>
+                    Retry snapshot
+                  </button></div>
+                : <p role="status">Loading the modpack snapshot…</p>)}
+          </RecipeAssets.Provider>
         </section>
       </main>
       <footer className="export-panel" aria-label="Export and apply">
