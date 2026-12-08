@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { ReactNode } from 'react'
 import type { BrokenTagFinding, DuplicateGroup, HardcodedRecipeFinding, RecipeCollisionFinding, UntaggedFinding, WoodMatrix } from './types'
 
 const modNames: Record<string, string> = {
@@ -12,11 +13,31 @@ const modNames: Record<string, string> = {
 }
 
 function modName(id: string) {
-  return modNames[id] ?? id
+  return modNames[id] ?? displayName(id)
 }
 
 export function humanize(value: string) {
   return value.replace(/[_-]/g, ' ').replace(/^./, char => char.toUpperCase())
+}
+
+export function displayName(id: string) {
+  return humanize(id.split(':').at(-1)!.split('/').at(-1)!).replace(/\b\w/g, char => char.toUpperCase())
+}
+
+export function groupName(tag: string) {
+  const name = displayName(tag).toLowerCase()
+  if (name === 'raw fishes') return 'raw fish'
+  if (name === 'cooked fishes') return 'cooked fish'
+  if (name === 'wooden' && tag.includes('/')) return `wooden ${tag.split(':').at(-1)!.split('/')[0]}`
+  if (name === 'cobbled' || name === 'smooth' || name === 'stripped') {
+    const parent = tag.split(':').at(-1)!.split('/').at(-2) ?? ''
+    return `${name} ${humanize(parent).toLowerCase()}`.trim()
+  }
+  return name
+}
+
+function sharedInput(input: string) {
+  return input.replace(/#?[a-z0-9_.-]+:[a-z0-9_./-]+/g, id => id.startsWith('#') ? groupName(id) : displayName(id))
 }
 
 export function isResourceId(value: string) {
@@ -44,6 +65,25 @@ function Confidence({ value }: { value: number }) {
 interface SelectionProps {
   selected: ReadonlySet<string>
   setSelected: (ids: string[], checked: boolean) => void
+}
+
+function SelectableRow({ id, label, selected, setSelected, disabled, children }: SelectionProps & {
+  id: string
+  label: string
+  disabled?: boolean
+  children: ReactNode
+}) {
+  const checked = selected.has(id)
+  return <tr className={checked ? 'selected-row' : undefined} data-selectable={!disabled || undefined}
+    onClick={disabled ? undefined : event => {
+      if (!(event.target as Element).closest('input, button, label, a, select') && !window.getSelection()?.toString()) {
+        setSelected([id], !checked)
+      }
+    }}>
+    <td><input type="checkbox" aria-label={label} disabled={disabled} checked={checked}
+      onChange={event => setSelected([id], event.target.checked)} /></td>
+    {children}
+  </tr>
 }
 
 interface Filterable {
@@ -95,99 +135,116 @@ function TableCounts({ shown, total, selected, noun, clear }: {
   </div>
 }
 
-export function UntaggedTable({ findings, selected, setSelected }: SelectionProps & { findings: UntaggedFinding[] }) {
+export function UntaggedTable({ findings, showTechnical, ...selection }: SelectionProps & {
+  findings: UntaggedFinding[]
+  showTechnical: boolean
+}) {
+  const { selected, setSelected } = selection
   const filters = useSearch(findings, finding => [
-    finding.displayName, finding.itemId, finding.suggestedTag, finding.reason, ...finding.existingTags,
+    finding.displayName, finding.itemId, finding.suggestedTag, groupName(finding.suggestedTag),
+    finding.reason, ...finding.existingTags,
   ])
   const high = filters.visible.filter(finding => finding.confidence >= 0.85)
   return <div className="table-card">
-    <FilterBar filters={filters} placeholder="Search items or tags…" action={
-      <button className="button bulk" type="button" title="Select matching findings with confidence of at least 0.85"
+    <FilterBar filters={filters} placeholder={showTechnical ? 'Search items or tags…' : 'Search items or groups…'} action={
+      <button className="button bulk" type="button" title="Select matching items with at least 85% confidence"
         disabled={!high.some(finding => !selected.has(finding.id))}
         onClick={() => setSelected(high.map(finding => finding.id), true)}>
-        <span aria-hidden="true">✓</span> Select High Confidence (≥0.85)
+        Select recommended (85%+)
       </button>
     } />
     <div className="table-scroll">
       <table className="untagged-table">
         <thead><tr>
-          <th scope="col" className="check-col"><span className="sr-only">Approve</span></th>
-          <th scope="col">Item</th><th scope="col">Mod</th><th scope="col">Suggested tag</th>
-          <th scope="col">Confidence</th><th scope="col">Reason</th>
+          <th scope="col" className="check-col"><span className="sr-only">Select fix</span></th>
+          <th scope="col">Item</th><th scope="col">Mod</th><th scope="col">Add to shared group</th>
+          <th scope="col">Confidence</th>{showTechnical && <th scope="col">Reason</th>}
         </tr></thead>
         <tbody>
-          {filters.visible.map(finding => <tr key={finding.id} className={selected.has(finding.id) ? 'selected-row' : undefined}>
-            <td><input type="checkbox" aria-label={`Approve ${finding.itemId}`} checked={selected.has(finding.id)}
-              onChange={event => setSelected([finding.id], event.target.checked)} /></td>
-            <td><div className="item-name">{finding.displayName}{finding.isFood &&
-              <span className="chip nutrition" title={`Food · ${finding.nutrition} nutrition`}>+{finding.nutrition} food</span>}</div>
-              <code className="subtle">{finding.itemId}</code>
+          {filters.visible.map(finding => <SelectableRow key={finding.id} id={finding.id}
+            label={`Select fix for ${finding.displayName}`} {...selection}>
+            <td><div className="item-name">{finding.displayName}
+              {showTechnical && finding.isFood && <span className="chip nutrition">+{finding.nutrition} food</span>}
+            </div>
+              {showTechnical && <code className="subtle">{finding.itemId}</code>}
             </td>
             <td><Mod id={finding.modId} /></td>
-            <td><code className="chip tag">#{finding.suggestedTag}</code></td>
+            <td><span className="group-name">{groupName(finding.suggestedTag)}</span>
+              {showTechnical && <code className="subtle block">#{finding.suggestedTag}</code>}
+            </td>
             <td><Confidence value={finding.confidence} /></td>
-            <td className="reason">{finding.reason}</td>
-          </tr>)}
-          {!filters.visible.length && <tr><td className="empty" colSpan={6}>No lookalikes match your filters.</td></tr>}
+            {showTechnical && <td className="reason">{finding.reason}</td>}
+          </SelectableRow>)}
+          {!filters.visible.length && <tr><td className="empty" colSpan={showTechnical ? 6 : 5}>No items match your filters.</td></tr>}
         </tbody>
       </table>
     </div>
-    <TableCounts shown={filters.visible.length} total={findings.length} selected={selected.size} noun="findings"
+    <TableCounts shown={filters.visible.length} total={findings.length} selected={selected.size} noun="items"
       clear={() => setSelected([...selected], false)} />
   </div>
 }
 
-export const NO_RECIPE_SOURCE = 'Code-generated recipe — no source JSON; use KubeJS or Manual Removal.'
+export const NO_RECIPE_SOURCE = 'This recipe is generated by a mod. You can disable it in Manual Fix.'
 
-export function RecipeTable({ findings, selected, setSelected, overrides, setOverride }: SelectionProps & {
+export function RecipeTable({ findings, groups, showTechnical, overrides, setOverride, ...selection }: SelectionProps & {
   findings: HardcodedRecipeFinding[]
+  groups: DuplicateGroup[]
+  showTechnical: boolean
   overrides: Record<string, string>
   setOverride: (recipeId: string, value: string) => void
 }) {
+  const { selected, setSelected } = selection
+  const groupItems = new Map(groups.map(group => [group.id, group.items]))
   const filters = useSearch(findings, finding => [
     finding.recipeId, finding.recipeType, finding.resultItem, finding.hardcodedItem, finding.suggestedTag, finding.reason,
+    displayName(finding.resultItem), displayName(finding.hardcodedItem), groupName(finding.suggestedTag),
   ])
   return <div className="table-card">
     <FilterBar filters={filters} placeholder="Search recipes or ingredients…" />
     <div className="table-scroll">
       <table className="recipe-table">
         <thead><tr>
-          <th scope="col" className="check-col"><span className="sr-only">Convert</span></th>
-          <th scope="col">Recipe</th><th scope="col">Result</th><th scope="col">Ingredient change</th>
-          <th scope="col">Output count override</th>
+          <th scope="col" className="check-col"><span className="sr-only">Select fix</span></th>
+          <th scope="col">Ingredient change</th><th scope="col">Mod</th><th scope="col">Makes</th>
         </tr></thead>
         <tbody>
           {filters.visible.map(finding => {
             const value = overrides[finding.recipeId] ?? ''
-            return <tr key={finding.id} className={selected.has(finding.id) ? 'selected-row' : undefined}>
-              <td title={finding.rewritable === false ? NO_RECIPE_SOURCE : undefined}>
-                <input type="checkbox" disabled={finding.rewritable === false}
-                aria-label={`Convert ${finding.hardcodedItem} in ${finding.recipeId}`}
-                checked={selected.has(finding.id)} onChange={event => setSelected([finding.id], event.target.checked)} /></td>
-              <td><code className="strong">{finding.recipeId}</code><code className="subtle block">{finding.recipeType}</code></td>
-              <td><span className="result-count">{finding.resultCount}×</span> <code>{finding.resultItem}</code></td>
-              <td><code className="block">{finding.hardcodedItem}</code>
-                <span className="change-arrow" aria-hidden="true">↳</span> <code className="chip tag">#{finding.suggestedTag}</code>
+            const recipe = displayName(finding.resultItem)
+            const ingredient = displayName(finding.hardcodedItem)
+            const disabled = finding.rewritable === false
+            const equivalents = groupItems.get(finding.duplicateGroupId ?? '')
+            return <SelectableRow key={finding.id} id={finding.id} disabled={disabled}
+              label={`Let ${recipe} use alternatives to ${ingredient}`} {...selection}>
+              <td><strong>{recipe}</strong> only accepts {ingredient} for this ingredient
+                {!disabled && <div className="reason"><span aria-hidden="true">→ </span>Let it accept {equivalents
+                  ? `equivalent items from ${[...new Set(equivalents.map(item => modName(item.modId)))].join(' and ')}`
+                  : `any ${groupName(finding.suggestedTag)}`}</div>}
+                {disabled && <div className="reason">{NO_RECIPE_SOURCE}</div>}
+                {showTechnical && <div className="subtle block"><code>{finding.recipeId} · {finding.recipeType}</code><br />
+                  <code>{finding.hardcodedItem} → #{finding.suggestedTag}</code>
+                </div>}
               </td>
-              <td title={finding.rewritable === false ? NO_RECIPE_SOURCE : undefined}>
-                <input type="number" disabled={finding.rewritable === false} className="count-input" min="1" max="2147483647" step="1"
-                aria-label={`Output count override for ${finding.recipeId} (${finding.hardcodedItem})`}
+              <td><Mod id={finding.modId} /></td>
+              <td><input type="number" disabled={disabled} className="count-input" min="1" max="2147483647" step="1"
+                aria-label={`Makes for ${recipe} (${ingredient})`}
                 aria-invalid={value !== '' && !isPositiveInteger(value)}
                 value={value} placeholder={String(finding.resultCount)}
                 onChange={event => setOverride(finding.recipeId, event.target.value)} /></td>
-            </tr>
+            </SelectableRow>
           })}
-          {!filters.visible.length && <tr><td className="empty" colSpan={5}>No recipes match your filters.</td></tr>}
+          {!filters.visible.length && <tr><td className="empty" colSpan={4}>No recipes match your filters.</td></tr>}
         </tbody>
       </table>
     </div>
-    <TableCounts shown={filters.visible.length} total={findings.length} selected={selected.size} noun="ingredient findings"
+    <TableCounts shown={filters.visible.length} total={findings.length} selected={selected.size} noun="ingredient fixes"
       clear={() => setSelected([...selected], false)} />
   </div>
 }
 
-export function DuplicateTable({ groups, selected, setSelected, editedTags, setTag }: SelectionProps & {
+export function DuplicateTable({ groups, showTechnical, editedTags, setTag, ...selection }: SelectionProps & {
   groups: DuplicateGroup[]
+  showTechnical: boolean
   editedTags: Record<string, string>
   setTag: (id: string, tag: string) => void
 }) {
@@ -195,41 +252,40 @@ export function DuplicateTable({ groups, selected, setSelected, editedTags, setT
     <div className="table-scroll">
       <table className="duplicates-table">
         <thead><tr>
-          <th scope="col" className="check-col"><span className="sr-only">Unify</span></th>
-          <th scope="col">Item group</th><th scope="col">Items across mods</th><th scope="col">Unify under tag</th>
+          <th scope="col" className="check-col"><span className="sr-only">Select fix</span></th>
+          <th scope="col">Item group</th><th scope="col">Equivalent items</th><th scope="col">Share in recipes as</th>
         </tr></thead>
         <tbody>
           {groups.map(group => {
             const value = editedTags[group.id] ?? group.suggestedTag
-            return <tr key={group.id} className={selected.has(group.id) ? 'selected-row' : undefined}>
-              <td><input type="checkbox" aria-label={`Unify ${group.normalizedName}`} checked={selected.has(group.id)}
-                onChange={event => setSelected([group.id], event.target.checked)} /></td>
+            return <SelectableRow key={group.id} id={group.id} label={`Group ${group.normalizedName}`} {...selection}>
               <td><strong>{humanize(group.normalizedName)}</strong>
                 <div className="subtle block">{group.items.length} items</div>
-                {group.sharedTags.length > 0 && <div className="shared-tags subtle">Shared: {group.sharedTags.join(', ')}</div>}
+                {showTechnical && group.sharedTags.length > 0 && <div className="subtle block">Shared: {group.sharedTags.join(', ')}</div>}
               </td>
               <td><ul className="item-list">{group.items.map(item => <li key={item.id}>
-                <span><strong>{item.displayName}</strong><code className="subtle block">{item.id}</code></span><Mod id={item.modId} />
+                <span><strong>{item.displayName}</strong>{showTechnical && <code className="subtle block">{item.id}</code>}</span>
+                <Mod id={item.modId} />
               </li>)}</ul></td>
-              <td><label className="tag-field">
+              <td>{showTechnical ? <label className="tag-field">
                 <span aria-hidden="true">#</span>
                 <input type="text" spellCheck={false} aria-label={`Tag for ${group.normalizedName}`}
                   aria-invalid={!isResourceId(value.trim())} value={value}
                   onChange={event => setTag(group.id, event.target.value)}
                   onBlur={() => setTag(group.id, value.trim().replace(/^#/, ''))} />
-              </label></td>
-            </tr>
+              </label> : <span className="group-name">{groupName(value)}</span>}</td>
+            </SelectableRow>
           })}
-          {!groups.length && <tr><td className="empty" colSpan={4}>No cross-mod duplicates found.</td></tr>}
+          {!groups.length && <tr><td className="empty" colSpan={4}>No duplicate items found.</td></tr>}
         </tbody>
       </table>
     </div>
-    <TableCounts shown={groups.length} total={groups.length} selected={selected.size} noun="groups"
-      clear={() => setSelected([...selected], false)} />
+    <TableCounts shown={groups.length} total={groups.length} selected={selection.selected.size} noun="groups"
+      clear={() => selection.setSelected([...selection.selected], false)} />
   </div>
 }
 
-export function CoverageTable({ matrix }: { matrix: WoodMatrix }) {
+export function CoverageTable({ matrix, showTechnical }: { matrix: WoodMatrix; showTechnical: boolean }) {
   return <>
     <div className="table-card">
       <div className="table-scroll">
@@ -237,7 +293,7 @@ export function CoverageTable({ matrix }: { matrix: WoodMatrix }) {
           <thead><tr><th scope="col">Wood set</th>{matrix.decorMods.map(mod => <th scope="col" key={mod.modId}>{mod.name}</th>)}</tr></thead>
           <tbody>
             {matrix.decorMods.length > 0 && matrix.woodSets.map(wood => <tr key={wood.woodId}>
-              <th scope="row"><strong>{wood.name}</strong><code className="subtle block">{wood.plankId}</code></th>
+              <th scope="row"><strong>{wood.name}</strong>{showTechnical && <code className="subtle block">{wood.plankId}</code>}</th>
               {matrix.decorMods.map(mod => {
                 const variants = matrix.coverage[wood.woodId]?.[mod.modId] ?? 0
                 return <td key={mod.modId}><span className={variants > 0 ? 'chip covered' : 'chip gap'}>
@@ -261,78 +317,92 @@ export function CoverageTable({ matrix }: { matrix: WoodMatrix }) {
   </>
 }
 
-export function CollisionTable({ findings, selected, setSelected }: SelectionProps & { findings: RecipeCollisionFinding[] }) {
+export function CollisionTable({ findings, selected, clearRemovals, chooseRecipe, showTechnical }: {
+  findings: RecipeCollisionFinding[]
+  selected: ReadonlySet<string>
+  clearRemovals: (ids: string[]) => void
+  chooseRecipe: (keep: string, disable: string) => void
+  showTechnical: boolean
+}) {
   const [query, setQuery] = useState('')
   const needle = query.trim().toLowerCase()
   const visible = findings.filter(finding => [finding.recipeA, finding.recipeB, finding.resultA,
-    finding.resultB, finding.recipeType, finding.conflictingInput].some(value => value.toLowerCase().includes(needle)))
+    finding.resultB, finding.recipeType, sharedInput(finding.conflictingInput), finding.conflictingInput,
+    displayName(finding.resultA), displayName(finding.resultB)].some(value => value.toLowerCase().includes(needle)))
+  const disabled = new Set(findings.flatMap(({ recipeA, recipeB }) => [recipeA, recipeB]).filter(id => selected.has(id)))
   return <div className="table-card">
     <div className="filter-bar">
       <label className="search-box">
         <span className="search-icon" aria-hidden="true" />
-        <input type="search" aria-label="Search collisions" placeholder="Search collisions" value={query}
+        <input type="search" aria-label="Search conflicts" placeholder="Search conflicts…" value={query}
           onChange={event => setQuery(event.target.value)} />
       </label>
     </div>
     <div className="table-scroll">
       <table className="collision-table">
-        <thead><tr><th>Recipe A</th><th>Recipe B</th><th>Shared input</th></tr></thead>
+        <thead><tr><th scope="col">Recipe A</th><th scope="col">Recipe B</th><th scope="col">Shared input</th></tr></thead>
         <tbody>
-          {visible.map(finding => <tr key={finding.id}>
-            {([
-              ['A', finding.recipeA, finding.resultA, finding.modA],
-              ['B', finding.recipeB, finding.resultB, finding.modB],
-            ] as const).map(([side, id, result, mod]) => <td key={side}>
-              <Mod id={mod} />
-              <div><code>{id}</code></div>
-              <div>Produces <code>{result}</code></div>
-              <label className="finding-action">
-                <input type="checkbox" checked={selected.has(id)} aria-label={`Disable Recipe ${side}: ${id}`}
-                  onChange={event => setSelected([id], event.target.checked)} />
-                Disable Recipe {side}
-              </label>
-            </td>)}
-            <td><code>{finding.conflictingInput}</code>
-              <div className="reason">{humanize(finding.recipeType.replace(/^minecraft:/, ''))} · {finding.reason}</div>
-            </td>
-          </tr>)}
-          {!visible.length && <tr><td colSpan={3}>No matching recipe collisions.</td></tr>}
+          {visible.map(finding => {
+            const a = displayName(finding.resultA)
+            const b = displayName(finding.resultB)
+            return <tr key={finding.id}>
+              {([
+                ['A', finding.recipeA, a, finding.modA, 'B', finding.recipeB, b],
+                ['B', finding.recipeB, b, finding.modB, 'A', finding.recipeA, a],
+              ] as const).map(([side, keep, name, mod, otherSide, disable, otherName]) => <td key={side}>
+                <div className="item-name">{name} <Mod id={mod} /></div>
+                {showTechnical && <code className="subtle block">{keep}</code>}
+                {selected.has(keep) && <div className="subtle block">Queued to disable</div>}
+                <button className="button conflict-choice" type="button"
+                  aria-label={`Keep ${side} / Disable ${otherSide} (${name} / ${otherName})`}
+                  aria-pressed={!selected.has(keep) && selected.has(disable)}
+                  onClick={() => chooseRecipe(keep, disable)}>Keep {side} / Disable {otherSide}</button>
+              </td>)}
+              <td>{sharedInput(finding.conflictingInput)}
+                {showTechnical && <div className="reason"><code>{finding.conflictingInput}</code><br />{finding.reason}</div>}
+              </td>
+            </tr>
+          })}
+          {!visible.length && <tr><td className="empty" colSpan={3}>No matching conflicts.</td></tr>}
         </tbody>
       </table>
     </div>
-    <TableCounts shown={visible.length} total={findings.length} selected={selected.size}
-      noun="collisions" clear={() => setSelected([...selected], false)} />
+    <TableCounts shown={visible.length} total={findings.length} selected={disabled.size}
+      noun="conflicts" clear={() => clearRemovals([...disabled])} />
   </div>
 }
 
-export function BrokenTagTable({ findings, selected, setSelected }: SelectionProps & { findings: BrokenTagFinding[] }) {
+export function BrokenTagTable({ findings, showTechnical, ...selection }: SelectionProps & {
+  findings: BrokenTagFinding[]
+  showTechnical: boolean
+}) {
   return <div className="table-card">
     <div className="table-scroll">
       <table className="broken-tag-table">
-        <thead><tr><th>Ingredient tag</th><th>Recipes</th><th>Suggested fix</th></tr></thead>
+        <thead><tr>
+          <th scope="col" className="check-col"><span className="sr-only">Select fix</span></th>
+          <th scope="col">Ingredient group</th><th scope="col">Recipes affected</th><th scope="col">Suggested fix</th>
+        </tr></thead>
         <tbody>
-          {findings.map(finding => <tr key={finding.id}>
-            <td><code>#{finding.tag}</code>
-              <div>{finding.issueKind === 'split_namespace' ? 'Split namespace' : 'Empty tag'}</div>
-              <div className="reason">{finding.reason}</div>
+          {findings.map(finding => <SelectableRow key={finding.id} id={finding.id} {...selection}
+            label={`Fix the ${groupName(finding.tag)} group`} disabled={!finding.suggestedBridgeTag}>
+            <td><strong className="group-name">{groupName(finding.tag)}</strong>
+              <div className="reason">{finding.issueKind === 'split_namespace' ? 'Matching groups are separate' : 'This group has no ingredients'}</div>
+              {showTechnical && <><code className="subtle block">#{finding.tag}</code><div className="reason">{finding.reason}</div></>}
             </td>
             <td>{finding.recipeCount} {finding.recipeCount === 1 ? 'recipe' : 'recipes'}
-              {finding.sampleRecipes.map(id => <div key={id}><code>{id}</code></div>)}
+              {showTechnical && finding.sampleRecipes.map(id => <code className="subtle block" key={id}>{id}</code>)}
             </td>
             <td>{finding.suggestedBridgeTag ? <>
-              <label className="finding-action">
-                <input type="checkbox" checked={selected.has(finding.id)}
-                  onChange={event => setSelected([finding.id], event.target.checked)} />
-                <span>Bridge to <code>{finding.suggestedBridgeTag}</code></span>
-              </label>
-              <div>{finding.bridgeMemberCount} items in counterpart</div>
-            </> : 'No conventional counterpart found'}</td>
-          </tr>)}
-          {!findings.length && <tr><td colSpan={3}>No broken or split tags found.</td></tr>}
+              Use {finding.bridgeMemberCount} {finding.bridgeMemberCount === 1 ? 'ingredient' : 'ingredients'} from a matching group
+              {showTechnical && <code className="subtle block">{finding.suggestedBridgeTag}</code>}
+            </> : 'No matching group found'}</td>
+          </SelectableRow>)}
+          {!findings.length && <tr><td className="empty" colSpan={4}>No broken groups found.</td></tr>}
         </tbody>
       </table>
     </div>
-    <TableCounts shown={findings.length} total={findings.length} selected={selected.size}
-      noun="tags" clear={() => setSelected([...selected], false)} />
+    <TableCounts shown={findings.length} total={findings.length} selected={selection.selected.size}
+      noun="groups" clear={() => selection.setSelected([...selection.selected], false)} />
   </div>
 }

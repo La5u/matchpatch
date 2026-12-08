@@ -1,6 +1,6 @@
 import { useId, useMemo, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
-import { isPositiveInteger, isResourceId, NO_RECIPE_SOURCE } from './Triage'
+import { displayName, groupName, isPositiveInteger, isResourceId, NO_RECIPE_SOURCE } from './Triage'
 import type { ManualPatch, RegistrySnapshot, SnapshotRecipe } from './types'
 
 const SEARCH_LIMIT = 30
@@ -31,11 +31,12 @@ function TagInput({ tags, value, onChange }: {
   </label>
 }
 
-export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }: {
+export default function ManualFix({ snapshot, patch, setPatch, removedRecipes, showTechnical }: {
   snapshot: RegistrySnapshot
   patch: ManualPatch
   setPatch: Dispatch<SetStateAction<ManualPatch>>
   removedRecipes: ReadonlySet<string>
+  showTechnical: boolean
 }) {
   const [itemQuery, setItemQuery] = useState('')
   const [pickedItem, setPickedItem] = useState('')
@@ -51,7 +52,7 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }:
     value, search: `${value.id} ${value.displayName} ${value.modId}`.toLowerCase(),
   })), [snapshot])
   const recipes = useMemo(() => snapshot.recipes.map(value => ({
-    value, search: `${value.id} ${value.resultItem} ${value.modId} ${value.type}`.toLowerCase(),
+    value, search: `${value.id} ${value.resultItem} ${value.modId} ${value.type} ${displayName(value.resultItem)}`.toLowerCase(),
   })), [snapshot])
   const tags = useMemo(() => Object.keys(snapshot.tags).sort().map(value => ({ value, search: value })), [snapshot])
   const itemMatches = pickedItem ? [] : findMatches(items, itemQuery)
@@ -65,8 +66,9 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }:
 
   return <div className="manual-grid">
     <section className="table-card manual-card" aria-labelledby="manual-tag-heading">
-      <h3 id="manual-tag-heading">Manual Tag Addition</h3>
-      <form className="manual-form" onSubmit={event => {
+      <h3 id="manual-tag-heading">Add items to a group</h3>
+      {!showTechnical && <p className="manual-muted">Turn on Show technical details to edit ingredient groups.</p>}
+      {showTechnical && <form className="manual-form" onSubmit={event => {
         event.preventDefault()
         const item = itemQuery.trim()
         const tag = tagInput.trim().replace(/^#/, '')
@@ -112,10 +114,11 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }:
         {isResourceId(tagId) && !Object.hasOwn(snapshot.tags, tagId) && <p className="manual-muted">This creates a new tag.</p>}
         {tagError && <p className="error-text" role="alert">{tagError}</p>}
         <button className="button primary" type="submit">Add to Patch</button>
-      </form>
+      </form>}
       {patch.tagAdditions.length > 0 && <ul className="manual-queue" aria-label="Queued manual tag additions">
         {patch.tagAdditions.map(entry => <li key={`${entry.tag} ${entry.item}`}>
-          <span><code>{entry.item}</code> → <code>#{entry.tag}</code></span>
+          <span>{showTechnical ? <><code>{entry.item}</code> → <code>#{entry.tag}</code></>
+            : `${entry.item.startsWith('#') ? groupName(entry.item) : displayName(entry.item)} → ${groupName(entry.tag)}`}</span>
           <button className="text-button remove" type="button" aria-label={`Remove ${entry.item} from #${entry.tag}`}
             onClick={() => {
               setPatch(previous => ({ ...previous, tagAdditions: previous.tagAdditions.filter(value => value !== entry) }))
@@ -125,9 +128,9 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }:
       </ul>}
     </section>
     <section className="table-card manual-card" aria-labelledby="manual-recipe-heading">
-      <h3 id="manual-recipe-heading">Manual Recipe Patch / Disable</h3>
+      <h3 id="manual-recipe-heading">Change or disable a recipe</h3>
       <label>Recipe
-        <input type="text" value={recipeQuery} spellCheck={false} autoComplete="off"
+        <input type="text" value={recipe ? (showTechnical ? recipe.id : displayName(recipe.resultItem)) : recipeQuery} spellCheck={false} autoComplete="off"
           placeholder="Search by recipe, result, mod, or type" onChange={event => {
             setRecipeQuery(event.target.value)
             setRecipe(null)
@@ -138,24 +141,28 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }:
           {recipeMatches.map(match => <li key={match.id}>
             <button type="button" onClick={() => {
               setRecipe(match)
-              setRecipeQuery(match.id)
+              setRecipeQuery(showTechnical ? match.id : displayName(match.resultItem))
               setFromItem('')
               setRewriteTag('')
               setCount('')
               setRecipeError('')
-            }}><strong>{match.id}</strong><code>{match.resultItem} · {match.type}</code></button>
+            }}><strong>{showTechnical ? match.id : displayName(match.resultItem)}</strong>
+              {showTechnical && <code>{match.resultItem} · {match.type}</code>}</button>
           </li>)}
         </ul>
         : <p className="manual-muted">No recipes match your search.</p>)}
       {recipe && <div className="manual-form">
-        <p>Result <code>{recipe.resultCount}× {recipe.resultItem}</code></p>
+        <p>Makes {recipe.resultCount}× {showTechnical ? <code>{recipe.resultItem}</code> : displayName(recipe.resultItem)}</p>
         {!rewritable && <p className="manual-muted">{NO_RECIPE_SOURCE}</p>}
         {rewritable && recipe.ingredients.some(ingredient => ingredient.kind === 'item') &&
-          <p className="manual-muted">Select an item ingredient to replace it with a tag.</p>}
+          <p className="manual-muted">{showTechnical ? 'Select an item ingredient to replace it with a group.'
+            : 'Turn on Show technical details to replace ingredients.'}</p>}
         <div className="manual-ingredients" role="group" aria-label="Recipe ingredients">
           {recipe.ingredients.map(({ kind, value, count }, index) => {
-            const label = `${count > 1 ? `${count}× ` : ''}${kind === 'tag' ? '#' : ''}${value}`
-            return kind === 'item'
+            const name = showTechnical ? `${kind === 'tag' ? '#' : ''}${value}`
+              : kind === 'tag' ? groupName(value) : displayName(value)
+            const label = `${count > 1 ? `${count}× ` : ''}${name}`
+            return kind === 'item' && showTechnical
             ? <button className="button" type="button" key={index} aria-pressed={fromItem === value}
               disabled={!rewritable} title={!rewritable ? NO_RECIPE_SOURCE : undefined}
               onClick={() => {
@@ -165,11 +172,11 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }:
                 setCount(String(queued?.outputCountOverride ?? ''))
                 setRecipeError('')
               }}><code>{label}</code></button>
-            : <code className="manual-muted" key={index}>{label}</code>
+            : <span className="manual-muted" key={index}>{label}</span>
           })}
           {!recipe.ingredients.length && <span className="manual-muted">No ingredients listed in the snapshot.</span>}
         </div>
-        {rewritable && fromItem && <form className="manual-form" aria-label={`Rewrite ${fromItem}`} onSubmit={event => {
+        {showTechnical && rewritable && fromItem && <form className="manual-form" aria-label={`Rewrite ${fromItem}`} onSubmit={event => {
           event.preventDefault()
           const toTag = rewriteTag.trim().replace(/^#/, '')
           if (!isResourceId(toTag) || (count && !isPositiveInteger(count))) {
@@ -210,9 +217,10 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }:
         <ul className="manual-queue" aria-label="Queued manual recipe changes">
           {patch.recipeRewrites.map(entry => <li key={`${entry.recipeId} ${entry.fromItem}`}>
             <div>
-              <strong>Rewrite <code>{entry.recipeId}</code></strong>
-              <span><code>{entry.fromItem}</code> → <code>#{entry.toTag}</code></span>
-              {entry.outputCountOverride !== null && <span>Output count {entry.outputCountOverride}</span>}
+              <strong>Update {showTechnical ? <code>{entry.recipeId}</code> : displayName(entry.recipeId)}</strong>
+              <span>{showTechnical ? <><code>{entry.fromItem}</code> → <code>#{entry.toTag}</code></>
+                : `${displayName(entry.fromItem)} → ${groupName(entry.toTag)}`}</span>
+              {entry.outputCountOverride !== null && <span>Makes {entry.outputCountOverride}</span>}
               {removedRecipes.has(entry.recipeId) && <span className="manual-muted">Paused while recipe is disabled</span>}
             </div>
             <button className="text-button remove" type="button" aria-label={`Remove rewrite of ${entry.fromItem} in ${entry.recipeId}`}
@@ -221,7 +229,7 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes }:
               }))}>Remove</button>
           </li>)}
           {patch.recipeRemovals.map(id => <li key={id}>
-            <span>Disable <code>{id}</code></span>
+            <span>Disable {showTechnical ? <code>{id}</code> : displayName(id)}</span>
             <button className="text-button remove" type="button" aria-label={`Undo removal of ${id}`}
               onClick={() => setPatch(previous => ({
                 ...previous, recipeRemovals: previous.recipeRemovals.filter(recipeId => recipeId !== id),
