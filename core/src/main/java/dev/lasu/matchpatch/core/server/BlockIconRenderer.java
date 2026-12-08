@@ -20,11 +20,12 @@ import java.util.function.UnaryOperator;
 import static dev.lasu.matchpatch.core.server.JarIconExtractor.string;
 
 final class BlockIconRenderer {
-    private static final int SIZE = 32;
+    private static final int SIZE = 128;
+    private static final int DRAW_SIZE = SIZE - 8;
     private static final double YAW = Math.sqrt(0.5); // sin(45°) and cos(45°)
     private static final double PITCH_SIN = 0.5;
     private static final double PITCH_COS = Math.sqrt(0.75);
-    private static final double CUBE_SCALE = (SIZE - 2) / (16 * (PITCH_COS + 2 * YAW * PITCH_SIN));
+    private static final double CUBE_SCALE = DRAW_SIZE / (16 * (PITCH_COS + 2 * YAW * PITCH_SIN));
 
     private record Point(double x, double y, double z) {
         Screen project() {
@@ -119,7 +120,7 @@ final class BlockIconRenderer {
             }
             if (!Double.isFinite(bounds.minX)) return null;
 
-            double scale = Math.min(CUBE_SCALE, (SIZE - 2) / Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY));
+            double scale = Math.min(CUBE_SCALE, DRAW_SIZE / Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY));
             double offsetX = (SIZE - (bounds.minX + bounds.maxX) * scale) / 2;
             double offsetY = (SIZE - (bounds.minY + bounds.maxY) * scale) / 2;
             var image = new BufferedImage(SIZE, SIZE, BufferedImage.TYPE_INT_ARGB);

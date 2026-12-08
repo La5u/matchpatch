@@ -36,7 +36,7 @@ export async function connect(signal: AbortSignal) {
 
 export async function fetchSnapshot(signal = AbortSignal.timeout(30_000)) {
   const snapshot = await request<RegistrySnapshot>('/api/snapshot', signal)
-  if (!Array.isArray(snapshot?.items) || !Array.isArray(snapshot.recipes) ||
+  if (!Array.isArray(snapshot?.items) || !Array.isArray(snapshot.recipes) || !Array.isArray(snapshot.mods) ||
       !snapshot.tags || typeof snapshot.tags !== 'object' || Array.isArray(snapshot.tags)) {
     throw new Error('Minecraft returned an invalid registry snapshot.')
   }

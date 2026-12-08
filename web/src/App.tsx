@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { applyRemote, changeAppliedState, checkPlan, connect, fetchSnapshot, fetchState, previewRemote } from './api'
+import { CompanionLink, CompanionMods, WoodCompanions } from './CompanionMods'
 import { DEMO_REPORT, demoSnapshot } from './demo'
 import { generateOfflinePreview } from './offline'
 import Conversions from './Conversions'
@@ -239,9 +240,8 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
     return () => controller.abort()
   }, [health, stateAttempt])
 
-  const needsSnapshot = tab === 'recipes' || tab === 'collisions' || tab === 'manual' || tab === 'wood'
   useEffect(() => {
-    if (!needsSnapshot || !health || liveSnapshot) return
+    if (!health || liveSnapshot) return
     const controller = new AbortController()
     setSnapshotError('')
     fetchSnapshot(AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]))
@@ -252,9 +252,11 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
         if (!controller.signal.aborted) setSnapshotError(error instanceof Error ? error.message : 'Could not load the registry snapshot.')
       })
     return () => controller.abort()
-  }, [needsSnapshot, health, liveSnapshot, snapshotAttempt])
+  }, [health, liveSnapshot, snapshotAttempt])
 
   const snapshot = health ? liveSnapshot : demoSnapshot
+  const installed = useMemo(() => new Set(snapshot?.mods.map(mod => mod.modId)), [snapshot])
+  const collisions = report.recipeCollisions ?? []
   const woodRewrites = useMemo(() => findWoodRewrites(snapshot, report.woodMatrix, applied?.plan),
     [snapshot, report.woodMatrix, applied?.plan])
   const recipeAssets = useMemo(() => ({
@@ -557,26 +559,30 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
 
   const applyDisabled = health ? Boolean(applyBlocked) || applying : (!total && !applied?.plan) || Boolean(invalid)
   return <>{topBar}<div className="workspace">
-    <nav className="sidebar tab-list" role="tablist" aria-label="Audit sections" aria-orientation="vertical">
-      {panelGroups.map(group => <div className="tab-group" role="group" aria-label={group.title} key={group.title}>
-        {group.panels.map(panel => <button key={panel.id} id={`tab-${panel.id}`} type="button" role="tab"
-          aria-selected={tab === panel.id} aria-controls="audit-panel" tabIndex={tab === panel.id ? 0 : -1}
-          title={panel.description} onClick={() => setTab(panel.id)}
-          onKeyDown={event => {
-            const index = panels.indexOf(panel)
-            const last = panels.length - 1
-            const target = { ArrowDown: (index + 1) % panels.length, ArrowUp: (index + last) % panels.length,
-              ArrowRight: (index + 1) % panels.length, ArrowLeft: (index + last) % panels.length,
-              Home: 0, End: last }[event.key]
-            if (target === undefined) return
-            event.preventDefault()
-            setTab(panels[target].id)
-            document.getElementById(`tab-${panels[target].id}`)?.focus()
-          }}>
-          <span>{panel.title}</span><span className="tab-count">{counts[panel.id] || ''}</span>
-        </button>)}
-      </div>)}
-    </nav>
+    <div className="sidebar">
+      <nav className="tab-list" role="tablist" aria-label="Audit sections" aria-orientation="vertical">
+        {panelGroups.map(group => <div className="tab-group" role="group" aria-label={group.title} key={group.title}>
+          {group.panels.map(panel => <button key={panel.id} id={`tab-${panel.id}`} type="button" role="tab"
+            aria-selected={tab === panel.id} aria-controls="audit-panel" tabIndex={tab === panel.id ? 0 : -1}
+            title={panel.description} onClick={() => setTab(panel.id)}
+            onKeyDown={event => {
+              const index = panels.indexOf(panel)
+              const last = panels.length - 1
+              const target = { ArrowDown: (index + 1) % panels.length, ArrowUp: (index + last) % panels.length,
+                ArrowRight: (index + 1) % panels.length, ArrowLeft: (index + last) % panels.length,
+                Home: 0, End: last }[event.key]
+              if (target === undefined) return
+              event.preventDefault()
+              setTab(panels[target].id)
+              document.getElementById(`tab-${panels[target].id}`)?.focus()
+            }}>
+            <span>{panel.title}</span><span className="tab-count">{counts[panel.id] || ''}</span>
+          </button>)}
+        </div>)}
+      </nav>
+      <CompanionMods game={snapshot} installed={installed} error={snapshotError}
+        onRetry={() => setSnapshotAttempt(value => value + 1)} />
+    </div>
     <div className="work-area">
       <main className="main-content">
         {report.warnings && report.warnings.length > 0 && <details className="export-status">
@@ -589,12 +595,26 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
             {tab === 'recipes' && <RecipeTable findings={report.hardcodedRecipes} groups={report.duplicateGroups}
               showTechnical={showTechnical} {...recipes} overrides={overrides}
               setOverride={(id, value) => updateField(setOverrides, id, value)} />}
-            {tab === 'collisions' && <CollisionTable findings={report.recipeCollisions ?? []} selected={recipeRemovals}
-              showTechnical={showTechnical} chooseRecipe={chooseConflictRecipe} />}
+            {tab === 'collisions' && <>
+              {snapshot && collisions.length > 0 && <p className="companion-note">
+                {installed.has('polymorph')
+                  ? 'Polymorph active — you can keep both or disable one below.'
+                  : <>Or install <CompanionLink id="polymorph" game={snapshot} /> to keep both recipes and switch in the crafting table.</>}
+              </p>}
+              <CollisionTable findings={collisions} selected={recipeRemovals}
+                showTechnical={showTechnical} chooseRecipe={chooseConflictRecipe} />
+            </>}
             {tab === 'brokenTags' && <BrokenTagTable findings={report.brokenTags ?? []} showTechnical={showTechnical} {...bridges} />}
-            {tab === 'duplicates' && <DuplicateTable groups={report.duplicateGroups} showTechnical={showTechnical} {...duplicates} editedTags={editedTags}
-              setTag={(id, value) => updateField(setEditedTags, id, value)} />}
+            {tab === 'duplicates' && <>
+              {snapshot && report.duplicateGroups.length > 0 && !installed.has('almostunified') &&
+                <p className="companion-note">
+                  For automatic ore/ingot output unification, pair with <CompanionLink id="almostunified" game={snapshot} />.
+                </p>}
+              <DuplicateTable groups={report.duplicateGroups} showTechnical={showTechnical} {...duplicates} editedTags={editedTags}
+                setTag={(id, value) => updateField(setEditedTags, id, value)} />
+            </>}
             {tab === 'wood' && <>
+              <WoodCompanions game={snapshot} installed={installed} hasGaps={report.summary.woodGapCount > 0} />
               <CoverageTable matrix={report.woodMatrix} showTechnical={showTechnical}
                 recipeDataReady={Boolean(snapshot)}
                 canQueue={canQueueWoodGap} hasQueued={woodQueue.size > 0}

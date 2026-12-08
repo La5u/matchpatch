@@ -71,6 +71,7 @@ code { font: 12px/1.45 var(--mono); overflow-wrap: anywhere; }
   display: grid; gap: 18px; align-content: start;
   padding: 16px 0;
 }
+.tab-list { display: grid; gap: 18px; }
 .tab-group { display: grid; }
 .tab-list button {
   display: flex; justify-content: space-between; align-items: center; gap: 8px;
@@ -82,6 +83,12 @@ code { font: 12px/1.45 var(--mono); overflow-wrap: anywhere; }
 .tab-list button:hover { color: var(--text); }
 .tab-list button[aria-selected="true"] { color: var(--text); border-left-color: var(--text); }
 .tab-count { color: inherit; font: 12px var(--mono); font-variant-numeric: tabular-nums; }
+.companion-mods { padding: 0 14px 0 18px; color: var(--secondary); font-size: 13px; }
+.companion-mods h2 { margin-bottom: 6px; color: var(--text); font-size: 15px; }
+.companion-mods ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.companion-mods li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 6px; }
+.companion-mods li span { font-size: 11px; }
+.companion-note { margin: 4px 0 8px; color: var(--secondary); font-size: 13px; }
 
 /* Main */
 .work-area { display: flex; flex-direction: column; min-width: 0; }
@@ -329,7 +336,10 @@ td.empty { color: var(--muted); text-align: center; padding: 26px; }
 /* Responsive */
 @media (max-width: 790px) {
   .workspace { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { position: static; display: flex; flex-wrap: wrap; gap: 0; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  .sidebar { position: static; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+  .tab-list { display: flex; flex-wrap: wrap; gap: 0; }
+  .companion-mods { padding: 0 4px 4px; }
+  .companion-mods ul { display: flex; flex-wrap: wrap; gap: 4px 16px; }
   .tab-group { display: contents; }
   .tab-list button { width: auto; padding: 6px 10px; border-left: 0; border-bottom: 2px solid transparent; }
   .tab-list button[aria-selected="true"] { border-bottom-color: var(--text); }

@@ -353,9 +353,6 @@ export function CoverageTable({ matrix, showTechnical, recipeDataReady, canQueue
         </table>
       </div>
     </div>
-    <p className="matrix-note">Clicking a gap lets that wood's planks craft the decor mod's base furniture recipes
-      {' '}(for custom-textured wood variants, also install <a href="https://www.curseforge.com/minecraft/mc-mods/every-compat"
-        target="_blank" rel="noreferrer">Every Compat</a>).</p>
   </>
 }
 

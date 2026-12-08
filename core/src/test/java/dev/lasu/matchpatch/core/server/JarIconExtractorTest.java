@@ -114,10 +114,10 @@ class JarIconExtractorTest {
                 leg.formatted(1, 12, 4, 15, faces), leg.formatted(12, 12, 15, 15, faces)));
         writeTexture(temp, "wood", 0xffc8c8c8);
         var table = icon(new JarIconExtractor(List.of(temp::resolve), getClass()), "table");
-        assertEquals(0xffc8c8c8, table.getRGB(16, 8), "tabletop");
+        assertEquals(0xffc8c8c8, table.getRGB(64, 32), "tabletop");
         int gapsBetweenOpaquePixels = 0;
         int opaquePixels = 0;
-        for (int y = 18; y < 28; y++) {
+        for (int y = 72; y < 112; y++) {
             boolean seenLeg = false;
             boolean seenGap = false;
             for (int x = 0; x < table.getWidth(); x++) {
@@ -131,8 +131,8 @@ class JarIconExtractorTest {
                 }
             }
         }
-        assertTrue(opaquePixels > 20, "visible legs below the tabletop");
-        assertTrue(gapsBetweenOpaquePixels >= 5, "transparent space between legs");
+        assertTrue(opaquePixels > 320, "visible legs below the tabletop");
+        assertTrue(gapsBetweenOpaquePixels >= 20, "transparent space between legs");
     }
 
     private static BufferedImage icon(JarIconExtractor extractor, String id) throws IOException {
@@ -140,19 +140,19 @@ class JarIconExtractorTest {
         assertNotNull(png);
         var icon = ImageIO.read(new ByteArrayInputStream(png));
         assertNotNull(icon);
-        assertEquals(32, icon.getWidth());
-        assertEquals(32, icon.getHeight());
+        assertEquals(128, icon.getWidth());
+        assertEquals(128, icon.getHeight());
         assertTrue(icon.getColorModel().hasAlpha());
         return icon;
     }
 
     private static void assertCube(BufferedImage icon, int top) {
-        for (int x : new int[]{0, 31}) {
-            for (int y : new int[]{0, 31}) assertEquals(0, icon.getRGB(x, y));
+        for (int x : new int[]{0, 127}) {
+            for (int y : new int[]{0, 127}) assertEquals(0, icon.getRGB(x, y));
         }
-        assertEquals(top, icon.getRGB(16, 8));
-        assertEquals(0xffa0a0a0, icon.getRGB(8, 18));
-        assertEquals(0xff7c7c7c, icon.getRGB(24, 18));
+        assertEquals(top, icon.getRGB(64, 32));
+        assertEquals(0xffa0a0a0, icon.getRGB(32, 72));
+        assertEquals(0xff7c7c7c, icon.getRGB(96, 72));
     }
 
     private static void write(Path path, String content) throws IOException {
