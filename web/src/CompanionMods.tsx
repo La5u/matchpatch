@@ -1,7 +1,7 @@
 import type { RegistrySnapshot } from './types'
 
 const companions = {
-  everycomp: { name: 'Every Compat', slug: 'every-compat' },
+  everycomp: { name: 'Every Compat (Wood Good)', slug: 'every-compat' },
   stonezone: { name: 'Stone Zone', slug: 'stone-zone' },
   framedblocks: { name: 'FramedBlocks', slug: 'framedblocks' },
   almostunified: { name: 'Almost Unified', slug: 'almostunified' },
@@ -41,27 +41,17 @@ export function CompanionMods({ game, installed, error, onRetry }: {
 }
 
 export function WoodCompanions({ game, installed, hasGaps }: {
-  game: Game | null
+  game: Game
   installed: ReadonlySet<string>
   hasGaps: boolean
 }) {
-  const everyCompat = installed.has('everycomp')
-  const framedBlocks = installed.has('framedblocks')
-  const suggestMods = game && (!everyCompat || !framedBlocks)
   return <>
-    {(everyCompat || framedBlocks) && <p className="companion-note">
-      {everyCompat && 'Every Compat active · generated blocks counted below'}
-      {everyCompat && framedBlocks && ' · '}
-      {framedBlocks && 'FramedBlocks active'}
+    {installed.has('everycomp') && <p className="companion-note">
+      Every Compat is installed. Counts include its generated furniture variants.
     </p>}
     {hasGaps && <p className="companion-note">
-      {suggestMods ? <>
-        Want real textured wood variants (e.g. Mahogany Chairs)? Add{' '}
-        {!everyCompat && <CompanionLink id="everycomp" game={game} />}
-        {!everyCompat && !framedBlocks && ' or '}
-        {!framedBlocks && <CompanionLink id="framedblocks" game={game} />}
-        {' — or click gaps below to allow crafting base oak furniture with modded planks.'}
-      </> : 'Click gaps below to queue base recipe fallbacks so modded planks can craft existing oak or other base furniture.'}
+      Add textured variants like Mahogany Chairs with <CompanionLink id="everycomp" game={game} />,
+      or use your own wood textures on <CompanionLink id="framedblocks" game={game} /> shapes.
     </p>}
   </>
 }

@@ -276,84 +276,35 @@ export function DuplicateTable({ groups, showTechnical, editedTags, setTag, ...s
   </div>
 }
 
-export type WoodGap = { wood: WoodMatrix['woodSets'][number]; modId: string }
-
-export function CoverageTable({ matrix, showTechnical, recipeDataReady, canQueue, isQueued,
-  hasQueued, onQueue, onClear }: {
+export function CoverageTable({ matrix, showTechnical }: {
   matrix: WoodMatrix
   showTechnical: boolean
-  recipeDataReady: boolean
-  canQueue: (modId: string) => boolean
-  isQueued: (woodId: string, modId: string) => boolean
-  hasQueued: boolean
-  onQueue: (gaps: WoodGap[], toggle: boolean) => void
-  onClear: () => void
 }) {
-  const queueable = new Set(matrix.decorMods.filter(mod => canQueue(mod.modId)).map(mod => mod.modId))
-  const columns = new Map(matrix.decorMods.map(mod => [mod.modId, [] as WoodGap[]]))
-  const allGaps: WoodGap[] = []
-  const rows = matrix.woodSets.map(wood => {
-    const gaps: WoodGap[] = []
-    for (const { modId } of matrix.decorMods) {
-      if ((matrix.coverage[wood.woodId]?.[modId] ?? 0) > 0) continue
-      const gap = { wood, modId }
-      if (queueable.has(modId)) allGaps.push(gap)
-      else if (!isQueued(wood.woodId, modId)) continue
-      gaps.push(gap)
-      columns.get(modId)?.push(gap)
-    }
-    return { wood, gaps }
-  })
-
-  function groupButton(name: string, gaps: WoodGap[], children: React.ReactNode) {
-    const selected = gaps.filter(({ wood, modId }) => isQueued(wood.woodId, modId)).length
-    return <button type="button" className="matrix-group-button" aria-label={`Toggle gaps for ${name}`}
-      aria-pressed={selected === 0 ? false : selected === gaps.length ? true : 'mixed'}
-      disabled={!gaps.length} onClick={() => onQueue(gaps, true)}>{children}</button>
-  }
-
-  return <>
-    <div className="filter-bar" role="group" aria-label="Wood Furniture actions">
-      <button type="button" className="button" disabled={!allGaps.some(({ wood, modId }) => !isQueued(wood.woodId, modId))}
-        onClick={() => onQueue(allGaps, false)}>Select all gaps</button>
-      {hasQueued && <button type="button" className="button" onClick={onClear}>Clear wood fixes</button>}
+  return <div className="table-card">
+    <div className="table-scroll">
+      <table className="matrix-table">
+        <thead><tr><th scope="col">Wood set</th>{matrix.decorMods.map(mod =>
+          <th scope="col" key={mod.modId}>{mod.name}</th>)}</tr></thead>
+        <tbody>
+          {matrix.decorMods.length > 0 && matrix.woodSets.map(wood => <tr key={wood.woodId}>
+            <th scope="row">
+              <span className="item-name">
+                <ItemIcon decorative id={wood.plankId} /><strong>{wood.name}</strong>
+              </span>
+              {showTechnical && <code className="subtle block">{wood.plankId}</code>}
+            </th>
+            {matrix.decorMods.map(mod => {
+              const variants = matrix.coverage[wood.woodId]?.[mod.modId] ?? 0
+              return variants > 0 ? <td key={mod.modId}>{variants}</td>
+                : <td key={mod.modId} className="gap" aria-label="No variants">—</td>
+            })}
+          </tr>)}
+          {(!matrix.woodSets.length || !matrix.decorMods.length) &&
+            <tr><td className="empty" colSpan={matrix.decorMods.length + 1}>No wood sets and decor mods to compare.</td></tr>}
+        </tbody>
+      </table>
     </div>
-    <div className="table-card">
-      <div className="table-scroll">
-        <table className="matrix-table">
-          <thead><tr><th scope="col">Wood set</th>{matrix.decorMods.map(mod => <th scope="col" key={mod.modId}>
-            {groupButton(mod.name, columns.get(mod.modId) ?? [], mod.name)}
-          </th>)}</tr></thead>
-          <tbody>
-            {matrix.decorMods.length > 0 && rows.map(({ wood, gaps }) => <tr key={wood.woodId}>
-              <th scope="row">
-                {groupButton(wood.name, gaps, <span className="item-name">
-                  <ItemIcon decorative id={wood.plankId} /><strong>{wood.name}</strong>
-                </span>)}
-                {showTechnical && <code className="subtle block">{wood.plankId}</code>}
-              </th>
-              {matrix.decorMods.map(mod => {
-                const variants = matrix.coverage[wood.woodId]?.[mod.modId] ?? 0
-                if (variants > 0) return <td key={mod.modId}>{variants}</td>
-                const queued = isQueued(wood.woodId, mod.modId)
-                const disabled = !queued && !queueable.has(mod.modId)
-                return <td key={mod.modId} className="gap">
-                  <button type="button" className="gap-button" aria-pressed={queued} disabled={disabled}
-                    aria-label={`${wood.name} × ${mod.name} gap`}
-                    title={disabled && recipeDataReady ? 'No matching furniture recipes to patch.' : undefined}
-                    onClick={() => onQueue([{ wood, modId: mod.modId }], true)}>
-                    {queued ? '✓ queued' : 'gap'}
-                  </button>
-                </td>
-              })}
-            </tr>)}
-            {(!matrix.woodSets.length || !matrix.decorMods.length) &&
-              <tr><td className="empty" colSpan={matrix.decorMods.length + 1}>No wood sets and decor mods to compare.</td></tr>}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </>
+  </div>
 }
 
 export function CollisionTable({ findings, selected, chooseRecipe, showTechnical }: {

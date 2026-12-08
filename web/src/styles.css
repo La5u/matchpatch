@@ -156,20 +156,7 @@ th.check-col, tbody td:first-child:has([type="checkbox"]) { width: 44px; padding
 .matrix-table { min-width: 420px; }
 .matrix-table td, .matrix-table thead th:not(:first-child) { text-align: center; font-variant-numeric: tabular-nums; }
 .matrix-table tbody th { font-weight: 500; }
-.matrix-table td.gap { padding: 0; }
-.matrix-group-button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; }
-.matrix-group-button:hover:not(:disabled) { text-decoration: underline; }
-.gap-button {
-  display: block; width: 100%; padding: 10px 12px; border: 0;
-  background: var(--bg); color: var(--secondary); white-space: nowrap;
-}
-.gap-button:hover:not(:disabled) { background: var(--raised); color: var(--text); }
-.gap-button[aria-pressed="true"], .gap-button[aria-pressed="true"]:hover {
-  background: var(--text); color: var(--bg);
-}
-.gap-button:focus-visible { outline-offset: -3px; }
-.gap-button[aria-pressed="true"]:focus-visible { outline-color: var(--bg); }
-.gap-button:disabled { color: var(--muted); }
+.matrix-table td.gap { color: var(--muted); }
 td.empty { color: var(--muted); text-align: center; padding: 26px; }
 .collision-table td, .broken-tag-table td { vertical-align: top; }
 .collision-table th:nth-child(-n+2) { width: 37%; }
@@ -189,7 +176,6 @@ td.empty { color: var(--muted); text-align: center; padding: 26px; }
 .tag-field, .item-input { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
 .tag-field > span, .item-input > span:not(.item-slot) { padding-left: 4px; color: var(--muted); font: 12px var(--mono); }
 .tag-field input[type="text"], .item-input input[type="text"] { border: 0; width: 100%; font-family: var(--mono); }
-.matrix-note { margin-top: 14px; color: var(--secondary); font-size: 13px; }
 .conflict-choice { display: block; margin-top: 6px; color: var(--muted); }
 .conflict-choice[aria-pressed="true"] { color: var(--text); }
 .conflict-choice[aria-pressed="true"]::before { content: "▸ "; }

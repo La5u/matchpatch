@@ -10,7 +10,6 @@ import ManualFix from './ManualFix'
 import Preview, { downloadGeneratedFiles } from './Preview'
 import type { PreviewState } from './Preview'
 import { BrokenTagTable, CollisionTable, CoverageTable, DuplicateTable, displayName, isPositiveInteger, isResourceId, RecipeTable, UntaggedTable } from './Triage'
-import type { WoodGap } from './Triage'
 import type { ApplyState, AuditReport, ExportFormat, HealthResponse, ManualPatch, PatchPlan, RecipeCollisionFinding, RegistrySnapshot } from './types'
 
 const PACK_NAME = 'matchpatch_generated'
@@ -21,7 +20,7 @@ const panels = [
   { id: 'collisions', title: 'Conflicts', description: 'Choose which recipe to keep when the same ingredients make different items.' },
   { id: 'brokenTags', title: 'Broken Groups', description: 'Help recipes find ingredients from matching groups.' },
   { id: 'duplicates', title: 'Duplicates', description: 'Let recipes use equivalent items from different mods.' },
-  { id: 'wood', title: 'Wood Furniture', description: 'See wood coverage and queue furniture recipe fixes.' },
+  { id: 'wood', title: 'Wood Furniture', description: 'See how many furniture variants each decor mod provides for each wood.' },
   { id: 'conversions', title: 'Conversions', description: 'Create a crafting recipe that turns one item into another.' },
   { id: 'manual', title: 'Manual Fix', description: 'Change ingredient groups or disable individual recipes.' },
 ] as const
@@ -39,42 +38,6 @@ type HeaderControls = {
   theme: Theme
   toggleTheme: () => void
 }
-type WoodPatch = { plankId: string | null; rewrites: PatchPlan['recipeRewrites'] }
-type WoodQueue = ReadonlyMap<string, WoodPatch>
-const woodGapKey = (woodId: string, modId: string) => `${woodId} ${modId}`
-const OAK_PLANKS = 'minecraft:oak_planks'
-const SPRUCE_PLANKS = 'minecraft:spruce_planks'
-const OAK_LOG = 'minecraft:oak_log'
-const PLANKS = 'minecraft:planks'
-const LOGS = 'minecraft:logs'
-
-function findWoodRewrites(snapshot: RegistrySnapshot | null, matrix: AuditReport['woodMatrix'], applied: PatchPlan | null | undefined) {
-  const decorMods = new Set(matrix.decorMods.map(mod => mod.modId))
-  const previous = new Map((applied?.recipeRewrites ?? []).map(rewrite => [`${rewrite.recipeId} ${rewrite.fromItem}`, rewrite.toTag]))
-  const byMod = new Map<string, PatchPlan['recipeRewrites']>()
-  for (const recipe of snapshot?.recipes ?? []) {
-    if (!decorMods.has(recipe.modId) || recipe.rewritable === false || !recipe.rawJson) continue
-    const candidates = byMod.get(recipe.modId) ?? []
-    for (const fromItem of [OAK_PLANKS, SPRUCE_PLANKS, OAK_LOG]) {
-      const toTag = fromItem === OAK_LOG ? LOGS : PLANKS
-      // Reloaded recipes may already use the tag from our applied patch.
-      if (previous.get(`${recipe.id} ${fromItem}`) === toTag ||
-        recipe.ingredients.some(ingredient => ingredient.kind === 'item' && ingredient.value === fromItem)) {
-        candidates.push({ recipeId: recipe.id, fromItem, toTag, outputCountOverride: null })
-      }
-    }
-    if (candidates.length) byMod.set(recipe.modId, candidates)
-  }
-  for (const [modId, candidates] of byMod) {
-    // Use one base wood per mod so oak and spruce variants don't end up with the same recipe.
-    const base = [OAK_PLANKS, SPRUCE_PLANKS, OAK_LOG].find(item => candidates.some(rewrite => rewrite.fromItem === item))
-    const recipes = new Set(candidates.filter(rewrite => rewrite.fromItem === base).map(rewrite => rewrite.recipeId))
-    byMod.set(modId, candidates.filter(rewrite => recipes.has(rewrite.recipeId) &&
-      (rewrite.fromItem === base || rewrite.fromItem === OAK_LOG)))
-  }
-  return byMod
-}
-
 type Connection =
   | { mode: 'loading' }
   | { mode: 'demo'; report: AuditReport }
@@ -160,7 +123,6 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
   const [editedTags, setEditedTags] = useState<Record<string, string>>({})
   const [conversions, setConversions] = useState<PatchPlan['customConversions']>([])
   const [manualPatch, setManualPatch] = useState<ManualPatch>({ tagAdditions: [], recipeRewrites: [], recipeRemovals: [] })
-  const [woodQueue, setWoodQueue] = useState<WoodQueue>(new Map())
   const [liveSnapshot, setLiveSnapshot] = useState<RegistrySnapshot | null>(null)
   const [snapshotError, setSnapshotError] = useState('')
   const [snapshotAttempt, setSnapshotAttempt] = useState(0)
@@ -169,7 +131,7 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
   const [applied, setApplied] = useState<ApplyState | null>(null)
   // Demo mode keeps its own apply history so Apply → Undo → Revert all is testable without Minecraft.
   const [demoHistory, setDemoHistory] = useState<{
-    plan: PatchPlan; basePlan: PatchPlan; woodQueue: WoodQueue; format: ExportFormat
+    plan: PatchPlan; format: ExportFormat
   }[]>([])
   const [stateError, setStateError] = useState('')
   const [stateAttempt, setStateAttempt] = useState(0)
@@ -178,8 +140,8 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
   const [applying, setApplying] = useState(false)
   const [applyStatus, setApplyStatus] = useState<{ text: string; error: boolean; issues?: string[] } | null>(null)
 
-  function hydrate(state: ApplyState, saved = state.plan, savedWoodQueue: WoodQueue = new Map()) {
-    setWoodQueue(savedWoodQueue)
+  function hydrate(state: ApplyState) {
+    const saved = state.plan
     const savedTags = new Map((saved?.tagAdditions ?? []).map(({ tag, items }) =>
       [tag.replace(/^#/, ''), new Set(items)],
     ))
@@ -257,8 +219,6 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
   const snapshot = health ? liveSnapshot : demoSnapshot
   const installed = useMemo(() => new Set(snapshot?.mods.map(mod => mod.modId)), [snapshot])
   const collisions = report.recipeCollisions ?? []
-  const woodRewrites = useMemo(() => findWoodRewrites(snapshot, report.woodMatrix, applied?.plan),
-    [snapshot, report.woodMatrix, applied?.plan])
   const recipeAssets = useMemo(() => ({
     recipes: new Map(snapshot?.recipes.map(recipe => [recipe.id, recipe])),
     tags: snapshot?.tags ?? {},
@@ -328,57 +288,21 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
       rewrite.outputCountOverride = override ? Number(override) : null
     }
   }
-  const tagAdditions = () => [...tagItems].map(([tag, items]) => ({ tag, items: [...items] }))
-  const basePlan: PatchPlan = {
+  const plan: PatchPlan = {
     mcVersion: report.mcVersion,
     loader: report.loader,
     packName: PACK_NAME,
-    tagAdditions: tagAdditions(),
+    tagAdditions: [...tagItems].map(([tag, items]) => ({ tag, items: [...items] })),
     recipeRewrites: [...rewrites.values()],
     recipeRemovals: [...recipeRemovals],
     customConversions: conversions,
   }
-  for (const patch of woodQueue.values()) {
-    if (patch.plankId) addTagItems(PLANKS, [patch.plankId])
-    for (const rewrite of patch.rewrites) {
-      if (recipeRemovals.has(rewrite.recipeId)) continue
-      const key = `${rewrite.recipeId} ${rewrite.fromItem}`
-      rewrites.set(key, { ...rewrite, outputCountOverride: rewrites.get(key)?.outputCountOverride ?? null })
-    }
-  }
-  const recipeRewrites = [...rewrites.values()]
-  const plan: PatchPlan = { ...basePlan, tagAdditions: tagAdditions(), recipeRewrites }
-
-  function canQueueWoodGap(modId: string) {
-    return woodRewrites.get(modId)?.some(rewrite => !recipeRemovals.has(rewrite.recipeId)) ?? false
-  }
-
-  function queueWoodGaps(gaps: WoodGap[], toggle: boolean) {
-    const tagged = new Set(snapshot?.tags[PLANKS])
-    const taggedByPatch = new Set(applied?.plan?.tagAdditions
-      .filter(({ tag }) => tag.replace(/^#/, '') === PLANKS).flatMap(({ items }) => items))
-    setWoodQueue(previous => {
-      const next = new Map(previous)
-      const clear = toggle && gaps.every(({ wood, modId }) => previous.has(woodGapKey(wood.woodId, modId)))
-      for (const { wood, modId } of gaps) {
-        const key = woodGapKey(wood.woodId, modId)
-        const candidates = woodRewrites.get(modId)
-        if (clear) next.delete(key)
-        else if (!next.has(key) && candidates?.some(rewrite => !recipeRemovals.has(rewrite.recipeId))) next.set(key, {
-          plankId: tagged.has(wood.plankId) && !taggedByPatch.has(wood.plankId) ? null : wood.plankId,
-          rewrites: candidates,
-        })
-      }
-      return next
-    })
-  }
-
   const additions = plan.tagAdditions.reduce((count, addition) => count + addition.items.length, 0)
-  const total = additions + recipeRewrites.length + plan.recipeRemovals.length + conversions.length
+  const total = additions + plan.recipeRewrites.length + plan.recipeRemovals.length + conversions.length
   const invalid = invalidTag ? (showTechnical ? 'Use a namespaced tag such as forge:flour for every selected duplicate group.'
     : 'Open Duplicates and turn on [Tech] to correct the selected item group.')
     : invalidOverride ? 'Use a positive whole number for how many items the recipe makes.' : ''
-  const checkKey = health && !invalid && (additions || recipeRewrites.length || conversions.length)
+  const checkKey = health && !invalid && (additions || plan.recipeRewrites.length || conversions.length)
     ? JSON.stringify(plan) : ''
   const currentCheck = checkKey && planCheck?.key === checkKey ? planCheck : undefined
   const checking = Boolean(checkKey && !currentCheck)
@@ -488,18 +412,17 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
     setEditedTags({})
     setConversions([])
     setManualPatch({ tagAdditions: [], recipeRewrites: [], recipeRemovals: [] })
-    setWoodQueue(new Map())
   }
 
   function applyDemo(action: 'apply' | 'undo' | 'reset') {
-    const history = action === 'apply' ? [...demoHistory, { plan, basePlan, woodQueue, format }]
+    const history = action === 'apply' ? [...demoHistory, { plan, format }]
       : action === 'undo' ? demoHistory.slice(0, -1) : []
     setDemoHistory(history)
     const previous = history.at(-1)
     const state: ApplyState = { plan: previous?.plan ?? null, canUndo: history.length > 0, activeTarget: 'world',
       format: previous?.format ?? null, kubejsInstalled: false, availableTargets: [] }
     if (action === 'apply') setApplied(state)
-    else hydrate(state, previous?.basePlan, previous?.woodQueue)
+    else hydrate(state)
     setApplyStatus({ error: false, text: action === 'apply' ? `Applied ${total} ${total === 1 ? 'fix' : 'fixes'} to the sample pack.`
       : action === 'undo' ? 'Undid the last apply.' : 'Reverted every applied fix.' })
   }
@@ -614,15 +537,8 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
                 setTag={(id, value) => updateField(setEditedTags, id, value)} />
             </>}
             {tab === 'wood' && <>
-              <WoodCompanions game={snapshot} installed={installed} hasGaps={report.summary.woodGapCount > 0} />
-              <CoverageTable matrix={report.woodMatrix} showTechnical={showTechnical}
-                recipeDataReady={Boolean(snapshot)}
-                canQueue={canQueueWoodGap} hasQueued={woodQueue.size > 0}
-                isQueued={(woodId, modId) => woodQueue.has(woodGapKey(woodId, modId))}
-                onQueue={queueWoodGaps} onClear={() => setWoodQueue(new Map())} />
-              {!snapshot && (snapshotError ? <p className="matrix-note" role="alert">{snapshotError}{' '}
-                <button className="text-button" type="button" onClick={() => setSnapshotAttempt(value => value + 1)}>Retry</button>
-              </p> : <p className="matrix-note" role="status">Loading furniture recipes…</p>)}
+              <WoodCompanions game={report} installed={installed} hasGaps={report.summary.woodGapCount > 0} />
+              <CoverageTable matrix={report.woodMatrix} showTechnical={showTechnical} />
             </>}
             {tab === 'conversions' && <Conversions conversions={conversions} onChange={setConversions} demo={!health} showTechnical={showTechnical} />}
             {tab === 'manual' && (snapshot
