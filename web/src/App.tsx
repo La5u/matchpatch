@@ -9,6 +9,7 @@ import ManualFix from './ManualFix'
 import Preview, { downloadGeneratedFiles } from './Preview'
 import type { PreviewState } from './Preview'
 import { BrokenTagTable, CollisionTable, CoverageTable, DuplicateTable, displayName, isPositiveInteger, isResourceId, RecipeTable, UntaggedTable } from './Triage'
+import type { WoodGap } from './Triage'
 import type { ApplyState, AuditReport, ExportFormat, HealthResponse, ManualPatch, PatchPlan, RecipeCollisionFinding, RegistrySnapshot } from './types'
 
 const PACK_NAME = 'matchpatch_generated'
@@ -39,7 +40,7 @@ type HeaderControls = {
 }
 type WoodPatch = { plankId: string | null; rewrites: PatchPlan['recipeRewrites'] }
 type WoodQueue = ReadonlyMap<string, WoodPatch>
-type WoodSet = AuditReport['woodMatrix']['woodSets'][number]
+const woodGapKey = (woodId: string, modId: string) => `${woodId} ${modId}`
 const OAK_PLANKS = 'minecraft:oak_planks'
 const SPRUCE_PLANKS = 'minecraft:spruce_planks'
 const OAK_LOG = 'minecraft:oak_log'
@@ -346,19 +347,26 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
   const recipeRewrites = [...rewrites.values()]
   const plan: PatchPlan = { ...basePlan, tagAdditions: tagAdditions(), recipeRewrites }
 
-  function toggleWoodGap(wood: WoodSet, modId: string) {
-    const key = `${wood.woodId} ${modId}`
-    const candidates = woodRewrites.get(modId)
-    const alreadyTagged = snapshot?.tags[PLANKS]?.includes(wood.plankId)
-    const taggedByPatch = applied?.plan?.tagAdditions.some(({ tag, items }) =>
-      tag.replace(/^#/, '') === PLANKS && items.includes(wood.plankId))
+  function canQueueWoodGap(modId: string) {
+    return woodRewrites.get(modId)?.some(rewrite => !recipeRemovals.has(rewrite.recipeId)) ?? false
+  }
+
+  function queueWoodGaps(gaps: WoodGap[], toggle: boolean) {
+    const tagged = new Set(snapshot?.tags[PLANKS])
+    const taggedByPatch = new Set(applied?.plan?.tagAdditions
+      .filter(({ tag }) => tag.replace(/^#/, '') === PLANKS).flatMap(({ items }) => items))
     setWoodQueue(previous => {
       const next = new Map(previous)
-      if (next.has(key)) next.delete(key)
-      else if (candidates?.length) next.set(key, {
-        plankId: alreadyTagged && !taggedByPatch ? null : wood.plankId,
-        rewrites: candidates,
-      })
+      const clear = toggle && gaps.every(({ wood, modId }) => previous.has(woodGapKey(wood.woodId, modId)))
+      for (const { wood, modId } of gaps) {
+        const key = woodGapKey(wood.woodId, modId)
+        const candidates = woodRewrites.get(modId)
+        if (clear) next.delete(key)
+        else if (!next.has(key) && candidates?.some(rewrite => !recipeRemovals.has(rewrite.recipeId))) next.set(key, {
+          plankId: tagged.has(wood.plankId) && !taggedByPatch.has(wood.plankId) ? null : wood.plankId,
+          rewrites: candidates,
+        })
+      }
       return next
     })
   }
@@ -589,8 +597,9 @@ function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & 
             {tab === 'wood' && <>
               <CoverageTable matrix={report.woodMatrix} showTechnical={showTechnical}
                 recipeDataReady={Boolean(snapshot)}
-                canQueue={modId => woodRewrites.get(modId)?.some(rewrite => !recipeRemovals.has(rewrite.recipeId)) ?? false}
-                isQueued={(woodId, modId) => woodQueue.has(`${woodId} ${modId}`)} onToggle={toggleWoodGap} />
+                canQueue={canQueueWoodGap} hasQueued={woodQueue.size > 0}
+                isQueued={(woodId, modId) => woodQueue.has(woodGapKey(woodId, modId))}
+                onQueue={queueWoodGaps} onClear={() => setWoodQueue(new Map())} />
               {!snapshot && (snapshotError ? <p className="matrix-note" role="alert">{snapshotError}{' '}
                 <button className="text-button" type="button" onClick={() => setSnapshotAttempt(value => value + 1)}>Retry</button>
               </p> : <p className="matrix-note" role="status">Loading furniture recipes…</p>)}

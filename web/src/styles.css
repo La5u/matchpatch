@@ -150,6 +150,8 @@ th.check-col, tbody td:first-child:has([type="checkbox"]) { width: 44px; padding
 .matrix-table td, .matrix-table thead th:not(:first-child) { text-align: center; font-variant-numeric: tabular-nums; }
 .matrix-table tbody th { font-weight: 500; }
 .matrix-table td.gap { padding: 0; }
+.matrix-group-button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; }
+.matrix-group-button:hover:not(:disabled) { text-decoration: underline; }
 .gap-button {
   display: block; width: 100%; padding: 10px 12px; border: 0;
   background: var(--bg); color: var(--secondary); white-space: nowrap;
@@ -286,26 +288,31 @@ td.empty { color: var(--muted); text-align: center; padding: 26px; }
 
 /* Item icons + crafting grid */
 .item-slot {
+  --item-size: 32px;
+  --slot-size: 32px;
   position: relative; display: inline-grid; place-items: center;
-  flex: 0 0 32px; width: 32px; height: 32px; padding: 0;
-  border: 2px solid var(--muted); border-top-color: var(--line); border-left-color: var(--line);
-  background: var(--raised); color: var(--text); vertical-align: middle;
+  flex: 0 0 var(--slot-size); width: var(--slot-size); height: var(--slot-size); padding: 0;
+  color: var(--text); vertical-align: middle;
 }
-/* In table rows the icon stands alone; the slot bevel only belongs in the 3×3 grid. */
-.item-name > .item-slot, .item-list .item-slot { border: 0; background: none; }
-.item-slot img { display: block; width: 28px; height: 28px; object-fit: contain; image-rendering: pixelated; }
+.item-slot[data-size="strip"], .item-slot[data-size="grid"] {
+  border: 2px solid var(--muted); border-top-color: var(--line); border-left-color: var(--line);
+  background: var(--raised);
+}
+.item-slot[data-size="strip"] { --item-size: 28px; }
+.item-slot[data-size="grid"] { --item-size: 36px; --slot-size: 44px; }
+.item-slot img { display: block; width: var(--item-size); height: var(--item-size); object-fit: contain; image-rendering: pixelated; }
 .item-placeholder {
   display: grid; place-items: center; width: 24px; height: 24px;
   border: 1px solid var(--line); color: var(--muted); font: 700 11px/1 var(--mono);
 }
-.item-input > .item-slot { margin-inline-start: 4px; border: 0; background: none; }
+.item-input > .item-slot { margin-inline-start: 4px; }
 .slot-count { position: absolute; right: 0; bottom: 0; max-width: 100%; overflow: hidden; padding-inline: 1px; background: var(--bg); font: 700 13px/1 var(--pixel); }
 .recipe-preview { display: inline-grid; justify-items: start; gap: 5px; max-width: 100%; cursor: help; }
 .recipe-strip, .recipe-grid, .recipe-input-strip { display: flex; align-items: center; gap: 4px; }
 .recipe-strip { flex-wrap: wrap; font: 700 16px/1 var(--pixel); }
 .recipe-strip .slot-count { background: var(--text); color: var(--bg); padding-inline: 2px; }
 .recipe-more { white-space: nowrap; }
-.recipe-matrix { display: grid; grid-template-columns: repeat(3, 32px); gap: 3px; }
+.recipe-matrix { display: grid; grid-template-columns: repeat(3, auto); gap: 3px; }
 .recipe-grid { gap: 9px; }
 .recipe-grid-label { display: block; margin-bottom: 8px; font: 12px/1 var(--labels); }
 .recipe-input-strip { flex-wrap: wrap; width: max-content; max-width: 142px; }

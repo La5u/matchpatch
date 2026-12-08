@@ -1,7 +1,7 @@
 package dev.lasu.matchpatch.core.server;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
-import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -23,7 +24,6 @@ import java.util.regex.Pattern;
 public final class JarIconExtractor implements Function<String, byte[]> {
     private static final Pattern RESOURCE_ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9_./-]+");
     private static final List<String> TEXTURES = List.of("layer0", "all", "particle", "planks", "front", "side");
-    private static final int MAX_MODELS = 8;
     private static final int MAX_BYTES = 512 * 1024;
     private static final int CACHE_CAPACITY = 256;
 
@@ -56,19 +56,32 @@ public final class JarIconExtractor implements Function<String, byte[]> {
 
     private byte[] extract(String id) {
         Map<String, String> textures = new LinkedHashMap<>();
+        var parents = new HashSet<String>();
+        JsonArray elements = null;
+        String cubeTemplate = null;
+        boolean flat = false;
         int colon = id.indexOf(':');
         String modelId = id.substring(0, colon + 1) + "item/" + id.substring(colon + 1);
-        for (int depth = 0; depth < MAX_MODELS && isResourceId(modelId); depth++) {
+        while (isResourceId(modelId) && parents.add(modelId)) {
+            if (modelId.equals("minecraft:item/generated") || modelId.equals("minecraft:item/handheld")) {
+                flat = true;
+            }
+            if (cubeTemplate == null && BlockIconRenderer.isCubeTemplate(modelId)) cubeTemplate = modelId;
             byte[] data = read(asset(modelId, "models/", ".json"));
             if (data == null) break;
             try {
                 JsonElement model = JsonParser.parseString(new String(data, StandardCharsets.UTF_8));
                 if (!model.isJsonObject()) break;
-                JsonObject object = model.getAsJsonObject();
+                var object = model.getAsJsonObject();
                 JsonElement entries = object.get("textures");
                 if (entries != null && entries.isJsonObject()) {
                     entries.getAsJsonObject().entrySet().forEach(entry ->
                             textures.putIfAbsent(entry.getKey(), string(entry.getValue())));
+                }
+                JsonElement geometry = object.get("elements");
+                if (elements == null && geometry != null && geometry.isJsonArray()
+                        && !geometry.getAsJsonArray().isEmpty()) {
+                    elements = geometry.getAsJsonArray();
                 }
                 modelId = qualify(string(object.get("parent")));
             } catch (JsonParseException ignored) {
@@ -76,16 +89,16 @@ public final class JarIconExtractor implements Function<String, byte[]> {
             }
         }
 
+        if (!flat) {
+            byte[] rendered = BlockIconRenderer.render(elements, cubeTemplate,
+                    texture -> readTexture(texture, textures));
+            if (rendered != null) return rendered;
+        }
+
         var layers = new LinkedHashSet<>(TEXTURES);
         layers.addAll(textures.keySet());
         for (String layer : layers) {
-            String texture = textures.getOrDefault(layer, "");
-            for (int depth = 0; depth < MAX_MODELS && texture.startsWith("#"); depth++) {
-                texture = textures.getOrDefault(texture.substring(1), "");
-            }
-            texture = qualify(texture);
-            if (!isResourceId(texture)) continue;
-            byte[] png = read(asset(texture, "textures/", ".png"));
+            byte[] png = readTexture("#" + layer, textures);
             if (png != null) return png;
         }
 
@@ -93,7 +106,16 @@ public final class JarIconExtractor implements Function<String, byte[]> {
         return item != null ? item : read(asset(id, "textures/block/", ".png"));
     }
 
-    private static String string(JsonElement value) {
+    private byte[] readTexture(String texture, Map<String, String> textures) {
+        var aliases = new HashSet<String>();
+        while (texture.startsWith("#") && aliases.add(texture)) {
+            texture = textures.getOrDefault(texture.substring(1), "");
+        }
+        String id = qualify(texture);
+        return isResourceId(id) ? read(asset(id, "textures/", ".png")) : null;
+    }
+
+    static String string(JsonElement value) {
         return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
                 ? value.getAsString() : "";
     }

@@ -80,14 +80,16 @@ function ingredientIcon(id: string, tags: RegistrySnapshot['tags']) {
   return id.startsWith('#') ? tags[id.slice(1)]?.[0] ?? id : id
 }
 
-function Ingredient({ value, inline = false }: { value: Slot; inline?: boolean }) {
+function Ingredient({ value, size = 'grid', countPrefix }: {
+  value: Slot; size?: 'strip' | 'grid'; countPrefix?: string
+}) {
   const { tags } = useContext(RecipeAssets)
-  if (!value) return <ItemIcon />
+  if (!value) return <ItemIcon size={size} />
   const id = value.options[0]
   const label = value.options.map(option => option.startsWith('#')
     ? `${displayName(option)} (#${option.slice(1)})` : displayName(option)).join(' / ')
   const item = ingredientIcon(id, tags)
-  return <ItemIcon id={item} label={label} count={value.count} countPrefix={inline ? '×' : ''} />
+  return <ItemIcon id={item} label={label} count={value.count} size={size} countPrefix={countPrefix} />
 }
 
 function Arrow() {
@@ -145,7 +147,8 @@ export function RecipePreview({ recipe, children, hoverWithin }: {
     const rect = trigger.current?.getBoundingClientRect()
     if (!rect) return
     const width = Math.min(256, window.innerWidth - 16)
-    const above = window.innerHeight - rect.bottom < 164 && rect.top > 164
+    const height = 184
+    const above = window.innerHeight - rect.bottom < height && rect.top > window.innerHeight - rect.bottom
     setPosition({ left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
       top: above ? rect.top : rect.bottom, above })
   }
@@ -197,11 +200,11 @@ export function RecipePreview({ recipe, children, hoverWithin }: {
     <span className="recipe-strip">
       {ingredients.slice(0, limit).map(([key, value], index) => <Fragment key={key}>
         {index > 0 && <span aria-hidden="true">+</span>}
-        <Ingredient value={value.count === 1 ? { options: value.options } : value} inline />
+        <Ingredient value={value.count === 1 ? { options: value.options } : value} size="strip" countPrefix="×" />
       </Fragment>)}
       {ingredients.length > limit && <span className="recipe-more">+{ingredients.length - limit}</span>}
       <Arrow />
-      <Ingredient value={data.output} />
+      <Ingredient value={data.output} size="strip" />
     </span>
     {position && <span className="recipe-popover" data-above={position.above}
       style={{ left: position.left, top: position.top }}>
