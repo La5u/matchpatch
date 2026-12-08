@@ -1,6 +1,10 @@
-import { useState } from 'react'
+import ItemIcon from './ItemIcon'
+import { displayName, humanize } from './names'
+export { displayName } from './names'
+import { useContext, useState } from 'react'
+import { RecipeAssets, RecipePreview } from './RecipeGrid'
 import type { ReactNode } from 'react'
-import type { BrokenTagFinding, DuplicateGroup, HardcodedRecipeFinding, RecipeCollisionFinding, UntaggedFinding, WoodMatrix } from './types'
+import type { BrokenTagFinding, DuplicateGroup, HardcodedRecipeFinding, RecipeCollisionFinding, SnapshotRecipe, UntaggedFinding, WoodMatrix } from './types'
 
 const modNames: Record<string, string> = {
   aquaculture: 'Aquaculture 2',
@@ -16,14 +20,6 @@ function modName(id: string) {
   return modNames[id] ?? displayName(id)
 }
 
-export function humanize(value: string) {
-  return value.replace(/[_-]/g, ' ').replace(/^./, char => char.toUpperCase())
-}
-
-export function displayName(id: string) {
-  return humanize(id.split(':').at(-1)!.split('/').at(-1)!).replace(/\b\w/g, char => char.toUpperCase())
-}
-
 export function groupName(tag: string) {
   const name = displayName(tag).toLowerCase()
   if (name === 'raw fishes') return 'raw fish'
@@ -34,6 +30,12 @@ export function groupName(tag: string) {
     return `${name} ${humanize(parent).toLowerCase()}`.trim()
   }
   return name
+}
+
+function fallbackIngredients(ids: string[]): SnapshotRecipe['ingredients'] {
+  return ids.map(id => ({
+    kind: id.startsWith('#') ? 'tag' : 'item', value: id.replace(/^#/, ''), count: 1,
+  }))
 }
 
 function sharedInput(input: string) {
@@ -163,7 +165,7 @@ export function UntaggedTable({ findings, showTechnical, ...selection }: Selecti
         <tbody>
           {filters.visible.map(finding => <SelectableRow key={finding.id} id={finding.id}
             label={`Select fix for ${finding.displayName}`} {...selection}>
-            <td><div className="item-name">{finding.displayName}
+            <td><div className="item-name"><ItemIcon decorative id={finding.itemId} label={finding.displayName} />{finding.displayName}
               {showTechnical && finding.isFood && <span className="chip nutrition">+{finding.nutrition} food</span>}
             </div>
               {showTechnical && <code className="subtle">{finding.itemId}</code>}
@@ -194,6 +196,7 @@ export function RecipeTable({ findings, groups, showTechnical, overrides, setOve
   setOverride: (recipeId: string, value: string) => void
 }) {
   const { selected, setSelected } = selection
+  const { recipes } = useContext(RecipeAssets)
   const groupItems = new Map(groups.map(group => [group.id, group.items]))
   const filters = useSearch(findings, finding => [
     finding.recipeId, finding.recipeType, finding.resultItem, finding.hardcodedItem, finding.suggestedTag, finding.reason,
@@ -216,7 +219,13 @@ export function RecipeTable({ findings, groups, showTechnical, overrides, setOve
             const equivalents = groupItems.get(finding.duplicateGroupId ?? '')
             return <SelectableRow key={finding.id} id={finding.id} disabled={disabled}
               label={`Let ${recipe} use alternatives to ${ingredient}`} {...selection}>
-              <td><strong>{recipe}</strong> only accepts {ingredient} for this ingredient
+              <td><RecipePreview hoverWithin="tr" recipe={recipes.get(finding.recipeId) ?? {
+                type: finding.recipeType, resultItem: finding.resultItem, resultCount: finding.resultCount,
+                ingredients: fallbackIngredients([finding.hardcodedItem]),
+              }}>
+                <span className="item-name"><ItemIcon decorative id={finding.resultItem} /><strong>{recipe}</strong></span>
+              </RecipePreview>
+                <div className="reason">Requires {ingredient}</div>
                 {!disabled && <div className="reason"><span aria-hidden="true">→ </span>Let it accept {equivalents
                   ? `equivalent items from ${[...new Set(equivalents.map(item => modName(item.modId)))].join(' and ')}`
                   : `any ${groupName(finding.suggestedTag)}`}</div>}
@@ -264,6 +273,7 @@ export function DuplicateTable({ groups, showTechnical, editedTags, setTag, ...s
                 {showTechnical && group.sharedTags.length > 0 && <div className="subtle block">Shared: {group.sharedTags.join(', ')}</div>}
               </td>
               <td><ul className="item-list">{group.items.map(item => <li key={item.id}>
+                <ItemIcon decorative id={item.id} label={item.displayName} />
                 <span><strong>{item.displayName}</strong>{showTechnical && <code className="subtle block">{item.id}</code>}</span>
                 <Mod id={item.modId} />
               </li>)}</ul></td>
@@ -293,7 +303,7 @@ export function CoverageTable({ matrix, showTechnical }: { matrix: WoodMatrix; s
           <thead><tr><th scope="col">Wood set</th>{matrix.decorMods.map(mod => <th scope="col" key={mod.modId}>{mod.name}</th>)}</tr></thead>
           <tbody>
             {matrix.decorMods.length > 0 && matrix.woodSets.map(wood => <tr key={wood.woodId}>
-              <th scope="row"><strong>{wood.name}</strong>{showTechnical && <code className="subtle block">{wood.plankId}</code>}</th>
+              <th scope="row"><span className="item-name"><ItemIcon decorative id={wood.plankId} /><strong>{wood.name}</strong></span>{showTechnical && <code className="subtle block">{wood.plankId}</code>}</th>
               {matrix.decorMods.map(mod => {
                 const variants = matrix.coverage[wood.woodId]?.[mod.modId] ?? 0
                 return <td key={mod.modId}><span className={variants > 0 ? 'chip covered' : 'chip gap'}>
@@ -324,6 +334,7 @@ export function CollisionTable({ findings, selected, clearRemovals, chooseRecipe
   chooseRecipe: (keep: string, disable: string) => void
   showTechnical: boolean
 }) {
+  const { recipes } = useContext(RecipeAssets)
   const [query, setQuery] = useState('')
   const needle = query.trim().toLowerCase()
   const visible = findings.filter(finding => [finding.recipeA, finding.recipeB, finding.resultA,
@@ -345,12 +356,18 @@ export function CollisionTable({ findings, selected, clearRemovals, chooseRecipe
           {visible.map(finding => {
             const a = displayName(finding.resultA)
             const b = displayName(finding.resultB)
+            const sharedIds = finding.conflictingInput.match(/#?[a-z0-9_.-]+:[a-z0-9_./-]+/g) ?? []
+            const ingredients = fallbackIngredients(sharedIds)
             return <tr key={finding.id}>
               {([
-                ['A', finding.recipeA, a, finding.modA, 'B', finding.recipeB, b],
-                ['B', finding.recipeB, b, finding.modB, 'A', finding.recipeA, a],
-              ] as const).map(([side, keep, name, mod, otherSide, disable, otherName]) => <td key={side}>
-                <div className="item-name">{name} <Mod id={mod} /></div>
+                ['A', finding.recipeA, a, finding.modA, 'B', finding.recipeB, b, finding.resultA],
+                ['B', finding.recipeB, b, finding.modB, 'A', finding.recipeA, a, finding.resultB],
+              ] as const).map(([side, keep, name, mod, otherSide, disable, otherName, resultItem]) => <td key={side}>
+                <RecipePreview hoverWithin="td" recipe={recipes.get(keep) ?? {
+                  type: finding.recipeType, resultItem, resultCount: 1, ingredients,
+                }}>
+                  <span className="item-name"><ItemIcon decorative id={resultItem} />{name} <Mod id={mod} /></span>
+                </RecipePreview>
                 {showTechnical && <code className="subtle block">{keep}</code>}
                 {selected.has(keep) && <div className="subtle block">Queued to disable</div>}
                 <button className="button conflict-choice" type="button"
@@ -358,7 +375,8 @@ export function CollisionTable({ findings, selected, clearRemovals, chooseRecipe
                   aria-pressed={!selected.has(keep) && selected.has(disable)}
                   onClick={() => chooseRecipe(keep, disable)}>Keep {side} / Disable {otherSide}</button>
               </td>)}
-              <td>{sharedInput(finding.conflictingInput)}
+              <td><div className="item-name">{sharedIds.map((id, index) => <ItemIcon key={index} id={id} />)}</div>
+                {sharedInput(finding.conflictingInput)}
                 {showTechnical && <div className="reason"><code>{finding.conflictingInput}</code><br />{finding.reason}</div>}
               </td>
             </tr>

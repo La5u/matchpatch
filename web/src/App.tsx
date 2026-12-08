@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import { applyRemote, changeAppliedState, checkPlan, connect, fetchSnapshot, fetchState, previewRemote } from './api'
 import { DEMO_REPORT, demoSnapshot } from './demo'
 import { generateOfflinePreview } from './offline'
 import Conversions from './Conversions'
+import { LiveIcons } from './ItemIcon'
+import { RecipeAssets } from './RecipeGrid'
 import ManualFix from './ManualFix'
 import Preview, { downloadGeneratedFiles } from './Preview'
 import type { PreviewState } from './Preview'
@@ -172,8 +174,9 @@ function AuditWorkspace({ report, health, showTechnical }: {
     return () => controller.abort()
   }, [health, stateAttempt])
 
+  const needsSnapshot = tab === 'recipes' || tab === 'collisions' || tab === 'manual'
   useEffect(() => {
-    if (tab !== 'manual' || !health || liveSnapshot) return
+    if (!needsSnapshot || !health || liveSnapshot) return
     const controller = new AbortController()
     setSnapshotError('')
     fetchSnapshot(AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]))
@@ -184,9 +187,13 @@ function AuditWorkspace({ report, health, showTechnical }: {
         if (!controller.signal.aborted) setSnapshotError(error instanceof Error ? error.message : 'Could not load the registry snapshot.')
       })
     return () => controller.abort()
-  }, [tab, health, liveSnapshot, snapshotAttempt])
+  }, [needsSnapshot, health, liveSnapshot, snapshotAttempt])
 
   const snapshot = health ? liveSnapshot : demoSnapshot
+  const recipeAssets = useMemo(() => ({
+    recipes: new Map(snapshot?.recipes.map(recipe => [recipe.id, recipe])),
+    tags: snapshot?.tags ?? {},
+  }), [snapshot])
   const tagItems = new Map<string, Set<string>>()
   function addTagItems(tag: string, ids: string[]) {
     tag = tag.replace(/^#/, '')
@@ -460,25 +467,29 @@ function AuditWorkspace({ report, health, showTechnical }: {
             </div>
             <p>{info.description}</p>
           </div>
-          {tab === 'untagged' && <UntaggedTable findings={report.untaggedLookalikes} showTechnical={showTechnical} {...untagged} />}
-          {tab === 'recipes' && <RecipeTable findings={report.hardcodedRecipes} groups={report.duplicateGroups}
-            showTechnical={showTechnical} {...recipes} overrides={overrides}
-            setOverride={(id, value) => updateField(setOverrides, id, value)} />}
-          {tab === 'collisions' && <CollisionTable findings={report.recipeCollisions ?? []} selected={recipeRemovals}
-            showTechnical={showTechnical} clearRemovals={clearRecipeRemovals} chooseRecipe={chooseConflictRecipe} />}
-          {tab === 'brokenTags' && <BrokenTagTable findings={report.brokenTags ?? []} showTechnical={showTechnical} {...bridges} />}
-          {tab === 'duplicates' && <DuplicateTable groups={report.duplicateGroups} showTechnical={showTechnical} {...duplicates} editedTags={editedTags}
-            setTag={(id, value) => updateField(setEditedTags, id, value)} />}
-          {tab === 'wood' && <CoverageTable matrix={report.woodMatrix} showTechnical={showTechnical} />}
-          {tab === 'conversions' && <Conversions conversions={conversions} onChange={setConversions} demo={!health} showTechnical={showTechnical} />}
-          {tab === 'manual' && (snapshot
-            ? <ManualFix snapshot={snapshot} patch={manualPatch} setPatch={setManualPatch} removedRecipes={recipeRemovals} showTechnical={showTechnical} />
-            : snapshotError
-              ? <div className="manual-form"><p className="error-text" role="alert">{snapshotError}</p>
-                <button className="button" type="button" onClick={() => setSnapshotAttempt(previous => previous + 1)}>
-                  Retry snapshot
-                </button></div>
-              : <p role="status">Loading the modpack snapshot…</p>)}
+          <LiveIcons.Provider value={Boolean(health)}>
+            <RecipeAssets.Provider value={recipeAssets}>
+              {tab === 'untagged' && <UntaggedTable findings={report.untaggedLookalikes} showTechnical={showTechnical} {...untagged} />}
+              {tab === 'recipes' && <RecipeTable findings={report.hardcodedRecipes} groups={report.duplicateGroups}
+                showTechnical={showTechnical} {...recipes} overrides={overrides}
+                setOverride={(id, value) => updateField(setOverrides, id, value)} />}
+              {tab === 'collisions' && <CollisionTable findings={report.recipeCollisions ?? []} selected={recipeRemovals}
+                showTechnical={showTechnical} clearRemovals={clearRecipeRemovals} chooseRecipe={chooseConflictRecipe} />}
+              {tab === 'brokenTags' && <BrokenTagTable findings={report.brokenTags ?? []} showTechnical={showTechnical} {...bridges} />}
+              {tab === 'duplicates' && <DuplicateTable groups={report.duplicateGroups} showTechnical={showTechnical} {...duplicates} editedTags={editedTags}
+                setTag={(id, value) => updateField(setEditedTags, id, value)} />}
+              {tab === 'wood' && <CoverageTable matrix={report.woodMatrix} showTechnical={showTechnical} />}
+              {tab === 'conversions' && <Conversions conversions={conversions} onChange={setConversions} demo={!health} showTechnical={showTechnical} />}
+              {tab === 'manual' && (snapshot
+                ? <ManualFix snapshot={snapshot} patch={manualPatch} setPatch={setManualPatch} removedRecipes={recipeRemovals} showTechnical={showTechnical} />
+                : snapshotError
+                  ? <div className="manual-form"><p className="error-text" role="alert">{snapshotError}</p>
+                    <button className="button" type="button" onClick={() => setSnapshotAttempt(previous => previous + 1)}>
+                      Retry snapshot
+                    </button></div>
+                  : <p role="status">Loading the modpack snapshot…</p>)}
+            </RecipeAssets.Provider>
+          </LiveIcons.Provider>
         </section>
       </main>
       <footer className="export-panel" aria-label="Export and apply">
@@ -564,8 +575,10 @@ export default function App() {
       </span>}
       {connection.mode !== 'loading' && connection.report && <Metrics report={connection.report} />}
       <label className="technical-toggle">
-        <input type="checkbox" role="switch" checked={showTechnical} onChange={event => setShowTechnical(event.target.checked)} />
-        Show technical details
+        <input type="checkbox" role="switch" aria-label="Show technical details" checked={showTechnical}
+          onChange={event => setShowTechnical(event.target.checked)} />
+        <span className="technical-label">Show technical details</span>
+        <span className="technical-label-short" aria-hidden="true">Details</span>
       </label>
     </header>
     {connection.mode === 'loading' ? <main className="connection-message"><p role="status">Loading modpack audit…</p></main>

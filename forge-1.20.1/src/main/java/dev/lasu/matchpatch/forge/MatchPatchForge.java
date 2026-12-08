@@ -4,21 +4,26 @@ import com.mojang.logging.LogUtils;
 import dev.lasu.matchpatch.core.analyze.Summary;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import dev.lasu.matchpatch.core.server.CompatHttpServer;
+import dev.lasu.matchpatch.core.server.JarIconExtractor;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
 import net.minecraftforge.fml.IExtensionPoint;
+import net.minecraftforge.fml.ModList;
 import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.network.NetworkConstants;
 import org.slf4j.Logger;
 
 import java.io.IOException;
+import java.nio.file.Path;
+import java.util.function.Function;
 
 @Mod("matchpatch")
 public final class MatchPatchForge {
@@ -52,7 +57,10 @@ public final class MatchPatchForge {
         try {
             if (httpServer == null) {
                 RegistrySnapshot liveSnapshot = ForgeRegistryExtractor.extract(source.getServer());
-                httpServer = new CompatHttpServer(liveSnapshot, ForgePackApplier.create(source.getServer(), liveSnapshot));
+                httpServer = new CompatHttpServer(liveSnapshot, ForgePackApplier.create(source.getServer(), liveSnapshot),
+                        new JarIconExtractor(ModList.get().getModFiles().stream()
+                                .<Function<String, Path>>map(file -> file.getFile()::findResource)
+                                .toList(), MinecraftServer.class));
                 try {
                     httpServer.start();
                 } catch (RuntimeException e) {

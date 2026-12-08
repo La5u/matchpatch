@@ -71,8 +71,9 @@ export const DEMO_RECIPES = {
     result: { item: 'bakery:cornbread', count: 2 },
   },
   'farmersdelight:flint_knife': {
-    type: 'minecraft:crafting_shapeless',
-    ingredients: [item('minecraft:flint'), item('minecraft:stick')],
+    type: 'minecraft:crafting_shaped',
+    pattern: [' F', 'S '],
+    key: { F: item('minecraft:flint'), S: item('minecraft:stick') },
     result: { item: 'farmersdelight:flint_knife', count: 1 },
   },
   'toughasnails:purified_water_bottle': {

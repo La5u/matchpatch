@@ -82,6 +82,48 @@ class CompatHttpServerTest {
     }
 
     @Test
+    void servesItemIconsAndReturnsNotFoundWhenUnavailable() throws Exception {
+        byte[] png = java.util.Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAen63NgAAAAASUVORK5CYII=");
+        assertEquals(404, get("/api/icon/test/fish/cod").statusCode());
+
+        try (var icons = new CompatHttpServer(DemoSnapshotFactory.create(), null, 0,
+                id -> id.equals("test:fish/cod") ? png : null)) {
+            port = icons.start();
+            var response = client.send(HttpRequest.newBuilder(
+                    URI.create("http://127.0.0.1:" + port + "/api/icon/test/fish/cod")).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, response.statusCode());
+            assertEquals("image/png", response.headers().firstValue("Content-Type").orElseThrow());
+            assertEquals("public, max-age=3600", response.headers().firstValue("Cache-Control").orElseThrow());
+            assertArrayEquals(png, response.body());
+            assertEquals(404, get("/api/icon/test/missing").statusCode());
+            assertEquals(404, get("/api/icon/test/fish/%2e%2e/cod").statusCode());
+            assertEquals(405, post("/api/icon/test/fish/cod", "").statusCode());
+        }
+    }
+
+    @Test
+    void extractsInheritedAndDirectTextures(@TempDir Path assets) throws IOException {
+        var itemModels = Files.createDirectories(assets.resolve("assets/test/models/item"));
+        var blockModels = Files.createDirectories(assets.resolve("assets/test/models/block"));
+        var textures = Files.createDirectories(assets.resolve("assets/other/textures/block"));
+        Files.writeString(itemModels.resolve("chair.json"),
+                """
+                {"parent":"test:block/chair","textures":{"wood":"other:block/planks"}}
+                """);
+        Files.writeString(blockModels.resolve("chair.json"), """
+                {"textures":{"side":"#wood"}}
+                """);
+        byte[] png = {1, 2, 3};
+        Files.write(textures.resolve("planks.png"), png);
+        var icons = new JarIconExtractor(List.of(assets::resolve), getClass());
+        assertArrayEquals(png, icons.apply("test:chair"));
+        assertArrayEquals(png, icons.apply("other:planks"));
+        assertNull(icons.apply("other:missing"));
+    }
+
+    @Test
     void previewsBothFormatsAndInvokesApplyCallback() throws Exception {
         JsonObject files = json(post("/api/preview/datapack", PLAN), 200).getAsJsonObject("files");
         assertTrue(files.has("pack.mcmeta"));

@@ -25,11 +25,13 @@ import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 public final class CompatHttpServer implements AutoCloseable {
     public static final int PREFERRED_PORT = 18472;
 
+    private static final String ICON_ROUTE = "/api/icon/";
     private static final String WEB_ROOT = "/assets/matchpatch/web/";
     private static final int MAX_REQUEST_BYTES = 4 * 1024 * 1024;
     private static final Gson JSON = new GsonBuilder()
@@ -40,6 +42,7 @@ public final class CompatHttpServer implements AutoCloseable {
 
     private volatile View view;
     private final PackApplier applier;
+    private final Function<String, byte[]> iconProvider;
     private final ReentrantLock applyLock = new ReentrantLock();
     private final HttpServer server;
     private final ExecutorService executor;
@@ -52,8 +55,19 @@ public final class CompatHttpServer implements AutoCloseable {
 
     public CompatHttpServer(RegistrySnapshot snapshot, PackApplier applier, int preferredPort)
             throws IOException {
+        this(snapshot, applier, preferredPort, null);
+    }
+
+    public CompatHttpServer(RegistrySnapshot snapshot, PackApplier applier,
+                            Function<String, byte[]> iconProvider) throws IOException {
+        this(snapshot, applier, PREFERRED_PORT, iconProvider);
+    }
+
+    public CompatHttpServer(RegistrySnapshot snapshot, PackApplier applier, int preferredPort,
+                            Function<String, byte[]> iconProvider) throws IOException {
         this.view = new View(Objects.requireNonNull(snapshot, "snapshot"), GapAnalyzer.analyze(snapshot));
         this.applier = applier;
+        this.iconProvider = iconProvider;
         this.server = bind(preferredPort);
         this.executor = Executors.newFixedThreadPool(4);
         server.setExecutor(executor);
@@ -119,7 +133,9 @@ public final class CompatHttpServer implements AutoCloseable {
     private void handle(HttpExchange exchange) throws IOException {
         try {
             String path = exchange.getRequestURI().getPath();
-            if (path.equals("/api") || path.startsWith("/api/")) {
+            if (path.startsWith(ICON_ROUTE)) {
+                serveIcon(exchange, path.substring(ICON_ROUTE.length()));
+            } else if (path.equals("/api") || path.startsWith("/api/")) {
                 handleApi(exchange, path);
             } else {
                 serveStatic(exchange, path);
@@ -131,6 +147,26 @@ public final class CompatHttpServer implements AutoCloseable {
         } finally {
             exchange.close();
         }
+    }
+
+    private void serveIcon(HttpExchange exchange, String assetPath) throws IOException {
+        if (!"GET".equals(exchange.getRequestMethod())) {
+            methodNotAllowed(exchange, "GET");
+            return;
+        }
+        int slash = assetPath.indexOf('/');
+        String itemId = slash < 0 || assetPath.indexOf(':') >= 0 ? ""
+                : assetPath.substring(0, slash) + ":" + assetPath.substring(slash + 1);
+        byte[] png = iconProvider != null && JarIconExtractor.isResourceId(itemId)
+                ? iconProvider.apply(itemId) : null;
+        if (png == null || png.length == 0) {
+            error(exchange, 404, "Icon not found");
+            return;
+        }
+        exchange.getResponseHeaders().set("Content-Type", "image/png");
+        exchange.getResponseHeaders().set("Cache-Control", "public, max-age=3600");
+        exchange.sendResponseHeaders(200, png.length);
+        exchange.getResponseBody().write(png);
     }
 
     private void handleApi(HttpExchange exchange, String path) throws IOException {

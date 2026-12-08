@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import ItemIcon from './ItemIcon'
 import { displayName, isPositiveInteger, isResourceId } from './Triage'
 import type { PatchPlan } from './types'
 
@@ -62,13 +63,15 @@ export default function Conversions({ conversions, onChange, demo, showTechnical
       </div>
       <div className="conversion-fields">
         <label>Input item
-          <span className="item-input"><span>1×</span><input type="text" value={input} spellCheck={false} required
+          <span className="item-input">{isResourceId(input.trim()) && <ItemIcon id={input.trim()} />}<span>1×</span><input type="text" value={input} spellCheck={false} required
             placeholder="aquaculture:muskellunge" onChange={event => setInput(event.target.value)} /></span>
         </label>
         <span className="conversion-arrow" aria-hidden="true">→</span>
         <label>Output item
-          <input type="text" value={output} spellCheck={false} required placeholder="farmersdelight:cod_slice"
-            onChange={event => setOutput(event.target.value)} />
+          <span className="item-input">{isResourceId(output.trim()) && <ItemIcon id={output.trim()} />}
+            <input type="text" value={output} spellCheck={false} required placeholder="farmersdelight:cod_slice"
+              onChange={event => setOutput(event.target.value)} />
+          </span>
         </label>
         <label>Makes
           <input className="count-input" type="number" value={count} min="1" max="2147483647" step="1" required
@@ -86,8 +89,10 @@ export default function Conversions({ conversions, onChange, demo, showTechnical
         <table className="conversion-table">
           <thead><tr><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Actions</th></tr></thead>
           <tbody>{conversions.map(conversion => <tr key={conversion.id}>
-            <td>1× {showTechnical ? <code>{conversion.inputItem}</code> : displayName(conversion.inputItem)}</td>
-            <td>{conversion.outputCount}× {showTechnical ? <code>{conversion.outputItem}</code> : displayName(conversion.outputItem)}</td>
+            <td><span className="item-name"><ItemIcon id={conversion.inputItem} count={1} />
+              {showTechnical ? <code>{conversion.inputItem}</code> : displayName(conversion.inputItem)}</span></td>
+            <td><span className="item-name"><ItemIcon id={conversion.outputItem} count={conversion.outputCount} />
+              {showTechnical ? <code>{conversion.outputItem}</code> : displayName(conversion.outputItem)}</span></td>
             <td><div className="inline-actions">
               <button className="text-button" type="button" onClick={() => {
                 setEditing(conversion.id)

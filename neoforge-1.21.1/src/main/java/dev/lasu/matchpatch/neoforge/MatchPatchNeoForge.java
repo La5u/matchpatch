@@ -4,12 +4,14 @@ import com.mojang.logging.LogUtils;
 import dev.lasu.matchpatch.core.analyze.Summary;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import dev.lasu.matchpatch.core.server.CompatHttpServer;
+import dev.lasu.matchpatch.core.server.JarIconExtractor;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
+import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
@@ -17,6 +19,8 @@ import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import org.slf4j.Logger;
 
 import java.io.IOException;
+import java.nio.file.Path;
+import java.util.function.Function;
 
 @Mod("matchpatch")
 public final class MatchPatchNeoForge {
@@ -48,7 +52,10 @@ public final class MatchPatchNeoForge {
             MinecraftServer minecraft = source.getServer();
             if (active == null) {
                 RegistrySnapshot snapshot = NeoForgeRegistryExtractor.extract(minecraft);
-                CompatHttpServer http = new CompatHttpServer(snapshot, NeoForgePackApplier.create(minecraft, snapshot));
+                CompatHttpServer http = new CompatHttpServer(snapshot, NeoForgePackApplier.create(minecraft, snapshot),
+                        new JarIconExtractor(ModList.get().getModFiles().stream()
+                                .<Function<String, Path>>map(file -> file.getFile()::findResource)
+                                .toList(), MinecraftServer.class));
                 try {
                     http.start();
                 } catch (RuntimeException e) {
