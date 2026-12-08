@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { applyRemote, changeAppliedState, checkPlan, connect, fetchSnapshot, fetchState, previewRemote } from './api'
 import { DEMO_REPORT, demoSnapshot } from './demo'
@@ -20,7 +20,7 @@ const panels = [
   { id: 'collisions', title: 'Conflicts', description: 'Choose which recipe to keep when the same ingredients make different items.' },
   { id: 'brokenTags', title: 'Broken Groups', description: 'Help recipes find ingredients from matching groups.' },
   { id: 'duplicates', title: 'Duplicates', description: 'Let recipes use equivalent items from different mods.' },
-  { id: 'wood', title: 'Wood Report', description: 'Read-only: which wood types each furniture mod supports.' },
+  { id: 'wood', title: 'Wood Furniture', description: 'See wood coverage and queue furniture recipe fixes.' },
   { id: 'conversions', title: 'Conversions', description: 'Create a crafting recipe that turns one item into another.' },
   { id: 'manual', title: 'Manual Fix', description: 'Change ingredient groups or disable individual recipes.' },
 ] as const
@@ -31,6 +31,49 @@ const panelGroups = [
 ]
 
 type Tab = typeof panels[number]['id']
+type Theme = 'light' | 'dark'
+type HeaderControls = {
+  showTechnical: boolean
+  setShowTechnical: (value: boolean) => void
+  theme: Theme
+  toggleTheme: () => void
+}
+type WoodPatch = { plankId: string | null; rewrites: PatchPlan['recipeRewrites'] }
+type WoodQueue = ReadonlyMap<string, WoodPatch>
+type WoodSet = AuditReport['woodMatrix']['woodSets'][number]
+const OAK_PLANKS = 'minecraft:oak_planks'
+const SPRUCE_PLANKS = 'minecraft:spruce_planks'
+const OAK_LOG = 'minecraft:oak_log'
+const PLANKS = 'minecraft:planks'
+const LOGS = 'minecraft:logs'
+
+function findWoodRewrites(snapshot: RegistrySnapshot | null, matrix: AuditReport['woodMatrix'], applied: PatchPlan | null | undefined) {
+  const decorMods = new Set(matrix.decorMods.map(mod => mod.modId))
+  const previous = new Map((applied?.recipeRewrites ?? []).map(rewrite => [`${rewrite.recipeId} ${rewrite.fromItem}`, rewrite.toTag]))
+  const byMod = new Map<string, PatchPlan['recipeRewrites']>()
+  for (const recipe of snapshot?.recipes ?? []) {
+    if (!decorMods.has(recipe.modId) || recipe.rewritable === false || !recipe.rawJson) continue
+    const candidates = byMod.get(recipe.modId) ?? []
+    for (const fromItem of [OAK_PLANKS, SPRUCE_PLANKS, OAK_LOG]) {
+      const toTag = fromItem === OAK_LOG ? LOGS : PLANKS
+      // Reloaded recipes may already use the tag from our applied patch.
+      if (previous.get(`${recipe.id} ${fromItem}`) === toTag ||
+        recipe.ingredients.some(ingredient => ingredient.kind === 'item' && ingredient.value === fromItem)) {
+        candidates.push({ recipeId: recipe.id, fromItem, toTag, outputCountOverride: null })
+      }
+    }
+    if (candidates.length) byMod.set(recipe.modId, candidates)
+  }
+  for (const [modId, candidates] of byMod) {
+    // Use one base wood per mod so oak and spruce variants don't end up with the same recipe.
+    const base = [OAK_PLANKS, SPRUCE_PLANKS, OAK_LOG].find(item => candidates.some(rewrite => rewrite.fromItem === item))
+    const recipes = new Set(candidates.filter(rewrite => rewrite.fromItem === base).map(rewrite => rewrite.recipeId))
+    byMod.set(modId, candidates.filter(rewrite => recipes.has(rewrite.recipeId) &&
+      (rewrite.fromItem === base || rewrite.fromItem === OAK_LOG)))
+  }
+  return byMod
+}
+
 type Connection =
   | { mode: 'loading' }
   | { mode: 'demo'; report: AuditReport }
@@ -55,11 +98,9 @@ function updateField(setter: Dispatch<SetStateAction<Record<string, string>>>, k
   setter(previous => ({ ...previous, [key]: value }))
 }
 
-function TopBar({ report, demo, showTechnical, setShowTechnical, children }: {
+function TopBar({ report, demo, showTechnical, setShowTechnical, theme, toggleTheme, children }: HeaderControls & {
   report?: AuditReport | null
   demo?: boolean
-  showTechnical: boolean
-  setShowTechnical: (value: boolean) => void
   children?: ReactNode
 }) {
   const summary = report?.summary
@@ -77,6 +118,8 @@ function TopBar({ report, demo, showTechnical, setShowTechnical, children }: {
       {children}
       <button type="button" className={`text-button${showTechnical ? ' on' : ''}`} aria-pressed={showTechnical}
         title="Show technical details" onClick={() => setShowTechnical(!showTechnical)}>[Tech]</button>
+      <button type="button" className="text-button theme-toggle" onClick={toggleTheme}
+        title={`Switch to ${theme === 'light' ? 'dark' : 'light'} mode`}>{theme === 'light' ? '[Dark]' : '[Light]'}</button>
     </div>
   </header>
 }
@@ -101,12 +144,11 @@ function CollisionWarning({ findings, onDisable, showTechnical }: {
   </section>
 }
 
-function AuditWorkspace({ report, health, showTechnical, setShowTechnical }: {
+function AuditWorkspace({ report, health, ...headerControls }: HeaderControls & {
   report: AuditReport
   health?: HealthResponse
-  showTechnical: boolean
-  setShowTechnical: (value: boolean) => void
 }) {
+  const { showTechnical } = headerControls
   const [tab, setTab] = useState<Tab>('untagged')
   const untagged = useSelection()
   const recipes = useSelection()
@@ -117,6 +159,7 @@ function AuditWorkspace({ report, health, showTechnical, setShowTechnical }: {
   const [editedTags, setEditedTags] = useState<Record<string, string>>({})
   const [conversions, setConversions] = useState<PatchPlan['customConversions']>([])
   const [manualPatch, setManualPatch] = useState<ManualPatch>({ tagAdditions: [], recipeRewrites: [], recipeRemovals: [] })
+  const [woodQueue, setWoodQueue] = useState<WoodQueue>(new Map())
   const [liveSnapshot, setLiveSnapshot] = useState<RegistrySnapshot | null>(null)
   const [snapshotError, setSnapshotError] = useState('')
   const [snapshotAttempt, setSnapshotAttempt] = useState(0)
@@ -124,7 +167,9 @@ function AuditWorkspace({ report, health, showTechnical, setShowTechnical }: {
   const [target, setTarget] = useState('')
   const [applied, setApplied] = useState<ApplyState | null>(null)
   // Demo mode keeps its own apply history so Apply → Undo → Revert all is testable without Minecraft.
-  const [demoHistory, setDemoHistory] = useState<PatchPlan[]>([])
+  const [demoHistory, setDemoHistory] = useState<{
+    plan: PatchPlan; basePlan: PatchPlan; woodQueue: WoodQueue; format: ExportFormat
+  }[]>([])
   const [stateError, setStateError] = useState('')
   const [stateAttempt, setStateAttempt] = useState(0)
   const [preview, setPreview] = useState<PreviewState | null>(null)
@@ -132,8 +177,8 @@ function AuditWorkspace({ report, health, showTechnical, setShowTechnical }: {
   const [applying, setApplying] = useState(false)
   const [applyStatus, setApplyStatus] = useState<{ text: string; error: boolean; issues?: string[] } | null>(null)
 
-  function hydrate(state: ApplyState) {
-    const saved = state.plan
+  function hydrate(state: ApplyState, saved = state.plan, savedWoodQueue: WoodQueue = new Map()) {
+    setWoodQueue(savedWoodQueue)
     const savedTags = new Map((saved?.tagAdditions ?? []).map(({ tag, items }) =>
       [tag.replace(/^#/, ''), new Set(items)],
     ))
@@ -194,7 +239,7 @@ function AuditWorkspace({ report, health, showTechnical, setShowTechnical }: {
     return () => controller.abort()
   }, [health, stateAttempt])
 
-  const needsSnapshot = tab === 'recipes' || tab === 'collisions' || tab === 'manual'
+  const needsSnapshot = tab === 'recipes' || tab === 'collisions' || tab === 'manual' || tab === 'wood'
   useEffect(() => {
     if (!needsSnapshot || !health || liveSnapshot) return
     const controller = new AbortController()
@@ -210,6 +255,8 @@ function AuditWorkspace({ report, health, showTechnical, setShowTechnical }: {
   }, [needsSnapshot, health, liveSnapshot, snapshotAttempt])
 
   const snapshot = health ? liveSnapshot : demoSnapshot
+  const woodRewrites = useMemo(() => findWoodRewrites(snapshot, report.woodMatrix, applied?.plan),
+    [snapshot, report.woodMatrix, applied?.plan])
   const recipeAssets = useMemo(() => ({
     recipes: new Map(snapshot?.recipes.map(recipe => [recipe.id, recipe])),
     tags: snapshot?.tags ?? {},
@@ -279,15 +326,42 @@ function AuditWorkspace({ report, health, showTechnical, setShowTechnical }: {
       rewrite.outputCountOverride = override ? Number(override) : null
     }
   }
-  const recipeRewrites = [...rewrites.values()]
-  const plan: PatchPlan = {
+  const tagAdditions = () => [...tagItems].map(([tag, items]) => ({ tag, items: [...items] }))
+  const basePlan: PatchPlan = {
     mcVersion: report.mcVersion,
     loader: report.loader,
     packName: PACK_NAME,
-    tagAdditions: [...tagItems].map(([tag, items]) => ({ tag, items: [...items] })),
-    recipeRewrites,
+    tagAdditions: tagAdditions(),
+    recipeRewrites: [...rewrites.values()],
     recipeRemovals: [...recipeRemovals],
     customConversions: conversions,
+  }
+  for (const patch of woodQueue.values()) {
+    if (patch.plankId) addTagItems(PLANKS, [patch.plankId])
+    for (const rewrite of patch.rewrites) {
+      if (recipeRemovals.has(rewrite.recipeId)) continue
+      const key = `${rewrite.recipeId} ${rewrite.fromItem}`
+      rewrites.set(key, { ...rewrite, outputCountOverride: rewrites.get(key)?.outputCountOverride ?? null })
+    }
+  }
+  const recipeRewrites = [...rewrites.values()]
+  const plan: PatchPlan = { ...basePlan, tagAdditions: tagAdditions(), recipeRewrites }
+
+  function toggleWoodGap(wood: WoodSet, modId: string) {
+    const key = `${wood.woodId} ${modId}`
+    const candidates = woodRewrites.get(modId)
+    const alreadyTagged = snapshot?.tags[PLANKS]?.includes(wood.plankId)
+    const taggedByPatch = applied?.plan?.tagAdditions.some(({ tag, items }) =>
+      tag.replace(/^#/, '') === PLANKS && items.includes(wood.plankId))
+    setWoodQueue(previous => {
+      const next = new Map(previous)
+      if (next.has(key)) next.delete(key)
+      else if (candidates?.length) next.set(key, {
+        plankId: alreadyTagged && !taggedByPatch ? null : wood.plankId,
+        rewrites: candidates,
+      })
+      return next
+    })
   }
 
   const additions = plan.tagAdditions.reduce((count, addition) => count + addition.items.length, 0)
@@ -405,15 +479,18 @@ function AuditWorkspace({ report, health, showTechnical, setShowTechnical }: {
     setEditedTags({})
     setConversions([])
     setManualPatch({ tagAdditions: [], recipeRewrites: [], recipeRemovals: [] })
+    setWoodQueue(new Map())
   }
 
   function applyDemo(action: 'apply' | 'undo' | 'reset') {
-    const history = action === 'apply' ? [...demoHistory, plan] : action === 'undo' ? demoHistory.slice(0, -1) : []
+    const history = action === 'apply' ? [...demoHistory, { plan, basePlan, woodQueue, format }]
+      : action === 'undo' ? demoHistory.slice(0, -1) : []
     setDemoHistory(history)
-    const state: ApplyState = { plan: history.at(-1) ?? null, canUndo: history.length > 0, activeTarget: 'world',
-      format: 'datapack', kubejsInstalled: false, availableTargets: [] }
+    const previous = history.at(-1)
+    const state: ApplyState = { plan: previous?.plan ?? null, canUndo: history.length > 0, activeTarget: 'world',
+      format: previous?.format ?? null, kubejsInstalled: false, availableTargets: [] }
     if (action === 'apply') setApplied(state)
-    else hydrate(state)
+    else hydrate(state, previous?.basePlan, previous?.woodQueue)
     setApplyStatus({ error: false, text: action === 'apply' ? `Applied ${total} ${total === 1 ? 'fix' : 'fixes'} to the sample pack.`
       : action === 'undo' ? 'Undid the last apply.' : 'Reverted every applied fix.' })
   }
@@ -455,7 +532,7 @@ function AuditWorkspace({ report, health, showTechnical, setShowTechnical }: {
 
   const appliedCount = applied?.plan ? applied.plan.tagAdditions.reduce((count, addition) => count + addition.items.length, 0)
     + applied.plan.recipeRewrites.length + applied.plan.recipeRemovals.length + applied.plan.customConversions.length : 0
-  const topBar = <TopBar report={report} demo={!health} showTechnical={showTechnical} setShowTechnical={setShowTechnical}>
+  const topBar = <TopBar report={report} demo={!health} {...headerControls}>
     {appliedCount > 0 && <span className="muted">{appliedCount} applied</span>}
     <button className="text-button" type="button" onClick={() => void apply('undo')}
       disabled={applying || !applied?.canUndo} title="Restore the state before the last apply">Undo</button>
@@ -511,7 +588,15 @@ function AuditWorkspace({ report, health, showTechnical, setShowTechnical }: {
               {tab === 'brokenTags' && <BrokenTagTable findings={report.brokenTags ?? []} showTechnical={showTechnical} {...bridges} />}
               {tab === 'duplicates' && <DuplicateTable groups={report.duplicateGroups} showTechnical={showTechnical} {...duplicates} editedTags={editedTags}
                 setTag={(id, value) => updateField(setEditedTags, id, value)} />}
-              {tab === 'wood' && <CoverageTable matrix={report.woodMatrix} showTechnical={showTechnical} />}
+              {tab === 'wood' && <>
+                <CoverageTable matrix={report.woodMatrix} showTechnical={showTechnical}
+                  recipeDataReady={Boolean(snapshot)}
+                  canQueue={modId => woodRewrites.get(modId)?.some(rewrite => !recipeRemovals.has(rewrite.recipeId)) ?? false}
+                  isQueued={(woodId, modId) => woodQueue.has(`${woodId} ${modId}`)} onToggle={toggleWoodGap} />
+                {!snapshot && (snapshotError ? <p className="matrix-note" role="alert">{snapshotError}{' '}
+                  <button className="text-button" type="button" onClick={() => setSnapshotAttempt(value => value + 1)}>Retry</button>
+                </p> : <p className="matrix-note" role="status">Loading furniture recipes…</p>)}
+              </>}
               {tab === 'conversions' && <Conversions conversions={conversions} onChange={setConversions} demo={!health} showTechnical={showTechnical} />}
               {tab === 'manual' && (snapshot
                 ? <ManualFix snapshot={snapshot} patch={manualPatch} setPatch={setManualPatch} removedRecipes={recipeRemovals} showTechnical={showTechnical} />
@@ -578,6 +663,14 @@ export default function App() {
   const [connection, setConnection] = useState<Connection>({ mode: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [showTechnical, setShowTechnical] = useState(false)
+  const [theme, setTheme] = useState<Theme>(() => localStorage.getItem('matchpatch-theme') === 'dark' ? 'dark' : 'light')
+  const headerControls = { showTechnical, setShowTechnical, theme,
+    toggleTheme: () => setTheme(previous => previous === 'light' ? 'dark' : 'light') }
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem('matchpatch-theme', theme)
+  }, [theme])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -588,9 +681,9 @@ export default function App() {
     return () => controller.abort()
   }, [attempt])
 
-  const bar = <TopBar showTechnical={showTechnical} setShowTechnical={setShowTechnical} />
+  const bar = <TopBar {...headerControls} />
   if (connection.mode === 'loading') return <>{bar}<main className="connection-message"><p role="status">Loading modpack audit…</p></main></>
-  if (connection.report) return <AuditWorkspace report={connection.report} showTechnical={showTechnical} setShowTechnical={setShowTechnical}
+  if (connection.report) return <AuditWorkspace report={connection.report} {...headerControls}
     health={connection.mode === 'live' ? connection.health : undefined} />
   return <>{bar}<main className="connection-message">
     <h2>Modpack audit unavailable</h2><p role="alert">{connection.mode === 'live' && connection.error}</p>

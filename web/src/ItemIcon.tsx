@@ -4,8 +4,8 @@ import { displayName } from './names'
 
 export const LiveIcons = createContext(false)
 
-export default function ItemIcon({ id, count, label, decorative = false }: {
-  id?: string; count?: number; label?: string; decorative?: boolean
+export default function ItemIcon({ id, count, countPrefix = '', label, decorative = false }: {
+  id?: string; count?: number; countPrefix?: string; label?: string; decorative?: boolean
 }) {
   const live = useContext(LiveIcons)
   const [failedSrc, setFailedSrc] = useState('')
@@ -21,6 +21,6 @@ export default function ItemIcon({ id, count, label, decorative = false }: {
       : sprite.length > 0 && <svg viewBox="0 0 16 16" shapeRendering="crispEdges" aria-hidden="true">
         {sprite.map(([fill, d], index) => <path key={index} fill={fill} d={d} />)}
       </svg>}
-    {count !== undefined && <span className="slot-count" aria-hidden="true">{count}</span>}
+    {count !== undefined && <span className="slot-count" aria-hidden="true">{countPrefix}{count}</span>}
   </span>
 }

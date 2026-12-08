@@ -78,14 +78,14 @@ function slotsFor(recipe: Recipe) {
   }
 }
 
-function Ingredient({ value }: { value: Slot }) {
+function Ingredient({ value, inline = false }: { value: Slot; inline?: boolean }) {
   const { tags } = useContext(RecipeAssets)
   if (!value) return <ItemIcon />
   const id = value.options[0]
   const label = value.options.map(option => option.startsWith('#')
     ? `${displayName(option)} (#${option.slice(1)})` : displayName(option)).join(' / ')
   const item = id.startsWith('#') ? tags[id.slice(1)]?.[0] ?? id : id
-  return <ItemIcon id={item} label={label} count={value.count} />
+  return <ItemIcon id={item} label={label} count={value.count} countPrefix={inline ? '×' : ''} />
 }
 
 function Arrow() {
@@ -122,8 +122,16 @@ export function RecipePreview({ recipe, children, hoverWithin }: {
   const trigger = useRef<HTMLSpanElement>(null)
   const [position, setPosition] = useState<{ left: number; top: number; above: boolean } | null>(null)
   const data = useMemo(() => slotsFor(recipe), [recipe])
-  const ingredients = data.inputs.filter(value => value !== null)
-  const limit = 3
+  const stacked = new Map<string, { options: string[]; count: number }>()
+  for (const value of data.inputs) {
+    if (!value) continue
+    const key = [...new Set(value.options)].sort().join(' ')
+    const previous = stacked.get(key)
+    const count = (previous?.count ?? 0) + (value.count ?? 1)
+    stacked.set(key, { options: previous?.options ?? value.options, count })
+  }
+  const ingredients = [...stacked]
+  const limit = 5
 
   function open() {
     const rect = trigger.current?.getBoundingClientRect()
@@ -179,9 +187,9 @@ export function RecipePreview({ recipe, children, hoverWithin }: {
     }}>
     {children}
     <span className="recipe-strip">
-      {ingredients.slice(0, limit).map((value, index) => <Fragment key={index}>
+      {ingredients.slice(0, limit).map(([key, value], index) => <Fragment key={key}>
         {index > 0 && <span aria-hidden="true">+</span>}
-        <Ingredient value={value} />
+        <Ingredient value={value.count === 1 ? { options: value.options } : value} inline />
       </Fragment>)}
       {ingredients.length > limit && <span className="recipe-more">+{ingredients.length - limit}</span>}
       <Arrow />

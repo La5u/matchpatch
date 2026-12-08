@@ -276,7 +276,14 @@ export function DuplicateTable({ groups, showTechnical, editedTags, setTag, ...s
   </div>
 }
 
-export function CoverageTable({ matrix, showTechnical }: { matrix: WoodMatrix; showTechnical: boolean }) {
+export function CoverageTable({ matrix, showTechnical, recipeDataReady, canQueue, isQueued, onToggle }: {
+  matrix: WoodMatrix
+  showTechnical: boolean
+  recipeDataReady: boolean
+  canQueue: (modId: string) => boolean
+  isQueued: (woodId: string, modId: string) => boolean
+  onToggle: (wood: WoodMatrix['woodSets'][number], modId: string) => void
+}) {
   return <>
     <div className="table-card">
       <div className="table-scroll">
@@ -287,8 +294,16 @@ export function CoverageTable({ matrix, showTechnical }: { matrix: WoodMatrix; s
               <th scope="row"><span className="item-name"><ItemIcon decorative id={wood.plankId} /><strong>{wood.name}</strong></span>{showTechnical && <code className="subtle block">{wood.plankId}</code>}</th>
               {matrix.decorMods.map(mod => {
                 const variants = matrix.coverage[wood.woodId]?.[mod.modId] ?? 0
-                return <td key={mod.modId} className={variants > 0 ? undefined : 'gap'}>
-                  {variants > 0 ? variants : 'gap'}
+                if (variants > 0) return <td key={mod.modId}>{variants}</td>
+                const queued = isQueued(wood.woodId, mod.modId)
+                const disabled = !queued && !canQueue(mod.modId)
+                return <td key={mod.modId} className="gap">
+                  <button type="button" className="gap-button" aria-pressed={queued} disabled={disabled}
+                    aria-label={`${wood.name} × ${mod.name} gap`}
+                    title={disabled && recipeDataReady ? 'No matching furniture recipes to patch.' : undefined}
+                    onClick={() => onToggle(wood, mod.modId)}>
+                    {queued ? '✓ queued' : 'gap'}
+                  </button>
                 </td>
               })}
             </tr>)}
@@ -298,10 +313,9 @@ export function CoverageTable({ matrix, showTechnical }: { matrix: WoodMatrix; s
         </table>
       </div>
     </div>
-    <p className="matrix-note">Fill gaps: <a href="https://www.curseforge.com/minecraft/mc-mods/every-compat" target="_blank" rel="noreferrer">Every Compat</a>
-      {' '}adds missing wood variants; <a href="https://www.curseforge.com/minecraft/mc-mods/framedblocks" target="_blank" rel="noreferrer">FramedBlocks</a>
-      {' '}offers shapes in any wood.
-    </p>
+    <p className="matrix-note">Clicking a gap lets that wood's planks craft the decor mod's base furniture recipes
+      {' '}(for custom-textured wood variants, also install <a href="https://www.curseforge.com/minecraft/mc-mods/every-compat"
+        target="_blank" rel="noreferrer">Every Compat</a>).</p>
   </>
 }
 

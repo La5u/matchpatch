@@ -12,6 +12,7 @@ export const DEMO_MODS = [
   { modId: 'bakery', name: "Let's Do Bakery", version: '1.1.15' },
   { modId: 'biomesoplenty', name: "Biomes O' Plenty", version: '18.0.0' },
   { modId: 'mcw_furniture', name: "Macaw's Furniture", version: '3.3.0' },
+  { modId: 'another_furniture', name: 'Another Furniture', version: '3.0.1' },
   { modId: 'origins', name: 'Origins', version: '1.10.0' },
   { modId: 'toughasnails', name: 'Tough As Nails', version: '9.2.0' },
 ]
@@ -81,6 +82,18 @@ export const DEMO_RECIPES = {
     ingredient: item('toughasnails:dirty_water_bottle'),
     result: { item: 'toughasnails:purified_water_bottle', count: 1 },
     cookingtime: 200,
+  },
+  'mcw_furniture:oak_coffee_table': {
+    type: 'minecraft:crafting_shaped',
+    pattern: ['PPP', 'L L'],
+    key: { P: item('minecraft:oak_planks'), L: item('minecraft:oak_log') },
+    result: { item: 'mcw_furniture:oak_coffee_table', count: 1 },
+  },
+  'another_furniture:oak_chair': {
+    type: 'minecraft:crafting_shaped',
+    pattern: ['P  ', 'PPP', 'S S'],
+    key: { P: item('minecraft:oak_planks'), S: item('minecraft:stick') },
+    result: { item: 'another_furniture:oak_chair', count: 1 },
   },
 }
 
@@ -184,6 +197,10 @@ const woods: [string, string, number][] = [
   ['biomesoplenty:redwood', 'Redwood', 6],
   ['biomesoplenty:willow', 'Willow', 0],
 ]
+const woodCoverage = Object.fromEntries(woods.map(([woodId, , count]) => [woodId, {
+  mcw_furniture: count,
+  another_furniture: woodId.startsWith('minecraft:') ? 6 : 0,
+}]))
 
 const recipeCollisions: AuditReport['recipeCollisions'] = [{
   id: 'collision:farmersdelight:salmon_roll|tide:salmon_snack',
@@ -220,7 +237,7 @@ export const DEMO_REPORT: AuditReport = {
     untaggedCount: untaggedLookalikes.length,
     hardcodedRecipeCount: hardcodedRecipes.length,
     duplicateGroupCount: duplicateGroups.length,
-    woodGapCount: woods.filter(([, , count]) => count === 0).length,
+    woodGapCount: Object.values(woodCoverage).flatMap(Object.values).filter(count => count === 0).length,
     healthScore: 74,
     collisionCount: recipeCollisions.length,
     brokenTagCount: brokenTags.length,
@@ -237,8 +254,8 @@ export const DEMO_REPORT: AuditReport = {
       name,
       plankId: `${woodId}_planks`,
     })),
-    decorMods: [{ modId: 'mcw_furniture', name: "Macaw's Furniture" }],
-    coverage: Object.fromEntries(woods.map(([woodId, , count]) => [woodId, { mcw_furniture: count }])),
+    decorMods: DEMO_MODS.filter(({ modId }) => modId === 'mcw_furniture' || modId === 'another_furniture'),
+    coverage: woodCoverage,
   },
 }
 
@@ -263,7 +280,8 @@ const demoRecipes: SnapshotRecipe[] = Object.entries(DEMO_RECIPES).map(([id, rec
 
 const demoTags: RegistrySnapshot['tags'] = {
   'minecraft:fishes': ['minecraft:cod', 'minecraft:salmon', ...fish.map(([id]) => id)],
-  'minecraft:planks': DEMO_REPORT.woodMatrix.woodSets.map(wood => wood.plankId),
+  'minecraft:planks': woods.filter(([woodId]) => woodId !== 'biomesoplenty:mahogany').map(([woodId]) => `${woodId}_planks`),
+  'minecraft:logs': ['minecraft:oak_log', 'biomesoplenty:mahogany_log'],
   [fishTag]: ['minecraft:cod', 'minecraft:salmon'],
   [flourTag]: ['farmersdelight:wheat_flour'],
   [cornTag]: ['farmersdelight:corn'],
@@ -279,6 +297,7 @@ const demoTags: RegistrySnapshot['tags'] = {
 
 const demoItemIds = new Set([
   ...Object.values(demoTags).flat(),
+  ...DEMO_REPORT.woodMatrix.woodSets.map(wood => wood.plankId),
   ...duplicateGroups.flatMap(group => group.items.map(({ id }) => id)),
   ...demoRecipes.flatMap(recipe => [recipe.resultItem, ...recipe.ingredients
     .filter(ingredient => ingredient.kind === 'item').map(ingredient => ingredient.value)]),
