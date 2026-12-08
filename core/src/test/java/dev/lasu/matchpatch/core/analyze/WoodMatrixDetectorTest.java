@@ -132,6 +132,22 @@ class WoodMatrixDetectorTest {
         assertEquals(0, result.coverage().get("otherwoods:mahogany").get("another_furniture"));
     }
 
+    @Test
+    void creditsEveryCompat29MacawsFurniturePrefixToMcwFurnitures() {
+        var items = List.of(
+                block("biomesoplenty:mahogany_planks", "Mahogany Planks"),
+                block("minecraft:oak_planks", "Oak Planks"),
+                block("everycomp:mcfur/biomesoplenty/mahogany_chair", "Mahogany Chair"),
+                block("everycomp:mcfur/minecraft/oak_chair", "Oak Chair"));
+        var mods = List.of(new ModInfo("mcwfurnitures", "Macaw's Furniture", "1"));
+        var result = WoodMatrixDetector.detect(
+                new RegistrySnapshot("1.20.1", "forge", "forge", "", mods, items,
+                        Map.of("minecraft:planks", List.of("biomesoplenty:mahogany_planks", "minecraft:oak_planks")),
+                        List.of()));
+        assertEquals(List.of(new WoodMatrix.DecorMod("mcwfurnitures", "Macaw's Furniture")), result.decorMods());
+        assertEquals(1, result.coverage().get("biomesoplenty:mahogany").get("mcwfurnitures"));
+    }
+
     @ParameterizedTest
     @CsvSource({
             "db, column, decorative_blocks", "db, beam, decorative_blocks", "db, palisade, decorative_blocks",
@@ -141,6 +157,8 @@ class WoodMatrixDetectorTest {
             "mcd, door, mcwdoors", "mcw, window, mcwwindows", "mcb, bridge, mcwbridges",
             "sd, drawers, storagedrawers", "sup, counter, supplementaries", "ap, board_window, architects_palette",
             "tw, shutters, twigs", "c, table, create", "cf, drawers, refurbished_furniture",
+            "mcfur, chair, mcwfurnitures", "mcfur, desk, mcwfurnitures",
+            "mct, trapdoor, mcwtrpdoors", "mcfn, fence, mcwfences",
             "custom_decor, columns, custom_decor", "unknown, beam, everycomp"
     })
     void recognizesFurnitureTokensAndResolvesModuleAliases(String module, String furniture, String target) {

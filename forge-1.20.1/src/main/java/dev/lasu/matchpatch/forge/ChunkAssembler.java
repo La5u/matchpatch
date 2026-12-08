@@ -20,7 +20,7 @@ public final class ChunkAssembler {
     }
 
     /** Returns the complete payload, or null while chunks are missing. */
-    public byte[] accept(ForgeNetwork.Chunk chunk) {
+    public synchronized byte[] accept(ForgeNetwork.Chunk chunk) {
         if (chunk.index() == 0) {
             clear();
             transferId = chunk.transferId();
@@ -41,7 +41,8 @@ public final class ChunkAssembler {
         return result;
     }
 
-    private void clear() {
+    /** Drops a half-received transfer, e.g. when the connection closes. */
+    public synchronized void clear() {
         chunks.clear();
         total = 0;
         bytes = 0;

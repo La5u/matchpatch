@@ -5,6 +5,7 @@ import dev.lasu.matchpatch.core.analyze.DuplicateGroup;
 import dev.lasu.matchpatch.core.analyze.HardcodedRecipeFinding;
 import dev.lasu.matchpatch.core.analyze.RecipeCollisionFinding;
 import dev.lasu.matchpatch.core.analyze.WoodMatrix;
+import dev.lasu.matchpatch.core.config.AlmostUnifiedConfig;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionResponse;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionType;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.OpenUiPayload;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 public final class MatchPatchScreen extends Screen {
     private static final ResourceLocation STONE = new ResourceLocation("textures/block/deepslate.png");
@@ -52,6 +54,12 @@ public final class MatchPatchScreen extends Screen {
     private static final int NATIVE = 0xFF3C7D3C;
     private static final int GENERATED = 0xFF3A62A8;
     private static final int MISSING = 0xFF7D3030;
+
+    private static final String EC_DISABLE_WARNING = "Disabled EC entries hide from tabs & recipes on restart";
+    private static final String DEDICATED_WARNING =
+            "Dedicated server: copy config/ changes to clients before restarting or clients will be kicked.";
+    private static final Set<String> COOKING_TYPES =
+            Set.of("smelting", "smoking", "blasting", "campfire_cooking");
 
     private enum Tab { ITEMS, RECIPES, CONFLICTS, WOOD, DRAFT }
 
@@ -142,7 +150,12 @@ public final class MatchPatchScreen extends Screen {
     void onResponse(ActionResponse response) {
         ActionType action = pending;
         pending = null;
-        restartRequired |= response.restartRequired();
+        if (response.ok() && (action == ActionType.UNDO || action == ActionType.RESET)) {
+            // The server compares the companion configs with the ones this game loaded.
+            restartRequired = response.restartRequired();
+        } else {
+            restartRequired |= response.restartRequired();
+        }
         say(response.message(), response.ok() ? GREEN : RED);
         if (response.refreshedPayload() != null) {
             use(response.refreshedPayload());
@@ -169,6 +182,7 @@ public final class MatchPatchScreen extends Screen {
             return;
         }
         try {
+            ClientPacketHandler.expect(this);
             ForgeNetwork.sendAction(staged.request(type, projectName));
             pending = type;
             say(switch (type) {
@@ -176,6 +190,7 @@ public final class MatchPatchScreen extends Screen {
                 default -> "Waiting for the server...";
             }, GRAY);
         } catch (IllegalArgumentException e) {
+            ClientPacketHandler.expect(null);
             say(e.getMessage(), RED);
         }
         updateButtons();
@@ -306,14 +321,13 @@ public final class MatchPatchScreen extends Screen {
         serverButtons.add(button(Component.literal("Import Project"), sideX + half, y, sideWidth - half,
                 () -> send(ActionType.IMPORT_PROJECT)));
         y += 19;
-        serverButtons.add(button(Component.literal("Save Draft"), sideX, y, half - 1, () -> send(ActionType.SAVE_DRAFT)));
-        serverButtons.add(button(Component.literal("Clear Draft"), sideX + half, y, sideWidth - half,
-                () -> send(ActionType.CLEAR_DRAFT)));
+        // Save Draft and Undo live in the bottom bar.
+        serverButtons.add(button(Component.literal("Clear Draft"), sideX, y, sideWidth, () -> send(ActionType.CLEAR_DRAFT)));
         y += 19;
-        int applyWidth = sideWidth - 2 * 48;
+        int resetWidth = Math.max(52, sideWidth / 3);
+        int applyWidth = sideWidth - resetWidth;
         serverButtons.add(button(Component.literal("Apply & Reload"), sideX, y, applyWidth - 1, () -> send(ActionType.APPLY)));
-        serverButtons.add(button(Component.literal("Undo"), sideX + applyWidth, y, 47, () -> send(ActionType.UNDO)));
-        resetButton = button(Component.empty(), sideX + applyWidth + 48, y, 48, () -> {
+        resetButton = button(Component.empty(), sideX + applyWidth, y, resetWidth, () -> {
             if (resetArmed) {
                 resetArmed = false;
                 send(ActionType.RESET);
@@ -431,7 +445,7 @@ public final class MatchPatchScreen extends Screen {
     private void filterEntries() {
         var rows = new ArrayList<EntryRow>();
         payload.everyCompat().entries().forEach((mod, names) -> {
-            if (selectedDecor == null || selectedDecor.equals(mod)) {
+            if (selectedDecor == null || selectedDecor.equals(WoodOrigins.decorMod(mod))) {
                 rows.add(new EntryRow(mod, null));
                 names.keySet().forEach(name -> rows.add(new EntryRow(mod, name)));
             }
@@ -603,10 +617,14 @@ public final class MatchPatchScreen extends Screen {
             }
             return;
         }
-        if (selectedConflict instanceof GroupRow group && payload.almostUnified().installed()) {
+        if (selectedConflict instanceof GroupRow group && unifiable(group.group())) {
             var item = groupList.rowAt(mouseX, mouseY);
             if (item != null && !item.modId().equals(staged.preferredMod(group.group()))) {
-                edit(() -> staged.prefer(group.group(), item.modId()));
+                edit(() -> {
+                    if (!staged.prefer(group.group(), item.modId())) {
+                        say("minecraft always stays first in Almost Unified, so the vanilla item still wins here.", GOLD);
+                    }
+                });
             }
         }
     }
@@ -855,6 +873,9 @@ public final class MatchPatchScreen extends Screen {
         int x = sideX + (sideWidth - RECIPE_WIDTH) / 2;
         graphics.fill(x, y, x + RECIPE_WIDTH, y + RECIPE_HEIGHT, 0xFFC6C6C6);
         bevel(graphics, x, y, RECIPE_WIDTH, RECIPE_HEIGHT, 1, WHITE, 0xFF555555);
+        if (singleInput(grid)) {
+            return renderSingleInput(graphics, grid, recipe, finding, x, y, mouseX, mouseY);
+        }
         // The grid, arrow and result slot of the vanilla crafting table.
         graphics.blit(CRAFTING, x + 5, y + 5, 29, 16, 116, 54);
         for (int slot = 0; slot < 9; slot++) {
@@ -885,6 +906,55 @@ public final class MatchPatchScreen extends Screen {
                     : lines("Was " + items.name(original), "Accepts " + replacement));
         }
         slotItem(graphics, items.cycle(List.of(grid.outputItemId())), grid.outputCount(), x + 100, y + 24,
+                mouseX, mouseY, List.of());
+        return y + RECIPE_HEIGHT + 4;
+    }
+
+    /** Cooking recipes, and other one-input non-crafting recipes, have no 3x3 grid. */
+    private static boolean singleInput(RecipeGridInfo grid) {
+        String type = WoodOrigins.path(String.valueOf(grid.recipeType()));
+        if (COOKING_TYPES.contains(type)) {
+            return true;
+        }
+        long filled = grid.slots3x3().stream().filter(slot -> !slot.isEmpty()).count();
+        return !grid.shaped() && filled == 1 && !type.startsWith("crafting");
+    }
+
+    /** Draws a furnace-style layout: one input slot, the arrow and the result slot, under the recipe type. */
+    private int renderSingleInput(GuiGraphics graphics, RecipeGridInfo grid, String recipe, HardcodedRecipeFinding finding,
+                                  int x, int y, int mouseX, int mouseY) {
+        String type = WoodOrigins.path(String.valueOf(grid.recipeType()));
+        String label = type.isEmpty() ? "Recipe" : Character.toUpperCase(type.charAt(0)) + type.substring(1).replace('_', ' ');
+        graphics.drawString(font, label, x + (RECIPE_WIDTH - font.width(label)) / 2, y + 4, 0xFF404040, false);
+        // Pieces of the vanilla crafting table texture: one slot, the arrow and the big result slot.
+        graphics.blit(CRAFTING, x + 20, y + 25, 29, 16, 18, 18);
+        graphics.blit(CRAFTING, x + 46, y + 23, 84, 32, 34, 22);
+        graphics.blit(CRAFTING, x + 84, y + 21, 119, 30, 26, 26);
+        List<String> candidates = grid.slots3x3().stream().filter(slot -> !slot.isEmpty()).findFirst().orElse(List.of());
+        if (!candidates.isEmpty()) {
+            String original = null;
+            String replacement = null;
+            for (String candidate : candidates) {
+                String tag = finding != null && candidate.equals(finding.hardcodedItem()) ? finding.suggestedTag()
+                        : staged.replacement(recipe, candidate);
+                if (tag != null) {
+                    original = candidate;
+                    replacement = "#" + StagedChanges.plainTag(tag);
+                    break;
+                }
+            }
+            int slotX = x + 21;
+            int slotY = y + 26;
+            if (replacement != null) {
+                graphics.fill(slotX, slotY, slotX + 16, slotY + 16, 0xFF6FA84F);
+                graphics.renderOutline(slotX - 1, slotY - 1, 18, 18, GOLD);
+            }
+            List<String> shown = replacement == null ? candidates : List.of(replacement);
+            slotItem(graphics, items.cycle(shown), 1, slotX, slotY, mouseX, mouseY, replacement == null
+                    ? lines(candidates.stream().filter(value -> value.startsWith("#")).toArray(String[]::new))
+                    : lines("Was " + items.name(original), "Accepts " + replacement));
+        }
+        slotItem(graphics, items.cycle(List.of(grid.outputItemId())), grid.outputCount(), x + 89, y + 26,
                 mouseX, mouseY, List.of());
         return y + RECIPE_HEIGHT + 4;
     }
@@ -955,13 +1025,15 @@ public final class MatchPatchScreen extends Screen {
     }
 
     private void renderGroup(GuiGraphics graphics, DuplicateGroup group, int mouseX, int mouseY) {
-        boolean installed = payload.almostUnified().installed();
+        boolean auInstalled = payload.almostUnified().installed();
+        boolean installed = unifiable(group);
         String preferred = installed ? staged.preferredMod(group) : null;
         int y = top + 19;
-        text(graphics, "Almost Unified: " + (installed ? "installed" : "not installed"), sideX, y, sideWidth,
-                installed ? GREEN : RED);
+        text(graphics, "Almost Unified: " + (auInstalled ? "installed" : "not installed"), sideX, y, sideWidth,
+                auInstalled ? GREEN : RED);
         wrapped(graphics, installed ? "Click the mod whose item recipes should make."
-                : "Install it to pick one mod's item.", sideX, y + LINE, sideWidth, y + 33, GRAY);
+                : auInstalled ? "Almost Unified ignores this tag." : "Install it to pick one mod's item.",
+                sideX, y + LINE, sideWidth, y + 33, GRAY);
         groupList.render(graphics, mouseX, mouseY, (item, x, rowY, width, hovered) -> {
             ItemStack stack = items.cycle(List.of(item.id()));
             graphics.renderItem(stack, x + 2, rowY + 3);
@@ -970,16 +1042,28 @@ public final class MatchPatchScreen extends Screen {
                 graphics.fill(x + 21, rowY + 2, x + width - 2, rowY + ROW - 2, current ? 0xFF2F5F2F : 0xFF5A5A5A);
                 bevel(graphics, x + 21, rowY + 2, width - 23, ROW - 4, 1, current ? 0xFF1C1C1C : 0xFF9A9A9A,
                         current ? 0xFF5F9F5F : 0xFF2A2A2A);
-                text(graphics, (current ? "Preferred: " : "Prefer ") + item.modId(), x + 25, rowY + 7, width - 30, WHITE);
+                text(graphics, (current ? "Using " : "Prefer ") + compactMod(item.modId()), x + 25, rowY + 7, width - 30, WHITE);
             } else {
                 text(graphics, items.name(item.id()), x + 22, rowY + 2, width - 24, WHITE);
                 text(graphics, item.modId(), x + 22, rowY + 12, width - 24, GRAY);
             }
             if (hovered) {
                 hoverStack = stack;
-                if (installed) hoverText = lines("This order applies to every item both mods share.");
+                if (installed) hoverText = lines((item.modId().equals(preferred) ? "Preferred: " : "Prefer ") + item.modId(),
+                        "This order applies to every item both mods share.");
             }
         });
+    }
+
+    /** Almost Unified only unifies material tags, so furniture duplicates like #forge:acacia_chair get no button. */
+    private boolean unifiable(DuplicateGroup group) {
+        return payload.almostUnified().installed() && AlmostUnifiedConfig.isUnifiableTag(group.suggestedTag());
+    }
+
+    /** Drops common decor prefixes and separators so the mod name fits the button. */
+    private static String compactMod(String modId) {
+        String name = modId.startsWith("mcw") && modId.length() > 3 ? modId.substring(3) : modId;
+        return name.replace('_', ' ');
     }
 
     private void renderWood(GuiGraphics graphics, int mouseX, int mouseY) {
@@ -990,10 +1074,17 @@ public final class MatchPatchScreen extends Screen {
         boolean installed = payload.everyCompat().installed();
         int statusX = left + WOOD_LABEL + 4;
         int statusWidth = contentWidth - WOOD_LABEL - 78;
-        text(graphics, installed ? "Every Compat installed. Restart MC to generate blocks."
-                : "Every Compat not installed. Install it to fill the gaps.", statusX, top + 3, statusWidth, installed ? GREEN : RED);
+        List<String> warnings = companionWarnings();
+        if (!warnings.isEmpty()) {
+            text(graphics, String.join(" ", warnings), statusX, top + 3, statusWidth,
+                    GOLD);
+        } else {
+            text(graphics, installed ? "Every Compat installed. Enabled entries generate blocks after a restart."
+                    : "Every Compat not installed. Install it to fill the gaps.", statusX, top + 3, statusWidth, installed ? GREEN : RED);
+        }
         if (inside(mouseX, mouseY, statusX, top, statusWidth, 14)) {
-            hoverText = lines(installed ? "Click a wood row or a block type to turn it on or off, then restart Minecraft."
+            hoverText = !warnings.isEmpty() ? lines(warnings.toArray(String[]::new))
+                    : lines(installed ? "Click a wood row or a block type to turn it on or off, then restart Minecraft."
                     : "Every Compat makes furniture for modded wood types.");
         }
         legend(graphics, matrix);
@@ -1049,7 +1140,8 @@ public final class MatchPatchScreen extends Screen {
         if (hovered && mouseX < x + WOOD_LABEL) {
             hoverStack = stack;
             hoverText = lines(!payload.everyCompat().installed() ? null : !toggle ? "Every Compat does not generate vanilla wood."
-                    : enabled ? "Click to stop Every Compat from using this wood." : "Click to let Every Compat use this wood.");
+                    : enabled ? "Click to stop Every Compat from using this wood. Its blocks leave tabs & recipes on restart."
+                    : "Click to let Every Compat use this wood.");
         }
         for (int column = 0; column < columns; column++) {
             var decor = matrix.decorMods().get(woodColumn + column);
@@ -1070,7 +1162,7 @@ public final class MatchPatchScreen extends Screen {
     private void renderEntries(GuiGraphics graphics, int mouseX, int mouseY, boolean installed) {
         int x = entryList.x();
         int width = left + contentWidth - x;
-        text(graphics, "Every Compat blocks", x, top + 22, width, WHITE);
+        text(graphics, "EC blocks", x, top + 22, width, WHITE);
         text(graphics, selectedDecor == null ? "All mods" : selectedDecor, x, top + 32, width, GRAY);
         entryList.render(graphics, mouseX, mouseY, (row, rowX, y, rowWidth, hovered) -> {
             int indent = row.name() == null ? 2 : 8;
@@ -1078,7 +1170,8 @@ public final class MatchPatchScreen extends Screen {
             text(graphics, row.name() == null ? row.mod() : row.name(), rowX + indent + 13, y + 3, rowWidth - indent - 15,
                     row.name() == null ? AQUA : staged.entryStaged(row.mod(), row.name()) ? GOLD : WHITE);
             if (hovered) {
-                hoverText = lines(row.name() == null ? "Toggle every block from " + row.mod() : row.mod() + ":" + row.name());
+                hoverText = lines(row.name() == null ? "Toggle every block from " + row.mod() : row.mod() + ":" + row.name(),
+                        installed && entryEnabled(row) ? "Off hides it from tabs & recipes on restart." : null);
             }
         });
         if (entryList.rows().isEmpty()) {
@@ -1127,6 +1220,14 @@ public final class MatchPatchScreen extends Screen {
             }
         }
         y = messageY;
+        for (String warning : companionWarnings()) {
+            if (y + LINE > bottom) break;
+            int warningTop = y;
+            y = wrapped(graphics, warning, sideX, y, sideWidth, bottom, GOLD) + 2;
+            if (inside(mouseX, mouseY, sideX, warningTop, sideWidth, y - warningTop)) {
+                hoverText = lines(warning);
+            }
+        }
         if (restartRequired && y + LINE <= bottom) {
             graphics.fill(sideX, y - 1, sideX + sideWidth, y + LINE, 0xFF6B4A00);
             text(graphics, "Restart Minecraft required", sideX + 2, y, sideWidth - 4, GOLD);
@@ -1144,6 +1245,18 @@ public final class MatchPatchScreen extends Screen {
                 hoverText = lines(warnings.stream().limit(8).toArray(String[]::new));
             }
         }
+    }
+
+    /** Every Compat disables hide blocks from tabs and recipes, and a dedicated server's config/ must reach every client. */
+    private List<String> companionWarnings() {
+        var result = new ArrayList<String>();
+        if (staged.disablesEveryCompat()) {
+            result.add(EC_DISABLE_WARNING);
+        }
+        if (staged.everyCompatCount() + staged.almostUnifiedCount() > 0 && !minecraft.isLocalServer()) {
+            result.add(DEDICATED_WARNING);
+        }
+        return result;
     }
 
     private void renderStatus(GuiGraphics graphics, int mouseX, int mouseY) {

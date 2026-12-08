@@ -107,6 +107,37 @@ class AlmostUnifiedConfigTest {
         }
     }
 
+    @Test
+    void modern121OnlyEverTouchesMaterialsJson() throws Exception {
+        String old = "{\"modPriorities\":[\"old\"]}";
+        write(UNIFY, old);
+        assertEquals(new AlmostUnifiedState(true, false, List.of(), List.of(), List.of()),
+                AlmostUnifiedConfig.read(config, true, true));
+        AlmostUnifiedConfig.applyEdits(config, new AlmostUnifiedEdits(List.of("minecraft", "create"), List.of("c:ores")), true);
+        assertEquals(old, text(UNIFY));
+        assertJson("{\"mod_priorities\":[\"minecraft\",\"create\"],\"ignored_tags\":[\"c:ores\"]}", MATERIALS);
+        assertEquals(List.of("minecraft", "create"), AlmostUnifiedConfig.read(config, true, true).modPriorities());
+
+        // 1.20.1 strictly reads unify.json even when a materials.json is present.
+        assertEquals(List.of("old"), AlmostUnifiedConfig.read(config, true, false).modPriorities());
+        AlmostUnifiedConfig.applyEdits(config, new AlmostUnifiedEdits(List.of("a"), null), false);
+        assertJson("{\"modPriorities\":[\"a\"]}", UNIFY);
+        assertJson("{\"mod_priorities\":[\"minecraft\",\"create\"],\"ignored_tags\":[\"c:ores\"]}", MATERIALS);
+    }
+
+    @Test
+    void preferModNeverOutranksMinecraft() {
+        assertEquals(List.of("minecraft", "create", "thermal", "mekanism"),
+                AlmostUnifiedConfig.preferMod(List.of("minecraft", "thermal", "create", "mekanism"), "create"));
+        assertEquals(List.of("minecraft", "create", "thermal"),
+                AlmostUnifiedConfig.preferMod(List.of("thermal", "create", "minecraft"), "create"));
+        assertEquals(List.of("minecraft", "create"), AlmostUnifiedConfig.preferMod(List.of(), "create"));
+        assertEquals(List.of("minecraft", "thermal"), AlmostUnifiedConfig.preferMod(List.of("thermal", "minecraft"), "minecraft"));
+        var input = List.of("minecraft", "a");
+        AlmostUnifiedConfig.preferMod(input, "b");
+        assertEquals(List.of("minecraft", "a"), input);
+    }
+
     private void apply(List<String> priorities, List<String> tags) throws IOException {
         AlmostUnifiedConfig.applyEdits(config, new AlmostUnifiedEdits(priorities, tags));
     }
@@ -123,5 +154,19 @@ class AlmostUnifiedConfigTest {
 
     private String text(String name) throws IOException {
         return Files.readString(config.resolve(name));
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "forge:ingots/iron, true", "c:ingots/iron, true", "#forge:nuggets/copper, true",
+            "forge:dusts/tin, true", "c:ores/zinc, true", "forge:raw_materials/lead, true",
+            "forge:plates/steel, true", "forge:gears/bronze, true", "forge:rods/iron, true",
+            "forge:wires/copper, true", "c:gems/ruby, true", "forge:storage_blocks/silver, true",
+            "forge:silicon, true", "c:coal, true", "forge:charcoal, true", "forge:sulfur, true",
+            "forge:acacia_chair, false", "forge:chairs/oak, false", "minecraft:planks, false",
+            "forge:ingots, false", "forge:ingots/, false", "mymod:ingots/iron, false", "forge:fish, false"
+    })
+    void recognizesOnlyMaterialTagsAsUnifiable(String tag, boolean expected) {
+        assertEquals(expected, AlmostUnifiedConfig.isUnifiableTag(tag));
     }
 }

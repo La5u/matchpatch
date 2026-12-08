@@ -9,6 +9,8 @@ import dev.lasu.matchpatch.forge.ForgeNetwork;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
+import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
+import net.minecraftforge.common.MinecraftForge;
 import org.slf4j.Logger;
 
 /** Called on the network thread, so large payloads are decoded without freezing the game. */
@@ -17,7 +19,25 @@ public final class ClientPacketHandler {
     private static final ChunkAssembler OPEN = new ChunkAssembler(ForgeNetwork.MAX_CHUNKS, PayloadCodec.MAX_JSON_BYTES);
     private static final ChunkAssembler RESULT = new ChunkAssembler(ForgeNetwork.MAX_CHUNKS, PayloadCodec.MAX_JSON_BYTES);
 
+    /** The screen that sent the request in flight. Only used on the client thread. */
+    private static MatchPatchScreen awaiting;
+
     private ClientPacketHandler() {}
+
+    public static void registerClientEvents() {
+        MinecraftForge.EVENT_BUS.addListener(ClientPacketHandler::onLoggingOut);
+    }
+
+    private static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {
+        OPEN.clear();
+        RESULT.clear();
+        awaiting = null;
+    }
+
+    /** Remembers which screen asked, so that a reply cannot land on a screen that was closed or reopened since. */
+    static void expect(MatchPatchScreen screen) {
+        awaiting = screen;
+    }
 
     public static void open(ForgeNetwork.Chunk chunk) {
         Minecraft minecraft = Minecraft.getInstance();
@@ -48,8 +68,14 @@ public final class ClientPacketHandler {
         ActionResponse result = response;
         Minecraft minecraft = Minecraft.getInstance();
         minecraft.execute(() -> {
+            MatchPatchScreen requester = awaiting;
+            awaiting = null;
             if (minecraft.screen instanceof MatchPatchScreen screen) {
-                screen.onResponse(result);
+                if (screen == requester) {
+                    screen.onResponse(result);
+                } else {
+                    LOGGER.info("Dropped a stale Match & Patch response: {}", result.message());
+                }
             } else {
                 chat(result.message(), result.ok());
             }

@@ -44,10 +44,57 @@ public final class AlmostUnifiedConfig {
         }
     }
 
+    /** Tag folders Almost Unified's default config unifies (forge:/c: ingots/iron etc.). */
+    private static final java.util.Set<String> UNIFIABLE_FOLDERS = java.util.Set.of(
+            "ingots", "nuggets", "dusts", "small_dusts", "tiny_dusts", "ores", "raw_materials", "raw_blocks",
+            "plates", "gears", "rods", "wires", "gems", "storage_blocks", "crushed_ores", "crushed_raw_materials");
+    /** Bare material tags (no folder) that Almost Unified also unifies. */
+    private static final java.util.Set<String> UNIFIABLE_BARE = java.util.Set.of(
+            "silicon", "coal", "charcoal", "sulfur", "saltpeter", "coal_coke", "salt", "bitumen", "cinnabar",
+            "niter", "sawdust", "rubber", "plastic", "silicon_wafers", "fluorite", "apatite");
+
     private AlmostUnifiedConfig() {}
 
+    /**
+     * True only for standard resource/material tags (e.g. {@code forge:ingots/iron}, {@code c:silicon}) that
+     * Almost Unified actually unifies; false for furniture or other tags such as {@code forge:acacia_chair}.
+     */
+    public static boolean isUnifiableTag(String tag) {
+        if (tag == null) {
+            return false;
+        }
+        String id = tag.startsWith("#") ? tag.substring(1) : tag;
+        int colon = id.indexOf(':');
+        if (colon <= 0) {
+            return false;
+        }
+        String namespace = id.substring(0, colon);
+        if (!namespace.equals("forge") && !namespace.equals("c") && !namespace.equals("neoforge")) {
+            return false;
+        }
+        String path = id.substring(colon + 1);
+        int slash = path.indexOf('/');
+        if (slash < 0) {
+            return UNIFIABLE_BARE.contains(path);
+        }
+        String material = path.substring(slash + 1);
+        return UNIFIABLE_FOLDERS.contains(path.substring(0, slash)) && !material.isEmpty() && !material.contains("/");
+    }
+
+    /** Auto-detects the file: materials.json when it exists, otherwise unify.json. Prefer the 3-arg overload. */
     public static AlmostUnifiedState read(Path configDir, boolean installed) throws IOException {
-        String name = fileName(configDir);
+        return read(configDir, installed, fileName(configDir));
+    }
+
+    /**
+     * @param modern121 true on Minecraft 1.21.1, where only {@link #MATERIALS_FILE} is read;
+     *                  false on 1.20.1, where only {@link #UNIFY_FILE} is read.
+     */
+    public static AlmostUnifiedState read(Path configDir, boolean installed, boolean modern121) throws IOException {
+        return read(configDir, installed, modern121 ? MATERIALS_FILE : UNIFY_FILE);
+    }
+
+    private static AlmostUnifiedState read(Path configDir, boolean installed, String name) throws IOException {
         Path file = configDir.resolve(name);
         if (!Files.exists(file)) {
             return new AlmostUnifiedState(installed, false, List.of(), List.of(), List.of());
@@ -58,11 +105,23 @@ public final class AlmostUnifiedConfig {
                 strings(json, Field.IGNORED_TAGS, snakeCase), strings(json, Field.IGNORED_ITEMS, snakeCase));
     }
 
+    /** Auto-detects the file like {@link #read(Path, boolean)}. Prefer the 3-arg overload. */
     public static void applyEdits(Path configDir, AlmostUnifiedEdits edits) throws IOException {
+        applyEdits(configDir, edits, fileName(configDir));
+    }
+
+    /**
+     * @param modern121 true on Minecraft 1.21.1: writes only {@link #MATERIALS_FILE} with snake_case keys
+     *                  and never touches unify.json, which that version ignores.
+     */
+    public static void applyEdits(Path configDir, AlmostUnifiedEdits edits, boolean modern121) throws IOException {
+        applyEdits(configDir, edits, modern121 ? MATERIALS_FILE : UNIFY_FILE);
+    }
+
+    private static void applyEdits(Path configDir, AlmostUnifiedEdits edits, String name) throws IOException {
         if (edits == null || edits.isEmpty()) {
             return;
         }
-        String name = fileName(configDir);
         Path file = configDir.resolve(name);
         boolean exists = Files.exists(file);
         JsonObject json = exists ? load(file) : new JsonObject();
@@ -72,6 +131,23 @@ public final class AlmostUnifiedConfig {
         if (changed) {
             DatapackExporter.writeToDirectory(configDir, Map.of(name, JSON.toJson(json) + "\n"));
         }
+    }
+
+    /**
+     * Returns a copy of {@code currentPriorities} with {@code preferredMod} placed directly after "minecraft".
+     * "minecraft" always leads (it is added when missing), so preferring a mod never replaces vanilla items
+     * pack-wide. A null, blank or "minecraft" mod only enforces that lead.
+     */
+    public static List<String> preferMod(List<String> currentPriorities, String preferredMod) {
+        var result = new ArrayList<String>();
+        result.add("minecraft");
+        if (preferredMod != null && !preferredMod.isBlank() && !"minecraft".equals(preferredMod)) {
+            result.add(preferredMod);
+        }
+        if (currentPriorities != null) {
+            currentPriorities.stream().filter(mod -> mod != null && !result.contains(mod)).forEach(result::add);
+        }
+        return result;
     }
 
     private static String fileName(Path configDir) {

@@ -10,9 +10,11 @@ import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -23,6 +25,7 @@ import java.util.stream.Collectors;
 public final class PersistentPackApplier implements PackApplier {
     public static final String PACK_NAME = "matchpatch_generated";
     private static final String KUBEJS_DATA = "kubejs/data";
+    /** Relative to the world directory (the parent of its datapacks folder), so each world keeps its own history. */
     private static final String STATE_FILE = ".matchpatch/state.json";
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
@@ -44,6 +47,7 @@ public final class PersistentPackApplier implements PackApplier {
 
     private final Path game;
     private final Path worldPack;
+    private final Path stateRoot;
     private final Reload reload;
     private RegistrySnapshot snapshot;
     private Saved saved;
@@ -53,12 +57,49 @@ public final class PersistentPackApplier implements PackApplier {
         this.worldPack = worldDatapacks.toAbsolutePath().normalize().resolve(PACK_NAME);
         this.snapshot = snapshot;
         this.reload = reload;
-        Path stateFile = checkedPath(STATE_FILE);
-        saved = Files.exists(stateFile) ? JSON.fromJson(Files.readString(stateFile), Saved.class) : Saved.of(null, null, false);
-        if (saved == null || saved.writtenFiles() == null
-                || !new LinkedHashSet<>(saved.writtenFiles()).equals(files(saved.active()).keySet())) {
+        Path worldDir = worldDatapacks.toAbsolutePath().normalize().getParent();
+        this.stateRoot = worldDir == null ? this.game : worldDir;
+        Path stateFile = stateRoot.resolve(STATE_FILE);
+        Path legacyFile = checkedPath(STATE_FILE);
+        if (Files.exists(stateFile, LinkOption.NOFOLLOW_LINKS)) {
+            saved = read(stateFile);
+        } else if (!stateFile.equals(legacyFile) && Files.exists(legacyFile, LinkOption.NOFOLLOW_LINKS)) {
+            saved = adoptLegacy(read(legacyFile), legacyFile);
+        } else {
+            saved = Saved.of(null, null, false);
+        }
+    }
+
+    private static Saved read(Path stateFile) throws IOException {
+        Saved state = JSON.fromJson(Files.readString(stateFile), Saved.class);
+        if (state == null || state.writtenFiles() == null
+                || !new LinkedHashSet<>(state.writtenFiles()).equals(files(state.active()).keySet())) {
             throw new IOException("Invalid Match & Patch state in " + stateFile);
         }
+        return state;
+    }
+
+    /**
+     * Older builds kept one instance-wide state file, so any world could delete another world's pack.
+     * Only take it over when its revisions belong to this world (or to a global target), then move it here.
+     */
+    private Saved adoptLegacy(Saved legacy, Path legacyFile) throws IOException {
+        if (!ownedHere(legacy.active())) {
+            return Saved.of(null, null, false);
+        }
+        Saved adopted = ownedHere(legacy.previous()) ? legacy : Saved.of(legacy.active(), null, false);
+        writeState(adopted);
+        Files.deleteIfExists(legacyFile);
+        return adopted;
+    }
+
+    private boolean ownedHere(Revision revision) {
+        return revision == null || !"world".equals(revision.target())
+                || displayPath(worldPack).equals(revision.generatedPack());
+    }
+
+    private void writeState(Saved state) throws IOException {
+        DatapackExporter.writeToDirectory(stateRoot, Map.of(STATE_FILE, JSON.toJson(state)));
     }
 
     @Override
@@ -168,7 +209,43 @@ public final class PersistentPackApplier implements PackApplier {
                 .collect(Collectors.toMap(RecipeInfo::id, recipe -> recipe));
         Revision revision = new Revision(plan, format, target, generatedPack == null ? null : displayPath(generatedPack),
                 files, originals);
+        Revision active = saved.active();
+        boolean sameOutput = active == null ? files.isEmpty()
+                : files.equals(active.files()) && format.equals(active.format()) && target.equals(active.target());
+        if (sameOutput && !onDisk(files)) {
+            // Someone deleted or edited a managed file: rewrite it, but keep the real undo target.
+            return change(Saved.of(revision, saved.previous(), saved.canUndo()), warnings);
+        }
+        if (sameOutput) {
+            // Same bytes on disk: skip the write and /reload, and keep the real undo target.
+            if (active != null && !active.plan().equals(plan)) {
+                Saved next = Saved.of(revision, saved.previous(), saved.canUndo());
+                try {
+                    writeState(next);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e.getMessage(), e);
+                }
+                saved = next;
+            }
+            return new ApplyResult(true, saved.writtenFiles(), false, null, warnings, ApplyResult.NO_CHANGES);
+        }
         return change(Saved.of(revision, saved.active(), true), warnings);
+    }
+
+    /** True when every managed file exists on disk with exactly the generated bytes. */
+    private boolean onDisk(Map<String, String> files) {
+        try {
+            for (var entry : files.entrySet()) {
+                Path path = checkedPath(entry.getKey());
+                if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)
+                        || !Arrays.equals(Files.readAllBytes(path), entry.getValue().getBytes(StandardCharsets.UTF_8))) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     @Override
@@ -212,7 +289,7 @@ public final class PersistentPackApplier implements PackApplier {
             replaceFiles(Set.copyOf(saved.writtenFiles()), after);
             RegistrySnapshot live = reload.reload(packPath(next.active()));
             var verification = next.plan() == null ? null : ApplyVerification.verify(live, next.plan());
-            DatapackExporter.writeToDirectory(game, Map.of(STATE_FILE, JSON.toJson(next)));
+            writeState(next);
             saved = next;
             snapshot = live;
             return new ApplyResult(true, next.writtenFiles(), true, verification, warnings);

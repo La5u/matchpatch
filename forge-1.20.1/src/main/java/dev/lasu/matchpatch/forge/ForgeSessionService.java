@@ -3,10 +3,13 @@ package dev.lasu.matchpatch.forge;
 import com.mojang.logging.LogUtils;
 import dev.lasu.matchpatch.core.analyze.AuditReport;
 import dev.lasu.matchpatch.core.analyze.GapAnalyzer;
+import dev.lasu.matchpatch.core.analyze.PlanCollisionChecker;
+import dev.lasu.matchpatch.core.analyze.RecipeCollisionFinding;
 import dev.lasu.matchpatch.core.analyze.Summary;
 import dev.lasu.matchpatch.core.config.AlmostUnifiedConfig;
 import dev.lasu.matchpatch.core.config.AlmostUnifiedEdits;
 import dev.lasu.matchpatch.core.config.AlmostUnifiedState;
+import dev.lasu.matchpatch.core.config.CompanionConfigBackup;
 import dev.lasu.matchpatch.core.config.EveryCompatConfig;
 import dev.lasu.matchpatch.core.config.EveryCompatEdits;
 import dev.lasu.matchpatch.core.config.EveryCompatState;
@@ -37,7 +40,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
@@ -54,6 +61,8 @@ final class ForgeSessionService {
     private static final String BUSY = "Match & Patch is still working on another request. Try again shortly.";
     /** Only used on the server thread. */
     private static ForgeSessionService instance;
+    /** Companion config bytes as Minecraft loaded them, captured before this JVM first changes them. Worker only. */
+    private static Map<String, Optional<byte[]>> loadedCompanions;
 
     private final MinecraftServer server;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
@@ -275,7 +284,7 @@ final class ForgeSessionService {
         }
         AlmostUnifiedState almostUnified;
         try {
-            almostUnified = AlmostUnifiedConfig.read(config, loaded("almostunified"));
+            almostUnified = AlmostUnifiedConfig.read(config, loaded("almostunified"), false);
         } catch (IOException e) {
             warnings.add(0, "Could not read the Almost Unified config: " + e.getMessage());
             almostUnified = new AlmostUnifiedState(loaded("almostunified"), false, null, null, null);
@@ -317,13 +326,17 @@ final class ForgeSessionService {
                 scan();
                 ApplyResult result = applier.undo();
                 use(applier.refreshedSnapshot());
-                yield refreshed("Undid the last apply. " + describe(result), false);
+                boolean restored = restoreCompanions();
+                yield refreshed((restored ? "Undid the last apply and restored companion configs. "
+                        : "Undid the last apply. ") + describe(result), companionsChanged());
             }
             case RESET -> {
                 scan();
                 ApplyResult result = applier.reset();
                 use(applier.refreshedSnapshot());
-                yield refreshed("Removed every applied fix. " + describe(result), false);
+                boolean restored = restoreCompanions();
+                yield refreshed((restored ? "Removed every applied fix and restored companion configs. "
+                        : "Removed every applied fix. ") + describe(result), companionsChanged());
             }
             case SAVE_COMPANION_CONFIG -> saveCompanionConfig(request);
             case EXPORT_PROJECT -> {
@@ -351,18 +364,21 @@ final class ForgeSessionService {
         }
         scan();
         ApplyState state = applier.state(snapshot);
-        // Applying the active plan again would reload for nothing and use up the undo step.
-        boolean unchanged = plan == null || (state.plan() == null ? isEmpty(plan)
-                : companions && plan.equals(state.plan()) && requested.format().equals(state.format()));
-        if (unchanged && !companions) {
-            throw new IllegalArgumentException("Nothing is staged.");
-        }
         String message = "";
-        if (!unchanged) {
+        if (plan != null && !(state.plan() == null && isEmpty(plan))) {
+            List<RecipeCollisionFinding> collisions = PlanCollisionChecker.check(snapshot, plan);
             ApplyResult result = "kubejs".equals(requested.format()) ? applier.apply("kubejs", plan)
                     : applier.apply("datapack", datapackTarget(state), plan);
-            use(applier.refreshedSnapshot());
-            message = "Applied and reloaded. " + describe(result) + " ";
+            if (result.unchanged()) {
+                // The applier skipped the write and the reload, so the undo step still points at the real previous fix.
+                message = companions ? "" : result.message() + " ";
+            } else {
+                use(applier.refreshedSnapshot());
+                message = "Applied and reloaded. " + describe(result) + " ";
+            }
+            message += describeCollisions(collisions);
+        } else if (!companions) {
+            throw new IllegalArgumentException("Nothing is staged.");
         }
         CompanionResult written = writeCompanions(requested);
         message = (message + written.describe()).strip();
@@ -394,16 +410,61 @@ final class ForgeSessionService {
         return refreshed(written.describe(), true);
     }
 
-    private static CompanionResult writeCompanions(DraftState requested) {
+    /** Puts back the companion configs saved before the last companion edit, if there are any. */
+    private static boolean restoreCompanions() throws IOException {
+        rememberLoadedCompanions();
+        return CompanionConfigBackup.restoreIfPresent(stateDir(), FMLPaths.CONFIGDIR.get(), false);
+    }
+
+    private static Map<String, Optional<byte[]>> readCompanions() throws IOException {
+        Path config = FMLPaths.CONFIGDIR.get();
+        var result = new LinkedHashMap<String, Optional<byte[]>>();
+        for (String name : List.of(EveryCompatConfig.FILE_NAME, AlmostUnifiedConfig.UNIFY_FILE)) {
+            Path file = config.resolve(name);
+            result.put(name, Files.isRegularFile(file) ? Optional.of(Files.readAllBytes(file)) : Optional.empty());
+        }
+        return result;
+    }
+
+    private static void rememberLoadedCompanions() throws IOException {
+        if (loadedCompanions == null) {
+            loadedCompanions = readCompanions();
+        }
+    }
+
+    /** Whether the companion configs on disk differ from the ones this game loaded at startup. */
+    private static boolean companionsChanged() throws IOException {
+        if (loadedCompanions == null) {
+            return false;
+        }
+        Map<String, Optional<byte[]>> now = readCompanions();
+        for (var entry : loadedCompanions.entrySet()) {
+            Optional<byte[]> current = now.get(entry.getKey());
+            if (entry.getValue().isPresent() != current.isPresent()
+                    || entry.getValue().isPresent() && !Arrays.equals(entry.getValue().get(), current.get())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static CompanionResult writeCompanions(DraftState requested) throws IOException {
         var result = new CompanionResult(new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
         Path config = FMLPaths.CONFIGDIR.get();
         EveryCompatEdits everyCompat = requested.everyCompatEdits();
         AlmostUnifiedEdits almostUnified = requested.almostUnifiedEdits();
+        boolean writes = (!everyCompat.isEmpty() && loaded("everycomp"))
+                || (!almostUnified.isEmpty() && loaded("almostunified"));
+        if (writes) {
+            // Undo and Reset restore these exact bytes.
+            rememberLoadedCompanions();
+            CompanionConfigBackup.snapshotBeforeEdit(stateDir(), config, false);
+        }
         if (!everyCompat.isEmpty()) {
             write("Every Compat", "everycomp", result, () -> EveryCompatConfig.applyEdits(config, everyCompat));
         }
         if (!almostUnified.isEmpty()) {
-            write("Almost Unified", "almostunified", result, () -> AlmostUnifiedConfig.applyEdits(config, almostUnified));
+            write("Almost Unified", "almostunified", result, () -> AlmostUnifiedConfig.applyEdits(config, almostUnified, false));
         }
         return result;
     }
@@ -492,7 +553,16 @@ final class ForgeSessionService {
             if (!counts.isEmpty()) {
                 text.append("Confirmed ").append(String.join(", ", counts)).append('.');
             }
-            issues.addAll(check.unconfirmed());
+        }
+        if (check != null && !check.unconfirmed().isEmpty()) {
+            check.unconfirmed().forEach(issue -> LOGGER.warn("Match & Patch apply: {}", issue));
+            text.append(" WARNING: Minecraft discarded ").append(check.unconfirmed().size())
+                    .append(" applied edit(s), check for a conflicting datapack or mod: ")
+                    .append(String.join("; ", check.unconfirmed().subList(0, Math.min(SHOWN_ISSUES, check.unconfirmed().size()))));
+            if (check.unconfirmed().size() > SHOWN_ISSUES) {
+                text.append("; and ").append(check.unconfirmed().size() - SHOWN_ISSUES).append(" more in the server log");
+            }
+            text.append('.');
         }
         if (!issues.isEmpty()) {
             issues.forEach(issue -> LOGGER.warn("Match & Patch apply: {}", issue));
@@ -503,6 +573,19 @@ final class ForgeSessionService {
             text.append('.');
         }
         return text.toString();
+    }
+
+    private static String describeCollisions(List<RecipeCollisionFinding> collisions) {
+        if (collisions.isEmpty()) {
+            return "";
+        }
+        collisions.forEach(finding -> LOGGER.warn("Match & Patch apply creates a recipe conflict: {} vs {} ({})",
+                finding.recipeA(), finding.recipeB(), finding.reason()));
+        var shown = collisions.stream().limit(SHOWN_ISSUES)
+                .map(finding -> finding.recipeA() + " vs " + finding.recipeB()).toList();
+        return "WARNING: this plan creates " + collisions.size() + " new recipe conflict(s): " + String.join("; ", shown)
+                + (collisions.size() > SHOWN_ISSUES ? "; and " + (collisions.size() - SHOWN_ISSUES) + " more in the server log" : "")
+                + ". ";
     }
 
     private static void count(List<String> output, ApplyVerification.Count count, String label) {

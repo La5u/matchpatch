@@ -4,7 +4,10 @@ import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionType;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
+import dev.lasu.matchpatch.forge.client.ClientPacketHandler;
+import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.server.ServerStoppingEvent;
@@ -20,6 +23,7 @@ public final class MatchPatchForge {
                 () -> new IExtensionPoint.DisplayTest(() -> NetworkConstants.IGNORESERVERONLY,
                         (remote, isServer) -> true));
         ForgeNetwork.register();
+        DistExecutor.unsafeRunWhenOn(Dist.CLIENT, () -> ClientPacketHandler::registerClientEvents);
         MinecraftForge.EVENT_BUS.addListener(this::registerCommands);
         MinecraftForge.EVENT_BUS.addListener(this::onLogout);
         MinecraftForge.EVENT_BUS.addListener(this::onServerStopping);

@@ -9,6 +9,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.loading.FMLEnvironment;
@@ -45,7 +46,8 @@ public final class NeoForgeNetwork {
     private NeoForgeNetwork() {}
 
     public record Chunk(int transferId, byte kind, int index, int total, byte[] data) {
-        static final StreamCodec<ByteBuf, Chunk> CODEC = StreamCodec.of(Chunk::write, Chunk::read);
+        static final StreamCodec<ByteBuf, Chunk> S2C_CODEC = StreamCodec.of(Chunk::write, raw -> read(raw, S2C_CHUNK_BYTES));
+        static final StreamCodec<ByteBuf, Chunk> C2S_CODEC = StreamCodec.of(Chunk::write, raw -> read(raw, C2S_CHUNK_BYTES));
 
         private static void write(ByteBuf raw, Chunk chunk) {
             var buf = new FriendlyByteBuf(raw);
@@ -56,16 +58,16 @@ public final class NeoForgeNetwork {
             buf.writeByteArray(chunk.data);
         }
 
-        private static Chunk read(ByteBuf raw) {
+        private static Chunk read(ByteBuf raw, int maxBytes) {
             var buf = new FriendlyByteBuf(raw);
             return new Chunk(buf.readVarInt(), buf.readByte(), buf.readVarInt(), buf.readVarInt(),
-                    buf.readByteArray(S2C_CHUNK_BYTES));
+                    buf.readByteArray(maxBytes));
         }
     }
 
     public record S2CChunk(Chunk chunk) implements CustomPacketPayload {
         public static final Type<S2CChunk> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath("matchpatch", "s2c_chunk"));
-        static final StreamCodec<ByteBuf, S2CChunk> CODEC = Chunk.CODEC.map(S2CChunk::new, S2CChunk::chunk);
+        static final StreamCodec<ByteBuf, S2CChunk> CODEC = Chunk.S2C_CODEC.map(S2CChunk::new, S2CChunk::chunk);
 
         @Override
         public Type<S2CChunk> type() {
@@ -75,7 +77,7 @@ public final class NeoForgeNetwork {
 
     public record C2SChunk(Chunk chunk) implements CustomPacketPayload {
         public static final Type<C2SChunk> TYPE = new Type<>(ResourceLocation.fromNamespaceAndPath("matchpatch", "c2s_chunk"));
-        static final StreamCodec<ByteBuf, C2SChunk> CODEC = Chunk.CODEC.map(C2SChunk::new, C2SChunk::chunk);
+        static final StreamCodec<ByteBuf, C2SChunk> CODEC = Chunk.C2S_CODEC.map(C2SChunk::new, C2SChunk::chunk);
 
         @Override
         public Type<C2SChunk> type() {
@@ -168,7 +170,7 @@ public final class NeoForgeNetwork {
             LOGGER.warn("Rejected Match & Patch packet from {} without permission level 2", player.getGameProfile().getName());
             // The client waits for one answer per request, so reply once on the last chunk.
             if (payload.chunk().index() == payload.chunk().total() - 1) {
-                sendResponse(player, new UiSyncPayload.ActionResponse(false,
+                sendResponse(player.server, player, new UiSyncPayload.ActionResponse(false,
                         "Match & Patch needs permission level 2.", false, null));
             }
             return;
@@ -184,33 +186,33 @@ public final class NeoForgeNetwork {
             gzip = assembler.accept(chunk);
         } catch (IllegalArgumentException e) {
             LOGGER.warn("Dropped Match & Patch transfer from {}: {}", player.getGameProfile().getName(), e.getMessage());
-            sendResponse(player, new UiSyncPayload.ActionResponse(false, "Request rejected: " + e.getMessage(), false, null));
+            sendResponse(player.server, player, new UiSyncPayload.ActionResponse(false, "Request rejected: " + e.getMessage(), false, null));
             return;
         }
         if (gzip == null) {
             return;
         }
-        UiSyncPayload.ActionRequest request;
-        try {
-            request = PayloadCodec.decodeGzip(gzip, UiSyncPayload.ActionRequest.class);
-        } catch (IllegalArgumentException e) {
-            sendResponse(player, new UiSyncPayload.ActionResponse(false, "Invalid request: " + e.getMessage(), false, null));
-            return;
-        }
-        NeoForgeSessionService.get(player.server).handle(player, request);
+        // Decoding and the action itself run on the session worker, never on the tick thread.
+        NeoForgeSessionService.get(player.server).handleUpload(player, gzip);
     }
 
     public static boolean canReceive(ServerPlayer player) {
         return player.connection.hasChannel(S2CChunk.TYPE);
     }
 
+    /** Safe from any thread: encodes and splits on the caller, then sends (the connection queues packets on its event loop). */
     public static void sendOpen(ServerPlayer player, UiSyncPayload.OpenUiPayload payload) {
         sendS2C(player, KIND_OPEN, payload);
     }
 
-    public static void sendResponse(ServerPlayer player, UiSyncPayload.ActionResponse response) {
+    /** Safe from any thread. Vanilla clients get the message in chat, on the server thread. */
+    public static void sendResponse(MinecraftServer server, ServerPlayer player, UiSyncPayload.ActionResponse response) {
+        if (player.hasDisconnected()) {
+            return;
+        }
         if (!canReceive(player)) {
-            player.sendSystemMessage(Component.literal(response.message() == null ? "" : response.message()));
+            String text = response.message() == null ? "" : response.message();
+            server.execute(() -> player.sendSystemMessage(Component.literal(text)));
             return;
         }
         sendS2C(player, KIND_RESPONSE, response);
@@ -218,6 +220,9 @@ public final class NeoForgeNetwork {
 
     private static void sendS2C(ServerPlayer player, byte kind, Object value) {
         List<byte[]> chunks = PayloadCodec.splitChunks(PayloadCodec.encodeGzip(value), S2C_CHUNK_BYTES);
+        if (player.hasDisconnected()) {
+            return;
+        }
         int id = TRANSFER_IDS.incrementAndGet();
         for (int i = 0; i < chunks.size(); i++) {
             PacketDistributor.sendToPlayer(player, new S2CChunk(new Chunk(id, kind, i, chunks.size(), chunks.get(i))));

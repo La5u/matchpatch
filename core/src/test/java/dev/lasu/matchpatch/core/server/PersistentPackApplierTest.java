@@ -54,7 +54,7 @@ class PersistentPackApplierTest {
         reopened.apply("datapack", "world", b);
         assertTrue(Files.exists(game.resolve(PACK + RECIPE)));
         assertTrue(Files.exists(game.resolve(PACK + "data/example/recipes/obsolete.json")));
-        var stateJson = JsonParser.parseString(Files.readString(game.resolve(".matchpatch/state.json"))).getAsJsonObject();
+        var stateJson = JsonParser.parseString(Files.readString(game.resolve("world/.matchpatch/state.json"))).getAsJsonObject();
         assertEquals("world", stateJson.get("target").getAsString());
         assertEquals("datapack", stateJson.get("format").getAsString());
         assertEquals(4, stateJson.getAsJsonArray("writtenFiles").size());
@@ -133,6 +133,106 @@ class PersistentPackApplierTest {
         assertFalse(applier.state(snapshot).kubejsInstalled());
         assertEquals(List.of("world"), applier.state(snapshot).availableTargets().stream().map(ApplyState.Target::id).toList());
         assertThrows(IllegalArgumentException.class, () -> applier.apply("kubejs", plan(List.of(), List.of(), List.of())));
+    }
+
+    @Test
+    void eachWorldKeepsItsOwnStateAndResetNeverTouchesAnotherWorld() throws Exception {
+        var live = snapshot(false);
+        var plan = plan(List.of(new PatchPlan.TagAddition("forge:fish", List.of("minecraft:cod"))), List.of(), List.of());
+        var worldA = new PersistentPackApplier(game, game.resolve("saves/A/datapacks"), live, pack -> live);
+        worldA.apply("datapack", "world", plan);
+        Path packA = game.resolve("saves/A/datapacks/matchpatch_generated/" + TAG);
+        assertTrue(Files.exists(packA));
+        assertTrue(Files.exists(game.resolve("saves/A/.matchpatch/state.json")));
+        assertFalse(Files.exists(game.resolve(".matchpatch/state.json")));
+
+        var worldB = new PersistentPackApplier(game, game.resolve("saves/B/datapacks"), live, pack -> live);
+        assertNull(worldB.state(live).plan());
+        worldB.apply("datapack", "world", plan);
+        worldB.reset();
+        assertFalse(Files.exists(game.resolve("saves/B/datapacks/matchpatch_generated/" + TAG)));
+        assertTrue(Files.exists(packA));
+        assertEquals(plan, new PersistentPackApplier(game, game.resolve("saves/A/datapacks"), live, pack -> live)
+                .state(live).plan());
+    }
+
+    @Test
+    void legacyInstanceStateIsAdoptedOnlyByItsOwnWorld() throws Exception {
+        var live = snapshot(false);
+        var plan = plan(List.of(new PatchPlan.TagAddition("forge:fish", List.of("minecraft:cod"))), List.of(), List.of());
+        new PersistentPackApplier(game, game.resolve("saves/A/datapacks"), live, pack -> live).apply("datapack", "world", plan);
+        Path legacy = game.resolve(".matchpatch/state.json");
+        Files.createDirectories(legacy.getParent());
+        Files.move(game.resolve("saves/A/.matchpatch/state.json"), legacy);
+
+        var worldB = new PersistentPackApplier(game, game.resolve("saves/B/datapacks"), live, pack -> live);
+        assertNull(worldB.state(live).plan());
+        assertTrue(Files.exists(legacy));
+        var worldA = new PersistentPackApplier(game, game.resolve("saves/A/datapacks"), live, pack -> live);
+        assertEquals(plan, worldA.state(live).plan());
+        assertFalse(Files.exists(legacy));
+        assertTrue(Files.exists(game.resolve("saves/A/.matchpatch/state.json")));
+        worldA.reset();
+        assertFalse(Files.exists(game.resolve("saves/A/datapacks/matchpatch_generated/" + TAG)));
+    }
+
+    @Test
+    void reapplyingAnUnchangedPlanKeepsTheUndoTargetAndSkipsReload() throws Exception {
+        var live = snapshot(false);
+        var reloads = new AtomicInteger();
+        var applier = new PersistentPackApplier(game, game.resolve(WORLD), live, pack -> {
+            reloads.incrementAndGet();
+            return live;
+        });
+        var a = plan(List.of(new PatchPlan.TagAddition("forge:fish", List.of("minecraft:cod"))), List.of(), List.of());
+        var b = plan(List.of(new PatchPlan.TagAddition("forge:fish", List.of("minecraft:cod", "minecraft:salmon"))),
+                List.of(), List.of());
+        applier.apply("datapack", "world", a);
+        applier.apply("datapack", "world", b);
+        var again = applier.apply("datapack", "world", b);
+        assertTrue(again.ok());
+        assertTrue(again.unchanged());
+        assertFalse(again.reloaded());
+        assertEquals(ApplyResult.NO_CHANGES, again.message());
+        assertEquals(2, reloads.get());
+        var empty = new PersistentPackApplier(game, game.resolve("other/datapacks"), live, pack -> live);
+        assertTrue(empty.apply("datapack", "world", plan(List.of(), List.of(), List.of())).unchanged());
+
+        applier.undo();
+        assertEquals(a, applier.state(live).plan());
+        assertFalse(Files.readString(game.resolve(PACK + TAG)).contains("salmon"));
+    }
+
+    @Test
+    void reapplyRestoresDeletedOrEditedManagedFilesInsteadOfReportingNoOp() throws Exception {
+        var live = snapshot(false);
+        var reloads = new AtomicInteger();
+        var applier = new PersistentPackApplier(game, game.resolve(WORLD), live, pack -> {
+            reloads.incrementAndGet();
+            return live;
+        });
+        var a = plan(List.of(new PatchPlan.TagAddition("forge:fish", List.of("minecraft:cod"))), List.of(), List.of());
+        var b = plan(List.of(new PatchPlan.TagAddition("forge:fish", List.of("minecraft:cod", "minecraft:salmon"))),
+                List.of(), List.of());
+        applier.apply("datapack", "world", a);
+        applier.apply("datapack", "world", b);
+        Path tag = game.resolve(PACK + TAG);
+        String expected = Files.readString(tag);
+        Files.delete(tag);
+
+        var restored = applier.apply("datapack", "world", b);
+        assertFalse(restored.unchanged());
+        assertTrue(restored.reloaded());
+        assertEquals(expected, Files.readString(tag));
+        assertEquals(3, reloads.get());
+
+        Files.writeString(tag, "tampered");
+        assertFalse(applier.apply("datapack", "world", b).unchanged());
+        assertEquals(expected, Files.readString(tag));
+        assertTrue(applier.apply("datapack", "world", b).unchanged());
+
+        applier.undo();
+        assertEquals(a, applier.state(live).plan());
     }
 
     private static RegistrySnapshot snapshot(boolean kubejs, RecipeInfo... recipes) {

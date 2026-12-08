@@ -3,6 +3,7 @@ package dev.lasu.matchpatch.forge.client;
 import dev.lasu.matchpatch.core.analyze.AuditReport;
 import dev.lasu.matchpatch.core.analyze.DuplicateGroup;
 import dev.lasu.matchpatch.core.analyze.HardcodedRecipeFinding;
+import dev.lasu.matchpatch.core.config.AlmostUnifiedConfig;
 import dev.lasu.matchpatch.core.config.AlmostUnifiedEdits;
 import dev.lasu.matchpatch.core.config.EveryCompatEdits;
 import dev.lasu.matchpatch.core.export.PatchPlan;
@@ -200,16 +201,14 @@ final class StagedChanges {
         return modPriorities != null;
     }
 
-    /** Moves the mod just ahead of the group's other mods, which leaves unrelated priorities alone. */
-    void prefer(DuplicateGroup group, String mod) {
-        String current = preferredMod(group);
-        if (mod.equals(current)) {
-            return;
-        }
-        var order = new ArrayList<>(priorities());
-        order.remove(mod);
-        order.add(current == null ? order.size() : order.indexOf(current), mod);
+    /**
+     * Puts the mod right after "minecraft", which always stays first so vanilla items are never replaced pack-wide.
+     * Returns false when the group still picks another mod, i.e. it contains a vanilla item.
+     */
+    boolean prefer(DuplicateGroup group, String mod) {
+        var order = AlmostUnifiedConfig.preferMod(priorities(), mod);
         modPriorities = order.equals(payload.almostUnified().modPriorities()) ? null : List.copyOf(order);
+        return mod.equals(preferredMod(group));
     }
 
     String format() {
@@ -266,6 +265,12 @@ final class StagedChanges {
         return woodTypes.values().stream().mapToInt(Map::size).sum() + entries.values().stream().mapToInt(Map::size).sum();
     }
 
+    /** True when any staged Every Compat toggle turns something off, which deletes those blocks from worlds. */
+    boolean disablesEveryCompat() {
+        return woodTypes.values().stream().anyMatch(values -> values.containsValue(false))
+                || entries.values().stream().anyMatch(values -> values.containsValue(false));
+    }
+
     int almostUnifiedCount() {
         return (modPriorities == null ? 0 : 1) + (ignoredTags == null ? 0 : 1);
     }
@@ -284,9 +289,9 @@ final class StagedChanges {
         conversions.forEach(conversion -> result.add(new Entry(conversion.outputItem(), "Convert "
                 + conversion.inputItem() + " -> " + conversion.outputItem(), () -> conversions.remove(conversion))));
         woodTypes.forEach((mod, values) -> values.forEach((name, enabled) -> result.add(new Entry(null,
-                (enabled ? "Enable" : "Disable") + " wood " + mod + ":" + name, () -> unstage(woodTypes, mod, name)))));
+                (enabled ? "Enable" : "Disable") + " wood " + mod + ":" + name + (enabled ? "" : " (removes placed blocks)"), () -> unstage(woodTypes, mod, name)))));
         entries.forEach((mod, values) -> values.forEach((name, enabled) -> result.add(new Entry(null,
-                (enabled ? "Enable" : "Disable") + " blocks " + mod + ":" + name, () -> unstage(entries, mod, name)))));
+                (enabled ? "Enable" : "Disable") + " blocks " + mod + ":" + name + (enabled ? "" : " (removes placed blocks)"), () -> unstage(entries, mod, name)))));
         if (modPriorities != null) {
             result.add(new Entry(null, "Mod priority: " + String.join(", ", modPriorities), () -> modPriorities = null));
         }
