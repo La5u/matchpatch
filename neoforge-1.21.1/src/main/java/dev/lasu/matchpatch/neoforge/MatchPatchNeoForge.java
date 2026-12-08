@@ -1,36 +1,32 @@
 package dev.lasu.matchpatch.neoforge;
 
 import com.mojang.logging.LogUtils;
+import dev.lasu.matchpatch.core.analyze.GapAnalyzer;
 import dev.lasu.matchpatch.core.analyze.Summary;
-import dev.lasu.matchpatch.core.model.RegistrySnapshot;
-import dev.lasu.matchpatch.core.server.CompatHttpServer;
-import dev.lasu.matchpatch.core.server.JarIconExtractor;
-import net.minecraft.ChatFormatting;
+import dev.lasu.matchpatch.core.server.ApplyResult;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
-import net.neoforged.fml.ModList;
+import net.minecraft.server.level.ServerPlayer;
+import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import org.slf4j.Logger;
 
-import java.io.IOException;
-import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 
 @Mod("matchpatch")
 public final class MatchPatchNeoForge {
     private static final Logger LOGGER = LogUtils.getLogger();
 
-    private ActiveServer active;
-
-    public MatchPatchNeoForge() {
+    public MatchPatchNeoForge(IEventBus modBus) {
+        NeoForgeNetwork.register(modBus);
         NeoForge.EVENT_BUS.addListener(this::registerCommands);
-        NeoForge.EVENT_BUS.addListener(this::onServerStopping);
+        NeoForge.EVENT_BUS.addListener((ServerStoppingEvent event) -> NeoForgeSessionService.shutdown());
     }
 
     private void registerCommands(RegisterCommandsEvent event) {
@@ -40,7 +36,10 @@ public final class MatchPatchNeoForge {
                 .executes(context -> open(context.getSource()))
                 .then(Commands.literal("open").executes(context -> open(context.getSource())))
                 .then(Commands.literal("status").executes(context -> status(context.getSource())))
-                .then(Commands.literal("stop").executes(context -> stop(context.getSource()))));
+                .then(Commands.literal("undo").executes(context -> change(context.getSource(), "Undo",
+                        applier -> applier.undo())))
+                .then(Commands.literal("reset").executes(context -> change(context.getSource(), "Reset",
+                        applier -> applier.reset()))));
         dispatcher.register(Commands.literal("mp")
                 .requires(matchpatch.getRequirement())
                 .executes(matchpatch.getCommand())
@@ -48,90 +47,63 @@ public final class MatchPatchNeoForge {
     }
 
     private int open(CommandSourceStack source) {
+        if (!(source.getEntity() instanceof ServerPlayer player)) {
+            return status(source);
+        }
+        if (!NeoForgeNetwork.canReceive(player)) {
+            source.sendFailure(Component.literal("Install Match & Patch on your client to open the in-game editor."));
+            return status(source);
+        }
         try {
-            MinecraftServer minecraft = source.getServer();
-            if (active == null) {
-                RegistrySnapshot snapshot = NeoForgeRegistryExtractor.extract(minecraft);
-                CompatHttpServer http = new CompatHttpServer(snapshot, NeoForgePackApplier.create(minecraft, snapshot),
-                        new JarIconExtractor(ModList.get().getModFiles().stream()
-                                .<Function<String, Path>>map(file -> file.getFile()::findResource)
-                                .toList(), MinecraftServer.class));
-                try {
-                    http.start();
-                } catch (RuntimeException e) {
-                    http.close();
-                    throw e;
-                }
-                active = new ActiveServer(http);
-            } else {
-                active.http().refresh(() -> NeoForgeRegistryExtractor.extract(minecraft));
-            }
-            String url = active.url();
-            source.sendSuccess(() -> Component.literal("Match & Patch is available at ").append(link(url)), false);
-            if (!minecraft.isSingleplayer()) {
-                LOGGER.info("Match & Patch is available at {}", url);
-                String tunnel = active.http().sshTunnelHint();
-                LOGGER.info("{}", tunnel);
-                if (source.getEntity() != null) source.sendSuccess(() -> Component.literal(tunnel), false);
-            }
+            NeoForgeSessionService.get(source.getServer()).open(player);
             return 1;
-        } catch (IOException | RuntimeException e) {
+        } catch (Exception e) {
             LOGGER.error("Could not open Match & Patch", e);
-            source.sendFailure(Component.literal("Could not open Match & Patch. See the server log for details."));
+            source.sendFailure(Component.literal("Could not open Match & Patch: " + e.getMessage()));
             return 0;
         }
     }
 
     private int status(CommandSourceStack source) {
-        ActiveServer current = active;
-        if (current == null) {
-            source.sendSuccess(() -> Component.literal("Match & Patch is stopped."), false);
+        try {
+            Summary summary = GapAnalyzer.analyze(NeoForgeRegistryExtractor.extract(source.getServer())).summary();
+            source.sendSuccess(() -> Component.literal(
+                    "Match & Patch: scanned %d mods, %d items, and %d recipes.\n".formatted(
+                            summary.modsScanned(), summary.itemsScanned(), summary.recipesScanned())
+                    + "%d untagged items, %d hardcoded recipes, %d duplicate groups, %d wood gaps, %d collisions, %d broken tags.\n"
+                            .formatted(summary.untaggedCount(), summary.hardcodedRecipeCount(),
+                                    summary.duplicateGroupCount(), summary.woodGapCount(),
+                                    summary.collisionCount(), summary.brokenTagCount())
+                    + "Health score %d/100.".formatted(summary.healthScore())), false);
+            return 1;
+        } catch (RuntimeException e) {
+            LOGGER.error("Match & Patch scan failed", e);
+            source.sendFailure(Component.literal("Scan failed: " + e.getMessage()));
             return 0;
         }
+    }
 
-        Summary summary = current.http().summary();
-        source.sendSuccess(() -> Component.literal("Match & Patch is running at ").append(link(current.url()))
-                .append(Component.literal(
-                        "\nScanned %d mods, %d items, and %d recipes."
-                                .formatted(summary.modsScanned(), summary.itemsScanned(), summary.recipesScanned())))
-                .append(Component.literal(
-                        "\n%d untagged items, %d hardcoded recipe findings, %d duplicate groups, %d wood gaps. "
-                                .formatted(summary.untaggedCount(), summary.hardcodedRecipeCount(),
-                                        summary.duplicateGroupCount(), summary.woodGapCount())))
-                .append(Component.literal("Health score %d/100.".formatted(summary.healthScore()))), false);
+    /** Undo and reset reload resources on the server thread, so they run on a worker. */
+    private int change(CommandSourceStack source, String label,
+                       Function<dev.lasu.matchpatch.core.server.PersistentPackApplier, ApplyResult> action) {
+        MinecraftServer server = source.getServer();
+        NeoForgeSessionService service = NeoForgeSessionService.get(server);
+        dev.lasu.matchpatch.core.server.PersistentPackApplier applier;
+        try {
+            applier = service.applierFor(service.scan());
+        } catch (Exception e) {
+            source.sendFailure(Component.literal(label + " failed: " + e.getMessage()));
+            return 0;
+        }
+        CompletableFuture.supplyAsync(() -> action.apply(applier)).whenComplete((result, error) -> server.execute(() -> {
+            if (error != null) {
+                Throwable cause = error.getCause() == null ? error : error.getCause();
+                source.sendFailure(Component.literal(label + " failed: " + cause.getMessage()));
+            } else {
+                source.sendSuccess(() -> Component.literal(label + " done; " + result.writtenFiles().size()
+                        + " Match & Patch files active."), true);
+            }
+        }));
         return 1;
-    }
-
-    private int stop(CommandSourceStack source) {
-        boolean wasRunning = active != null;
-        closeServer();
-        source.sendSuccess(() -> Component.literal(wasRunning
-                ? "Match & Patch stopped."
-                : "Match & Patch is already stopped."), false);
-        return wasRunning ? 1 : 0;
-    }
-
-    private void onServerStopping(ServerStoppingEvent event) {
-        closeServer();
-    }
-
-    private void closeServer() {
-        if (active != null) {
-            active.http().close();
-            active = null;
-        }
-    }
-
-    private static Component link(String url) {
-        return Component.literal(url).withStyle(style -> style
-                .withColor(ChatFormatting.AQUA)
-                .withUnderlined(true)
-                .withClickEvent(new ClickEvent(ClickEvent.Action.OPEN_URL, url)));
-    }
-
-    private record ActiveServer(CompatHttpServer http) {
-        private String url() {
-            return "http://127.0.0.1:" + http.getPort() + "/";
-        }
     }
 }

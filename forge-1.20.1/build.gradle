@@ -40,15 +40,6 @@ dependencies {
     bundledCore 'dev.lasu.matchpatch:matchpatch-core'
 }
 
-tasks.named('processResources') {
-    def webDist = file('../web/dist')
-    if (webDist.isDirectory()) {
-        from(webDist) {
-            into 'assets/matchpatch/web'
-        }
-    }
-}
-
 tasks.named('jar') {
     manifest.attributes('MixinConfigs': 'matchpatch-forge.mixins.json')
     inputs.files(configurations.bundledCore)

@@ -1,0 +1,513 @@
+package dev.lasu.matchpatch.forge;
+
+import com.mojang.logging.LogUtils;
+import dev.lasu.matchpatch.core.analyze.AuditReport;
+import dev.lasu.matchpatch.core.analyze.GapAnalyzer;
+import dev.lasu.matchpatch.core.analyze.Summary;
+import dev.lasu.matchpatch.core.config.AlmostUnifiedConfig;
+import dev.lasu.matchpatch.core.config.AlmostUnifiedEdits;
+import dev.lasu.matchpatch.core.config.AlmostUnifiedState;
+import dev.lasu.matchpatch.core.config.EveryCompatConfig;
+import dev.lasu.matchpatch.core.config.EveryCompatEdits;
+import dev.lasu.matchpatch.core.config.EveryCompatState;
+import dev.lasu.matchpatch.core.draft.DraftState;
+import dev.lasu.matchpatch.core.draft.DraftStore;
+import dev.lasu.matchpatch.core.export.PatchPlan;
+import dev.lasu.matchpatch.core.model.RegistrySnapshot;
+import dev.lasu.matchpatch.core.net.PayloadCodec;
+import dev.lasu.matchpatch.core.net.UiSyncPayload;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionRequest;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionResponse;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionType;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.OpenUiPayload;
+import dev.lasu.matchpatch.core.server.ApplyResult;
+import dev.lasu.matchpatch.core.server.ApplyState;
+import dev.lasu.matchpatch.core.server.ApplyVerification;
+import dev.lasu.matchpatch.core.server.PersistentPackApplier;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraftforge.fml.ModList;
+import net.minecraftforge.fml.loading.FMLPaths;
+import org.slf4j.Logger;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
+/** One per running server. Actions run on a worker because a resource reload needs the server thread. */
+final class ForgeSessionService {
+    private static final Logger LOGGER = LogUtils.getLogger();
+    private static final long SHUTDOWN_SECONDS = 60;
+    private static final int SHOWN_ISSUES = 3;
+    private static final String BUSY = "Match & Patch is still working on another request. Try again shortly.";
+    /** Only used on the server thread. */
+    private static ForgeSessionService instance;
+
+    private final MinecraftServer server;
+    private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "Match & Patch");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final AtomicBoolean busy = new AtomicBoolean();
+    // The fields below belong to the worker.
+    private PersistentPackApplier applier;
+    private RegistrySnapshot snapshot;
+    private AuditReport report;
+
+    private record CompanionResult(List<String> saved, List<String> skipped, List<String> failed) {
+        String describe() {
+            var parts = new ArrayList<String>();
+            if (!saved.isEmpty()) parts.add("Saved " + String.join(" and ", saved) + " settings. Restart Minecraft to use them.");
+            skipped.forEach(name -> parts.add(name + " is not installed, so its settings were skipped."));
+            parts.addAll(failed);
+            return String.join(" ", parts);
+        }
+    }
+
+    private ForgeSessionService(MinecraftServer server) {
+        this.server = server;
+    }
+
+    static ForgeSessionService get(MinecraftServer server) {
+        if (instance == null || instance.server != server) {
+            instance = new ForgeSessionService(server);
+        }
+        return instance;
+    }
+
+    static void stop() {
+        if (instance == null) {
+            return;
+        }
+        ForgeSessionService stopping = instance;
+        instance = null;
+        stopping.worker.shutdown();
+        // A running apply still needs this thread, either to finish or to restore the previous files.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SHUTDOWN_SECONDS);
+        stopping.server.managedBlock(() -> stopping.worker.isTerminated() || System.nanoTime() > deadline);
+    }
+
+    void open(ServerPlayer player) {
+        CommandSourceStack source = player.createCommandSourceStack();
+        run(source, () -> {
+            scan();
+            byte[] payload = PayloadCodec.encodeGzip(payload());
+            withPlayer(player.getUUID(), target -> ForgeNetwork.sendOpen(target, payload));
+        });
+    }
+
+    void status(CommandSourceStack source) {
+        if (source.getEntity() == null) {
+            // RCON only returns output that is sent before the command ends.
+            source.sendSuccess(() -> summary(GapAnalyzer.analyze(ForgeRegistryExtractor.extract(server)).summary()), false);
+            return;
+        }
+        run(source, () -> {
+            scan();
+            Component text = summary(report.summary());
+            server.execute(() -> source.sendSuccess(() -> text, false));
+        });
+    }
+
+    void runCommand(CommandSourceStack source, ActionType type) {
+        run(source, () -> {
+            ActionResponse response = process(new ActionRequest(type, null, null, null, null, null));
+            server.execute(() -> {
+                if (response.ok()) {
+                    source.sendSuccess(() -> Component.literal(response.message()), true);
+                } else {
+                    source.sendFailure(Component.literal(response.message()));
+                }
+            });
+        });
+    }
+
+    /** The sender's permission was checked when the last chunk arrived. */
+    void handle(ServerPlayer player, byte[] payload) {
+        if (!busy.compareAndSet(false, true)) {
+            ForgeNetwork.sendFailure(player, BUSY);
+            return;
+        }
+        UUID id = player.getUUID();
+        String name = player.getGameProfile().getName();
+        worker.execute(() -> {
+            byte[] response;
+            try {
+                ActionRequest request = PayloadCodec.decodeGzip(payload, ActionRequest.class);
+                LOGGER.info("{} requested Match & Patch action {}", name, request.type());
+                response = PayloadCodec.encodeGzip(process(request));
+            } catch (IOException | RuntimeException | LinkageError e) {
+                response = PayloadCodec.encodeGzip(new ActionResponse(false, describe(e), false, null));
+            } finally {
+                busy.set(false);
+            }
+            byte[] result = response;
+            withPlayer(id, target -> ForgeNetwork.sendResult(target, result));
+        });
+    }
+
+    @FunctionalInterface
+    private interface Task {
+        void run() throws IOException;
+    }
+
+    private void run(CommandSourceStack source, Task task) {
+        if (!busy.compareAndSet(false, true)) {
+            source.sendFailure(Component.literal(BUSY));
+            return;
+        }
+        worker.execute(() -> {
+            try {
+                task.run();
+            } catch (IOException | RuntimeException | LinkageError e) {
+                String message = describe(e);
+                server.execute(() -> source.sendFailure(Component.literal(message)));
+            } finally {
+                busy.set(false);
+            }
+        });
+    }
+
+    private void withPlayer(UUID id, Consumer<ServerPlayer> action) {
+        server.execute(() -> {
+            ServerPlayer player = server.getPlayerList().getPlayer(id);
+            if (player == null) {
+                return;
+            }
+            try {
+                action.accept(player);
+            } catch (RuntimeException e) {
+                player.sendSystemMessage(Component.literal(describe(e)));
+            }
+        });
+    }
+
+    private static String describe(Throwable error) {
+        while (error instanceof CompletionException && error.getCause() != null) {
+            error = error.getCause();
+        }
+        if (error instanceof IllegalArgumentException && error.getCause() == null) {
+            return error.getMessage();
+        }
+        LOGGER.error("Match & Patch request failed", error);
+        return error.getMessage() == null ? "Match & Patch failed. See the server log." : error.getMessage();
+    }
+
+    private static Component summary(Summary summary) {
+        return Component.literal(("Match & Patch scanned %d mods, %d items and %d recipes."
+                + "%n%d untagged items, %d broken tags, %d hardcoded recipe findings."
+                + "%n%d recipe conflicts, %d duplicate groups, %d wood gaps."
+                + "%nHealth score %d/100.").formatted(summary.modsScanned(), summary.itemsScanned(),
+                summary.recipesScanned(), summary.untaggedCount(), summary.brokenTagCount(),
+                summary.hardcodedRecipeCount(), summary.collisionCount(), summary.duplicateGroupCount(),
+                summary.woodGapCount(), summary.healthScore()).replace("\r", ""));
+    }
+
+    private void scan() throws IOException {
+        RegistrySnapshot live = server.submit(() -> ForgeRegistryExtractor.extract(server)).join();
+        if (applier == null) {
+            applier = ForgePackApplier.create(server, live);
+        } else {
+            applier.refreshSnapshot(live);
+        }
+        use(live);
+    }
+
+    private void use(RegistrySnapshot live) {
+        snapshot = live;
+        report = GapAnalyzer.analyze(live);
+    }
+
+    private static Path stateDir() {
+        return FMLPaths.GAMEDIR.get().resolve(".matchpatch");
+    }
+
+    private static Path projectsDir() {
+        return FMLPaths.GAMEDIR.get().resolve("matchpatch-projects");
+    }
+
+    private static boolean loaded(String mod) {
+        return ModList.get().isLoaded(mod);
+    }
+
+    private OpenUiPayload payload() {
+        DraftState draft = null;
+        String warning = null;
+        try {
+            draft = DraftStore.loadDraft(stateDir()).orElse(null);
+            if (draft != null) {
+                validate(draft.plan());
+            }
+        } catch (IOException | IllegalArgumentException e) {
+            draft = null;
+            LOGGER.warn("Could not load the Match & Patch draft", e);
+            warning = "Could not load the saved draft: " + e.getMessage();
+        }
+        return payload(draft, warning);
+    }
+
+    /** Unreadable companion files become warnings so that they cannot block the rest of the screen. */
+    private OpenUiPayload payload(DraftState draft, String warning) {
+        var warnings = new ArrayList<>(report.warnings());
+        if (warning != null) {
+            warnings.add(0, warning);
+        }
+        Path config = FMLPaths.CONFIGDIR.get();
+        EveryCompatState everyCompat;
+        try {
+            everyCompat = EveryCompatConfig.read(config, loaded("everycomp"));
+        } catch (IOException e) {
+            warnings.add(0, "Could not read the Every Compat config: " + e.getMessage());
+            everyCompat = new EveryCompatState(loaded("everycomp"), false, null, null);
+        }
+        AlmostUnifiedState almostUnified;
+        try {
+            almostUnified = AlmostUnifiedConfig.read(config, loaded("almostunified"));
+        } catch (IOException e) {
+            warnings.add(0, "Could not read the Almost Unified config: " + e.getMessage());
+            almostUnified = new AlmostUnifiedState(loaded("almostunified"), false, null, null, null);
+        }
+        var shown = new AuditReport(report.mcVersion(), report.loader(), report.tagNamespace(), report.summary(),
+                report.untaggedLookalikes(), report.hardcodedRecipes(), report.duplicateGroups(), report.woodMatrix(),
+                report.recipeCollisions(), report.brokenTags(), List.copyOf(warnings));
+        ApplyState state = applier.state(snapshot);
+        String targetId = datapackTarget(state);
+        String target = state.availableTargets().stream().filter(option -> option.id().equals(targetId))
+                .map(option -> option.label() + " (" + option.path() + ")").findFirst().orElse(targetId);
+        String format = draft != null ? draft.format() : state.format() != null ? state.format() : "datapack";
+        return new OpenUiPayload(shown, state, draft, everyCompat, almostUnified, loaded("kubejs"), target, format,
+                UiSyncPayload.buildRecipeGrids(snapshot, report));
+    }
+
+    /** Keeps using the place that the last datapack was written to. */
+    private static String datapackTarget(ApplyState state) {
+        boolean reuse = "datapack".equals(state.format())
+                && state.availableTargets().stream().anyMatch(target -> target.id().equals(state.activeTarget()));
+        return reuse ? state.activeTarget() : "world";
+    }
+
+    private ActionResponse process(ActionRequest request) throws IOException {
+        if (request.type() == null) {
+            throw new IllegalArgumentException("Unknown Match & Patch action");
+        }
+        return switch (request.type()) {
+            case APPLY -> apply(request);
+            case SAVE_DRAFT -> {
+                DraftStore.saveDraft(stateDir(), draft(request));
+                yield new ActionResponse(true, "Draft saved.", false, null);
+            }
+            case CLEAR_DRAFT -> {
+                DraftStore.clearDraft(stateDir());
+                yield refreshed("Draft cleared.", false);
+            }
+            case UNDO -> {
+                scan();
+                ApplyResult result = applier.undo();
+                use(applier.refreshedSnapshot());
+                yield refreshed("Undid the last apply. " + describe(result), false);
+            }
+            case RESET -> {
+                scan();
+                ApplyResult result = applier.reset();
+                use(applier.refreshedSnapshot());
+                yield refreshed("Removed every applied fix. " + describe(result), false);
+            }
+            case SAVE_COMPANION_CONFIG -> saveCompanionConfig(request);
+            case EXPORT_PROJECT -> {
+                Path file = DraftStore.exportProject(projectsDir(), request.projectName(), draft(request));
+                yield new ActionResponse(true, "Exported to " + projectsDir().getFileName() + "/" + file.getFileName() + ".",
+                        false, null);
+            }
+            case IMPORT_PROJECT -> importProject(request.projectName());
+        };
+    }
+
+    private ActionResponse refreshed(String message, boolean restart) throws IOException {
+        if (report == null) {
+            scan();
+        }
+        return new ActionResponse(true, message.strip(), restart, payload());
+    }
+
+    private ActionResponse apply(ActionRequest request) throws IOException {
+        DraftState requested = draft(request);
+        PatchPlan plan = requested.plan();
+        boolean companions = !requested.everyCompatEdits().isEmpty() || !requested.almostUnifiedEdits().isEmpty();
+        if (plan == null && !companions) {
+            throw new IllegalArgumentException("Nothing is staged.");
+        }
+        scan();
+        ApplyState state = applier.state(snapshot);
+        // Applying the active plan again would reload for nothing and use up the undo step.
+        boolean unchanged = plan == null || (state.plan() == null ? isEmpty(plan)
+                : companions && plan.equals(state.plan()) && requested.format().equals(state.format()));
+        if (unchanged && !companions) {
+            throw new IllegalArgumentException("Nothing is staged.");
+        }
+        String message = "";
+        if (!unchanged) {
+            ApplyResult result = "kubejs".equals(requested.format()) ? applier.apply("kubejs", plan)
+                    : applier.apply("datapack", datapackTarget(state), plan);
+            use(applier.refreshedSnapshot());
+            message = "Applied and reloaded. " + describe(result) + " ";
+        }
+        CompanionResult written = writeCompanions(requested);
+        message = (message + written.describe()).strip();
+        boolean restart = !written.saved().isEmpty();
+        if (!written.failed().isEmpty()) {
+            // Return the request as the draft so that the unsaved companion edits stay staged.
+            return new ActionResponse(false, message, restart, payload(requested, null));
+        }
+        DraftStore.clearDraft(stateDir());
+        return refreshed(message, restart);
+    }
+
+    private ActionResponse saveCompanionConfig(ActionRequest request) throws IOException {
+        DraftState requested = draft(request);
+        CompanionResult written = writeCompanions(requested);
+        if (written.saved().isEmpty() || !written.failed().isEmpty()) {
+            String message = written.describe();
+            return new ActionResponse(false, message.isEmpty() ? "No companion settings are staged." : message,
+                    !written.saved().isEmpty(), null);
+        }
+        var saved = DraftStore.loadDraft(stateDir());
+        if (saved.isPresent()) {
+            DraftState old = saved.get();
+            DraftStore.saveDraft(stateDir(), new DraftState(old.plan(),
+                    requested.everyCompatEdits().isEmpty() ? old.everyCompatEdits() : null,
+                    requested.almostUnifiedEdits().isEmpty() ? old.almostUnifiedEdits() : null,
+                    old.format(), old.savedAtEpochMs()));
+        }
+        return refreshed(written.describe(), true);
+    }
+
+    private static CompanionResult writeCompanions(DraftState requested) {
+        var result = new CompanionResult(new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+        Path config = FMLPaths.CONFIGDIR.get();
+        EveryCompatEdits everyCompat = requested.everyCompatEdits();
+        AlmostUnifiedEdits almostUnified = requested.almostUnifiedEdits();
+        if (!everyCompat.isEmpty()) {
+            write("Every Compat", "everycomp", result, () -> EveryCompatConfig.applyEdits(config, everyCompat));
+        }
+        if (!almostUnified.isEmpty()) {
+            write("Almost Unified", "almostunified", result, () -> AlmostUnifiedConfig.applyEdits(config, almostUnified));
+        }
+        return result;
+    }
+
+    private static void write(String name, String mod, CompanionResult result, Task task) {
+        if (!loaded(mod)) {
+            result.skipped().add(name);
+            return;
+        }
+        try {
+            task.run();
+            result.saved().add(name);
+        } catch (IOException | RuntimeException e) {
+            LOGGER.error("Could not save {} settings", name, e);
+            result.failed().add("Could not save " + name + " settings: " + e.getMessage());
+        }
+    }
+
+    private ActionResponse importProject(String requestedName) throws IOException {
+        String name = DraftStore.sanitizeName(requestedName);
+        Path file = projectsDir().resolve(name + DraftStore.PROJECT_SUFFIX);
+        if (!Files.isRegularFile(file)) {
+            List<String> projects = DraftStore.listProjects(projectsDir());
+            throw new IllegalArgumentException("No project named " + name + ". "
+                    + (projects.isEmpty() ? "There are no exported projects." : "Available: " + String.join(", ", projects)));
+        }
+        DraftState project = DraftStore.importProject(file);
+        validate(project.plan());
+        DraftStore.saveDraft(stateDir(), project);
+        return refreshed("Imported " + name + " as the current draft.", false);
+    }
+
+    private static DraftState draft(ActionRequest request) {
+        validate(request.plan());
+        return new DraftState(request.plan(), request.everyCompatEdits(), request.almostUnifiedEdits(),
+                request.format(), System.currentTimeMillis());
+    }
+
+    private static boolean isEmpty(PatchPlan plan) {
+        return plan.tagAdditions().isEmpty() && plan.recipeRewrites().isEmpty()
+                && plan.customConversions().isEmpty() && plan.recipeRemovals().isEmpty();
+    }
+
+    private static void validate(PatchPlan plan) {
+        if (plan == null) {
+            return;
+        }
+        if (!"1.20.1".equals(plan.mcVersion()) || !"forge".equals(plan.loader())) {
+            throw new IllegalArgumentException("This plan is for " + plan.loader() + " " + plan.mcVersion()
+                    + ", not forge 1.20.1");
+        }
+        plan.tagAdditions().forEach(addition -> {
+            requireId(addition.tag(), true);
+            addition.items().forEach(item -> requireId(item, true));
+        });
+        plan.recipeRewrites().forEach(rewrite -> {
+            requireId(rewrite.recipeId(), false);
+            requireId(rewrite.fromItem(), false);
+            requireId(rewrite.toTag(), true);
+        });
+        plan.customConversions().forEach(conversion -> {
+            requireId(conversion.id(), false);
+            requireId(conversion.inputItem(), false);
+            requireId(conversion.outputItem(), false);
+        });
+        plan.recipeRemovals().forEach(id -> requireId(id, false));
+    }
+
+    private static void requireId(String id, boolean allowTag) {
+        String plain = id != null && allowTag && id.startsWith("#") ? id.substring(1) : id;
+        if (plain == null || ResourceLocation.tryParse(plain) == null) {
+            throw new IllegalArgumentException("Invalid ID in the plan: " + id);
+        }
+    }
+
+    private static String describe(ApplyResult result) {
+        var text = new StringBuilder();
+        ApplyVerification check = result.verification();
+        var issues = new ArrayList<>(result.warnings());
+        if (check != null) {
+            var counts = new ArrayList<String>();
+            count(counts, check.tagAdditions(), "tag additions");
+            count(counts, check.recipeRewrites(), "rewrites");
+            count(counts, check.recipeRemovals(), "removals");
+            count(counts, check.conversions(), "conversions");
+            if (!counts.isEmpty()) {
+                text.append("Confirmed ").append(String.join(", ", counts)).append('.');
+            }
+            issues.addAll(check.unconfirmed());
+        }
+        if (!issues.isEmpty()) {
+            issues.forEach(issue -> LOGGER.warn("Match & Patch apply: {}", issue));
+            text.append(' ').append(String.join("; ", issues.subList(0, Math.min(SHOWN_ISSUES, issues.size()))));
+            if (issues.size() > SHOWN_ISSUES) {
+                text.append("; and ").append(issues.size() - SHOWN_ISSUES).append(" more in the server log");
+            }
+            text.append('.');
+        }
+        return text.toString();
+    }
+
+    private static void count(List<String> output, ApplyVerification.Count count, String label) {
+        if (count.requested() > 0) {
+            output.add(count.confirmed() + "/" + count.requested() + " " + label);
+        }
+    }
+}

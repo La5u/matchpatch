@@ -33,12 +33,6 @@ dependencies {
     bundledCore 'dev.lasu.matchpatch:matchpatch-core'
 }
 
-tasks.named('processResources') {
-    from('../web/dist') {
-        into 'assets/matchpatch/web'
-    }
-}
-
 tasks.named('jar') {
     from(configurations.bundledCore.elements.map { files ->
         files.collect { zipTree(it.asFile) }

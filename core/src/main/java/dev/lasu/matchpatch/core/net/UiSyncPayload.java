@@ -1,0 +1,248 @@
+package dev.lasu.matchpatch.core.net;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
+import com.google.gson.JsonParser;
+import dev.lasu.matchpatch.core.analyze.AuditReport;
+import dev.lasu.matchpatch.core.config.AlmostUnifiedEdits;
+import dev.lasu.matchpatch.core.config.AlmostUnifiedState;
+import dev.lasu.matchpatch.core.config.EveryCompatEdits;
+import dev.lasu.matchpatch.core.config.EveryCompatState;
+import dev.lasu.matchpatch.core.draft.DraftState;
+import dev.lasu.matchpatch.core.export.PatchPlan;
+import dev.lasu.matchpatch.core.model.IngredientRef;
+import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.model.RegistrySnapshot;
+import dev.lasu.matchpatch.core.server.ApplyState;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+public final class UiSyncPayload {
+    private static final int SIZE = 3;
+    private static final int SLOTS = SIZE * SIZE;
+    private static final int CENTER = 4;
+    private static final Set<String> SINGLE_INPUT = Set.of("minecraft:smelting", "minecraft:blasting",
+            "minecraft:smoking", "minecraft:campfire_cooking", "minecraft:stonecutting");
+    private static final Set<String> CRAFTING = Set.of("minecraft:crafting_shaped", "minecraft:crafting_shapeless");
+    /** Wrappers used by loader ingredients such as compounds, intersections and differences. */
+    private static final List<String> NESTED = List.of("items", "children", "ingredients", "ingredient", "base");
+
+    public enum ActionType {
+        APPLY, SAVE_DRAFT, CLEAR_DRAFT, UNDO, RESET, SAVE_COMPANION_CONFIG, EXPORT_PROJECT, IMPORT_PROJECT
+    }
+
+    /** Slots run left to right, top to bottom. Each one lists candidate item IDs or #tags, and is empty when blank. */
+    public record RecipeGridInfo(String recipeId, String recipeType, String outputItemId, int outputCount,
+                                 List<List<String>> slots3x3, boolean shaped) {
+        public RecipeGridInfo {
+            if (slots3x3 == null || slots3x3.size() != SLOTS) {
+                throw new IllegalArgumentException("A recipe grid needs " + SLOTS + " slots");
+            }
+            slots3x3 = slots3x3.stream().map(List::copyOf).toList();
+        }
+    }
+
+    public record OpenUiPayload(AuditReport report, ApplyState applyState, DraftState draft,
+                                EveryCompatState everyCompat, AlmostUnifiedState almostUnified,
+                                boolean kubeJsInstalled, String targetDescription, String packFormat,
+                                List<RecipeGridInfo> recipeGrids) {
+        public OpenUiPayload {
+            recipeGrids = recipeGrids == null ? List.of() : List.copyOf(recipeGrids);
+        }
+    }
+
+    public record ActionRequest(ActionType type, PatchPlan plan, EveryCompatEdits everyCompatEdits,
+                                AlmostUnifiedEdits almostUnifiedEdits, String format, String projectName) {}
+
+    public record ActionResponse(boolean ok, String message, boolean restartRequired,
+                                 OpenUiPayload refreshedPayload) {}
+
+    private record Grid(List<List<String>> slots, boolean shaped) {}
+
+    private UiSyncPayload() {}
+
+    /** Extracts only the recipes that the report refers to, so the client does not need the registry snapshot. */
+    public static List<RecipeGridInfo> buildRecipeGrids(RegistrySnapshot snapshot, AuditReport report) {
+        var ids = new LinkedHashSet<String>();
+        report.hardcodedRecipes().forEach(finding -> ids.add(finding.recipeId()));
+        report.recipeCollisions().forEach(finding -> {
+            ids.add(finding.recipeA());
+            ids.add(finding.recipeB());
+        });
+        Map<String, RecipeInfo> recipes = new HashMap<>();
+        for (RecipeInfo recipe : snapshot.recipes()) {
+            if (ids.contains(recipe.id())) {
+                recipes.put(recipe.id(), recipe);
+            }
+        }
+        var result = new ArrayList<RecipeGridInfo>();
+        for (String id : ids) {
+            RecipeInfo recipe = recipes.get(id);
+            if (recipe != null) {
+                Grid grid = grid(recipe);
+                result.add(new RecipeGridInfo(id, recipe.type(), recipe.resultItem(), recipe.resultCount(),
+                        grid.slots(), grid.shaped()));
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private static Grid grid(RecipeInfo recipe) {
+        if (recipe.rewritable()) {
+            try {
+                JsonElement json = JsonParser.parseString(recipe.rawJson());
+                JsonObject active = json.isJsonObject() ? activeRecipe(json.getAsJsonObject(), recipe.type()) : null;
+                Grid grid = active == null ? null : parse(active);
+                if (grid != null && grid.slots().stream().anyMatch(slot -> !slot.isEmpty())) {
+                    return grid;
+                }
+            } catch (JsonParseException ignored) {
+                // The live ingredients below still describe the recipe.
+            }
+        }
+        return fallback(recipe);
+    }
+
+    private static Grid parse(JsonObject json) {
+        JsonElement pattern = json.get("pattern");
+        JsonElement key = json.get("key");
+        if (pattern != null && pattern.isJsonArray() && key != null && key.isJsonObject()) {
+            return shaped(pattern, key.getAsJsonObject());
+        }
+        List<List<String>> slots = blank();
+        JsonElement ingredients = json.get("ingredients");
+        if (ingredients != null && ingredients.isJsonArray()) {
+            int slot = 0;
+            for (JsonElement ingredient : ingredients.getAsJsonArray()) {
+                if (slot == SLOTS) {
+                    break;
+                }
+                slots.set(slot++, candidates(ingredient));
+            }
+        } else {
+            slots.set(CENTER, candidates(json.get("ingredient")));
+        }
+        return new Grid(slots, false);
+    }
+
+    private static Grid shaped(JsonElement pattern, JsonObject key) {
+        List<List<String>> slots = blank();
+        int y = 0;
+        for (JsonElement element : pattern.getAsJsonArray()) {
+            String row = string(element);
+            // Larger modded grids cannot be shown as 3x3 without misplacing ingredients.
+            if (row == null || y == SIZE || row.length() > SIZE) {
+                return null;
+            }
+            for (int x = 0; x < row.length(); x++) {
+                if (row.charAt(x) != ' ') {
+                    slots.set(y * SIZE + x, candidates(key.get(String.valueOf(row.charAt(x)))));
+                }
+            }
+            y++;
+        }
+        return new Grid(slots, true);
+    }
+
+    private static Grid fallback(RecipeInfo recipe) {
+        List<List<String>> slots = blank();
+        String type = recipe.type() == null ? "" : recipe.type();
+        int slot = 0;
+        for (IngredientRef ingredient : recipe.ingredients()) {
+            String value = "tag".equals(ingredient.kind()) ? tag(ingredient.value()) : resourceId(ingredient.value());
+            if (SINGLE_INPUT.contains(type)) {
+                // A single input can only have several ingredients when they are alternatives.
+                var alternatives = new ArrayList<>(slots.get(CENTER));
+                alternatives.add(value);
+                slots.set(CENTER, alternatives);
+                continue;
+            }
+            // Crafting ingredients are counted across slots, while machines take the count from one slot.
+            int copies = CRAFTING.contains(type) ? Math.max(1, ingredient.count()) : 1;
+            for (int i = 0; i < copies && slot < SLOTS; i++) {
+                slots.set(slot++, List.of(value));
+            }
+        }
+        return new Grid(slots, false);
+    }
+
+    /** Finds the forge:conditional branch that matches the live recipe type, or else the first branch. */
+    private static JsonObject activeRecipe(JsonObject json, String type) {
+        JsonElement branches = json.get("recipes");
+        if (!"forge:conditional".equals(string(json.get("type"))) || branches == null || !branches.isJsonArray()) {
+            return json;
+        }
+        JsonObject first = null;
+        for (JsonElement branch : branches.getAsJsonArray()) {
+            JsonElement nested = branch.isJsonObject() ? branch.getAsJsonObject().get("recipe") : null;
+            if (nested == null || !nested.isJsonObject()) {
+                continue;
+            }
+            JsonObject candidate = activeRecipe(nested.getAsJsonObject(), type);
+            String candidateType = candidate == null ? null : string(candidate.get("type"));
+            if (candidateType != null && resourceId(candidateType).equals(type)) {
+                return candidate;
+            }
+            first = first == null ? candidate : first;
+        }
+        return first;
+    }
+
+    private static List<String> candidates(JsonElement ingredient) {
+        var result = new LinkedHashSet<String>();
+        collect(ingredient, result);
+        result.remove("minecraft:air");
+        return List.copyOf(result);
+    }
+
+    private static void collect(JsonElement element, Set<String> output) {
+        if (element == null) {
+            return;
+        }
+        if (element.isJsonArray()) {
+            element.getAsJsonArray().forEach(option -> collect(option, output));
+        } else if (element.isJsonObject()) {
+            JsonObject object = element.getAsJsonObject();
+            String item = string(object.get("item"));
+            String tag = string(object.get("tag"));
+            if (item != null) {
+                output.add(resourceId(item));
+            }
+            if (tag != null) {
+                output.add(tag(tag));
+            }
+            if (item == null && tag == null) {
+                NESTED.forEach(field -> collect(object.get(field), output));
+            }
+        } else {
+            String id = string(element);
+            if (id != null && !id.isBlank()) {
+                output.add(id.startsWith("#") ? tag(id) : resourceId(id));
+            }
+        }
+    }
+
+    private static List<List<String>> blank() {
+        return new ArrayList<>(Collections.nCopies(SLOTS, List.of()));
+    }
+
+    private static String tag(String id) {
+        return "#" + resourceId(id.startsWith("#") ? id.substring(1) : id);
+    }
+
+    private static String resourceId(String id) {
+        return id.contains(":") ? id : "minecraft:" + id;
+    }
+
+    private static String string(JsonElement value) {
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                ? value.getAsString() : null;
+    }
+}
