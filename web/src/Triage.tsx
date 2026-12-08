@@ -53,15 +53,12 @@ export function isPositiveInteger(value: string) {
 }
 
 function Mod({ id }: { id: string }) {
-  return <span className="chip mod-chip" title={id}>{modName(id)}</span>
+  return <span className="mod" title={id}>{modName(id)}</span>
 }
 
 function Confidence({ value }: { value: number }) {
   const percent = Math.round(value * 100)
-  return <div className={value >= 0.85 ? 'confidence high' : 'confidence'}
-    title={`Confidence ${percent}%`}>
-    <span>{percent}%</span><meter aria-label="Confidence" min={0} max={1} value={value} />
-  </div>
+  return <span className={value >= 0.85 ? 'confidence high' : 'confidence'} title={`Confidence ${percent}%`}>{percent}%</span>
 }
 
 interface SelectionProps {
@@ -128,15 +125,6 @@ function FilterBar({ filters, placeholder, action }: { filters: Filters; placeho
   </div>
 }
 
-function TableCounts({ shown, total, selected, noun, clear }: {
-  shown: number; total: number; selected: number; noun: string; clear: () => void
-}) {
-  return <div className="table-counts">
-    <span>Showing {shown} of {total} {noun}</span>
-    {selected > 0 && <button className="text-button" type="button" onClick={clear}>Clear {selected} selected</button>}
-  </div>
-}
-
 export function UntaggedTable({ findings, showTechnical, ...selection }: SelectionProps & {
   findings: UntaggedFinding[]
   showTechnical: boolean
@@ -149,10 +137,10 @@ export function UntaggedTable({ findings, showTechnical, ...selection }: Selecti
   const high = filters.visible.filter(finding => finding.confidence >= 0.85)
   return <div className="table-card">
     <FilterBar filters={filters} placeholder={showTechnical ? 'Search items or tags…' : 'Search items or groups…'} action={
-      <button className="button bulk" type="button" title="Select matching items with at least 85% confidence"
+      <button className="text-button bulk" type="button" title="Select matching items with at least 85% confidence"
         disabled={!high.some(finding => !selected.has(finding.id))}
         onClick={() => setSelected(high.map(finding => finding.id), true)}>
-        Select recommended (85%+)
+        Select recommended
       </button>
     } />
     <div className="table-scroll">
@@ -166,7 +154,7 @@ export function UntaggedTable({ findings, showTechnical, ...selection }: Selecti
           {filters.visible.map(finding => <SelectableRow key={finding.id} id={finding.id}
             label={`Select fix for ${finding.displayName}`} {...selection}>
             <td><div className="item-name"><ItemIcon decorative id={finding.itemId} label={finding.displayName} />{finding.displayName}
-              {showTechnical && finding.isFood && <span className="chip nutrition">+{finding.nutrition} food</span>}
+              {showTechnical && finding.isFood && <span className="subtle">+{finding.nutrition} food</span>}
             </div>
               {showTechnical && <code className="subtle">{finding.itemId}</code>}
             </td>
@@ -181,8 +169,6 @@ export function UntaggedTable({ findings, showTechnical, ...selection }: Selecti
         </tbody>
       </table>
     </div>
-    <TableCounts shown={filters.visible.length} total={findings.length} selected={selected.size} noun="items"
-      clear={() => setSelected([...selected], false)} />
   </div>
 }
 
@@ -195,7 +181,6 @@ export function RecipeTable({ findings, groups, showTechnical, overrides, setOve
   overrides: Record<string, string>
   setOverride: (recipeId: string, value: string) => void
 }) {
-  const { selected, setSelected } = selection
   const { recipes } = useContext(RecipeAssets)
   const groupItems = new Map(groups.map(group => [group.id, group.items]))
   const filters = useSearch(findings, finding => [
@@ -246,8 +231,6 @@ export function RecipeTable({ findings, groups, showTechnical, overrides, setOve
         </tbody>
       </table>
     </div>
-    <TableCounts shown={filters.visible.length} total={findings.length} selected={selected.size} noun="ingredient fixes"
-      clear={() => setSelected([...selected], false)} />
   </div>
 }
 
@@ -290,8 +273,6 @@ export function DuplicateTable({ groups, showTechnical, editedTags, setTag, ...s
         </tbody>
       </table>
     </div>
-    <TableCounts shown={groups.length} total={groups.length} selected={selection.selected.size} noun="groups"
-      clear={() => selection.setSelected([...selection.selected], false)} />
   </div>
 }
 
@@ -306,9 +287,9 @@ export function CoverageTable({ matrix, showTechnical }: { matrix: WoodMatrix; s
               <th scope="row"><span className="item-name"><ItemIcon decorative id={wood.plankId} /><strong>{wood.name}</strong></span>{showTechnical && <code className="subtle block">{wood.plankId}</code>}</th>
               {matrix.decorMods.map(mod => {
                 const variants = matrix.coverage[wood.woodId]?.[mod.modId] ?? 0
-                return <td key={mod.modId}><span className={variants > 0 ? 'chip covered' : 'chip gap'}>
-                  {variants > 0 ? `${variants} ${variants === 1 ? 'variant' : 'variants'}` : '0 · Gap'}
-                </span></td>
+                return <td key={mod.modId} className={variants > 0 ? undefined : 'gap'}>
+                  {variants > 0 ? variants : 'gap'}
+                </td>
               })}
             </tr>)}
             {(!matrix.woodSets.length || !matrix.decorMods.length) &&
@@ -317,20 +298,16 @@ export function CoverageTable({ matrix, showTechnical }: { matrix: WoodMatrix; s
         </table>
       </div>
     </div>
-    <aside className="matrix-note">
-      <strong>Filling decor gaps</strong>
-      <p>Every Compat adds missing wood variants for supported decor mods. FramedBlocks offers shapes you can cover with the wood you want.
-        {' '}<a href="https://www.curseforge.com/minecraft/mc-mods/every-compat" target="_blank" rel="noreferrer">Every Compat</a>
-        {' · '}<a href="https://www.curseforge.com/minecraft/mc-mods/framedblocks" target="_blank" rel="noreferrer">FramedBlocks</a>
-      </p>
-    </aside>
+    <p className="matrix-note">Fill gaps: <a href="https://www.curseforge.com/minecraft/mc-mods/every-compat" target="_blank" rel="noreferrer">Every Compat</a>
+      {' '}adds missing wood variants; <a href="https://www.curseforge.com/minecraft/mc-mods/framedblocks" target="_blank" rel="noreferrer">FramedBlocks</a>
+      {' '}offers shapes in any wood.
+    </p>
   </>
 }
 
-export function CollisionTable({ findings, selected, clearRemovals, chooseRecipe, showTechnical }: {
+export function CollisionTable({ findings, selected, chooseRecipe, showTechnical }: {
   findings: RecipeCollisionFinding[]
   selected: ReadonlySet<string>
-  clearRemovals: (ids: string[]) => void
   chooseRecipe: (keep: string, disable: string) => void
   showTechnical: boolean
 }) {
@@ -340,7 +317,6 @@ export function CollisionTable({ findings, selected, clearRemovals, chooseRecipe
   const visible = findings.filter(finding => [finding.recipeA, finding.recipeB, finding.resultA,
     finding.resultB, finding.recipeType, sharedInput(finding.conflictingInput), finding.conflictingInput,
     displayName(finding.resultA), displayName(finding.resultB)].some(value => value.toLowerCase().includes(needle)))
-  const disabled = new Set(findings.flatMap(({ recipeA, recipeB }) => [recipeA, recipeB]).filter(id => selected.has(id)))
   return <div className="table-card">
     <div className="filter-bar">
       <label className="search-box">
@@ -370,7 +346,7 @@ export function CollisionTable({ findings, selected, clearRemovals, chooseRecipe
                 </RecipePreview>
                 {showTechnical && <code className="subtle block">{keep}</code>}
                 {selected.has(keep) && <div className="subtle block">Queued to disable</div>}
-                <button className="button conflict-choice" type="button"
+                <button className="text-button conflict-choice" type="button"
                   aria-label={`Keep ${side} / Disable ${otherSide} (${name} / ${otherName})`}
                   aria-pressed={!selected.has(keep) && selected.has(disable)}
                   onClick={() => chooseRecipe(keep, disable)}>Keep {side} / Disable {otherSide}</button>
@@ -385,8 +361,6 @@ export function CollisionTable({ findings, selected, clearRemovals, chooseRecipe
         </tbody>
       </table>
     </div>
-    <TableCounts shown={visible.length} total={findings.length} selected={disabled.size}
-      noun="conflicts" clear={() => clearRemovals([...disabled])} />
   </div>
 }
 
@@ -420,7 +394,5 @@ export function BrokenTagTable({ findings, showTechnical, ...selection }: Select
         </tbody>
       </table>
     </div>
-    <TableCounts shown={findings.length} total={findings.length} selected={selection.selected.size}
-      noun="groups" clear={() => selection.setSelected([...selection.selected], false)} />
   </div>
 }

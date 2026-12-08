@@ -69,7 +69,7 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes, s
   return <div className="manual-grid">
     <section className="table-card manual-card" aria-labelledby="manual-tag-heading">
       <h3 id="manual-tag-heading">Add items to a group</h3>
-      {!showTechnical && <p className="manual-muted">Turn on Show technical details to edit ingredient groups.</p>}
+      {!showTechnical && <p className="manual-muted">Turn on [Tech] to edit ingredient groups.</p>}
       {showTechnical && <form className="manual-form" onSubmit={event => {
         event.preventDefault()
         const item = itemQuery.trim()
@@ -163,7 +163,7 @@ export default function ManualFix({ snapshot, patch, setPatch, removedRecipes, s
         {!rewritable && <p className="manual-muted">{NO_RECIPE_SOURCE}</p>}
         {rewritable && recipe.ingredients.some(ingredient => ingredient.kind === 'item') &&
           <p className="manual-muted">{showTechnical ? 'Select an item ingredient to replace it with a group.'
-            : 'Turn on Show technical details to replace ingredients.'}</p>}
+            : 'Turn on [Tech] to replace ingredients.'}</p>}
         <div className="manual-ingredients" role="group" aria-label="Recipe ingredients">
           {recipe.ingredients.map(({ kind, value, count }, index) => {
             const name = showTechnical ? `${kind === 'tag' ? '#' : ''}${value}`

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { Dispatch, SetStateAction } from 'react'
+import type { Dispatch, ReactNode, SetStateAction } from 'react'
 import { applyRemote, changeAppliedState, checkPlan, connect, fetchSnapshot, fetchState, previewRemote } from './api'
 import { DEMO_REPORT, demoSnapshot } from './demo'
 import { generateOfflinePreview } from './offline'
@@ -15,14 +15,14 @@ import type { ApplyState, AuditReport, ExportFormat, HealthResponse, ManualPatch
 const PACK_NAME = 'matchpatch_generated'
 
 const panels = [
-  { id: 'untagged', icon: '◇', title: 'Items', description: 'Modded items that should work in shared recipes' },
-  { id: 'recipes', icon: '⇄', title: 'Picky Recipes', description: 'Let recipes use equivalent ingredients from other mods.' },
-  { id: 'collisions', icon: '×', title: 'Conflicts', description: 'Choose which recipe to keep when the same ingredients make different items.' },
-  { id: 'brokenTags', icon: '#', title: 'Broken Groups', description: 'Help recipes find ingredients from matching groups.' },
-  { id: 'duplicates', icon: '▤', title: 'Duplicates', description: 'Let recipes use equivalent items from different mods.' },
-  { id: 'wood', icon: '▦', title: 'Wood Furniture Report', description: 'See which wood types each furniture mod supports.' },
-  { id: 'conversions', icon: '+', title: 'Custom Conversions', description: 'Create a crafting recipe that turns one item into another.' },
-  { id: 'manual', icon: '✎', title: 'Manual Fix', description: 'Change ingredient groups or disable individual recipes.' },
+  { id: 'untagged', title: 'Items', description: 'Modded items that should work in shared recipes' },
+  { id: 'recipes', title: 'Picky Recipes', description: 'Let recipes use equivalent ingredients from other mods.' },
+  { id: 'collisions', title: 'Conflicts', description: 'Choose which recipe to keep when the same ingredients make different items.' },
+  { id: 'brokenTags', title: 'Broken Groups', description: 'Help recipes find ingredients from matching groups.' },
+  { id: 'duplicates', title: 'Duplicates', description: 'Let recipes use equivalent items from different mods.' },
+  { id: 'wood', title: 'Wood Report', description: 'Read-only: which wood types each furniture mod supports.' },
+  { id: 'conversions', title: 'Conversions', description: 'Create a crafting recipe that turns one item into another.' },
+  { id: 'manual', title: 'Manual Fix', description: 'Change ingredient groups or disable individual recipes.' },
 ] as const
 
 const panelGroups = [
@@ -55,13 +55,30 @@ function updateField(setter: Dispatch<SetStateAction<Record<string, string>>>, k
   setter(previous => ({ ...previous, [key]: value }))
 }
 
-function Metrics({ report }: { report: AuditReport }) {
-  const { summary } = report
-  const gaps = summary.untaggedCount + summary.hardcodedRecipeCount + summary.duplicateGroupCount
+function TopBar({ report, demo, showTechnical, setShowTechnical, children }: {
+  report?: AuditReport | null
+  demo?: boolean
+  showTechnical: boolean
+  setShowTechnical: (value: boolean) => void
+  children?: ReactNode
+}) {
+  const summary = report?.summary
+  const gaps = summary && summary.untaggedCount + summary.hardcodedRecipeCount + summary.duplicateGroupCount
     + summary.woodGapCount + (summary.collisionCount ?? 0) + (summary.brokenTagCount ?? 0)
-  return <p className="header-metrics" aria-label="Audit summary">
-    {summary.modsScanned.toLocaleString()} mods · {gaps.toLocaleString()} gaps · Health <strong>{summary.healthScore}/100</strong>
-  </p>
+  return <header className="app-header">
+    <h1 className="brand">Match &amp; Patch</h1>
+    {demo && <span className="muted" title="Run /mp in Minecraft to scan your own pack">sample pack</span>}
+    {summary && <p className="header-metrics" aria-label="Audit summary"
+      title={`Health ${summary.healthScore}/100`}>
+      {summary.modsScanned.toLocaleString()} mods · {gaps!.toLocaleString()} gaps
+      {showTechnical && <> · {report!.mcVersion} {report!.loader} · <code>{report!.tagNamespace}</code></>}
+    </p>}
+    <div className="header-actions">
+      {children}
+      <button type="button" className={`text-button${showTechnical ? ' on' : ''}`} aria-pressed={showTechnical}
+        title="Show technical details" onClick={() => setShowTechnical(!showTechnical)}>[Tech]</button>
+    </div>
+  </header>
 }
 
 function CollisionWarning({ findings, onDisable, showTechnical }: {
@@ -76,7 +93,7 @@ function CollisionWarning({ findings, onDisable, showTechnical }: {
       {findings.map(({ id, recipeA, recipeB }) => <li key={id}>
         <span>{showTechnical ? <><code>{recipeA}</code> and <code>{recipeB}</code></>
           : `${displayName(recipeA)} and ${displayName(recipeB)}`}</span>
-        <button className="button" type="button" onClick={() => onDisable(recipeB)}>
+        <button className="text-button" type="button" onClick={() => onDisable(recipeB)}>
           Disable {showTechnical ? recipeB : displayName(recipeB)}
         </button>
       </li>)}
@@ -84,10 +101,11 @@ function CollisionWarning({ findings, onDisable, showTechnical }: {
   </section>
 }
 
-function AuditWorkspace({ report, health, showTechnical }: {
+function AuditWorkspace({ report, health, showTechnical, setShowTechnical }: {
   report: AuditReport
   health?: HealthResponse
   showTechnical: boolean
+  setShowTechnical: (value: boolean) => void
 }) {
   const [tab, setTab] = useState<Tab>('untagged')
   const untagged = useSelection()
@@ -105,6 +123,8 @@ function AuditWorkspace({ report, health, showTechnical }: {
   const [format, setFormat] = useState<ExportFormat>('datapack')
   const [target, setTarget] = useState('')
   const [applied, setApplied] = useState<ApplyState | null>(null)
+  // Demo mode keeps its own apply history so Apply → Undo → Revert all is testable without Minecraft.
+  const [demoHistory, setDemoHistory] = useState<PatchPlan[]>([])
   const [stateError, setStateError] = useState('')
   const [stateAttempt, setStateAttempt] = useState(0)
   const [preview, setPreview] = useState<PreviewState | null>(null)
@@ -273,7 +293,7 @@ function AuditWorkspace({ report, health, showTechnical }: {
   const additions = plan.tagAdditions.reduce((count, addition) => count + addition.items.length, 0)
   const total = additions + recipeRewrites.length + plan.recipeRemovals.length + conversions.length
   const invalid = invalidTag ? (showTechnical ? 'Use a namespaced tag such as forge:flour for every selected duplicate group.'
-    : 'Open Duplicates and turn on technical details to correct the selected item group.')
+    : 'Open Duplicates and turn on [Tech] to correct the selected item group.')
     : invalidOverride ? 'Use a positive whole number for how many items the recipe makes.' : ''
   const checkKey = health && !invalid && (additions || recipeRewrites.length || conversions.length)
     ? JSON.stringify(plan) : ''
@@ -318,7 +338,6 @@ function AuditWorkspace({ report, health, showTechnical }: {
     conversions: conversions.length,
     manual: manualPatch.tagAdditions.length + manualPatch.recipeRewrites.length + manualPatch.recipeRemovals.length,
   }
-  const info = panels.find(panel => panel.id === tab)!
 
   async function openPreview(nextPlan = plan, nextFormat = format) {
     const pending = { format: nextFormat, plan: nextPlan }
@@ -379,8 +398,29 @@ function AuditWorkspace({ report, health, showTechnical }: {
     }
   }
 
+  function clearAll() {
+    if ((conversions.length || counts.manual) && !window.confirm('Clear every selection, custom conversion and manual fix?')) return
+    for (const selection of [untagged, recipes, duplicates, removals, bridges]) selection.setSelection(new Set())
+    setOverrides({})
+    setEditedTags({})
+    setConversions([])
+    setManualPatch({ tagAdditions: [], recipeRewrites: [], recipeRemovals: [] })
+  }
+
+  function applyDemo(action: 'apply' | 'undo' | 'reset') {
+    const history = action === 'apply' ? [...demoHistory, plan] : action === 'undo' ? demoHistory.slice(0, -1) : []
+    setDemoHistory(history)
+    const state: ApplyState = { plan: history.at(-1) ?? null, canUndo: history.length > 0, activeTarget: 'world',
+      format: 'datapack', kubejsInstalled: false, availableTargets: [] }
+    if (action === 'apply') setApplied(state)
+    else hydrate(state)
+    setApplyStatus({ error: false, text: action === 'apply' ? `Applied ${total} ${total === 1 ? 'fix' : 'fixes'} to the sample pack.`
+      : action === 'undo' ? 'Undid the last apply.' : 'Reverted every applied fix.' })
+  }
+
   async function apply(action: 'apply' | 'undo' | 'reset') {
-    if (action === 'reset' && !window.confirm('Clear every applied Match & Patch fix and its undo history?')) return
+    if (action === 'reset' && !window.confirm('Revert every applied Match & Patch fix and clear the undo history?')) return
+    if (!health) return applyDemo(action)
     setApplying(true)
     setApplyStatus(null)
     try {
@@ -401,7 +441,7 @@ function AuditWorkspace({ report, health, showTechnical }: {
       const issues = [...result.warnings, ...(verification?.unconfirmed ?? [])]
       const verified = counts && counts.map(([count, label]) => `${count.confirmed}/${count.requested} ${label}`).join(', ')
       setApplyStatus({
-        text: action === 'reset' ? 'Cleared all applied fixes and reloaded Minecraft.'
+        text: action === 'reset' ? 'Reverted all applied fixes and reloaded Minecraft.'
           : `Minecraft reloaded. ${verified ? `Confirmed ${verified}.` : 'Restored the previous state.'}`,
         error: issues.length > 0,
         issues,
@@ -413,60 +453,53 @@ function AuditWorkspace({ report, health, showTechnical }: {
     }
   }
 
+  const appliedCount = applied?.plan ? applied.plan.tagAdditions.reduce((count, addition) => count + addition.items.length, 0)
+    + applied.plan.recipeRewrites.length + applied.plan.recipeRemovals.length + applied.plan.customConversions.length : 0
+  const topBar = <TopBar report={report} demo={!health} showTechnical={showTechnical} setShowTechnical={setShowTechnical}>
+    {appliedCount > 0 && <span className="muted">{appliedCount} applied</span>}
+    <button className="text-button" type="button" onClick={() => void apply('undo')}
+      disabled={applying || !applied?.canUndo} title="Restore the state before the last apply">Undo</button>
+    <button className="text-button" type="button" onClick={() => void apply('reset')}
+      disabled={applying || !applied?.plan} title="Remove every applied Match & Patch fix">Revert all</button>
+  </TopBar>
+
   if (health?.canApply && !applied) {
-    return <main className="connection-message">
+    return <>{topBar}<main className="connection-message">
       {stateError ? <><p role="alert">{stateError}</p><button className="button" type="button"
         onClick={() => setStateAttempt(value => value + 1)}>Retry applied fixes</button></>
         : <p role="status">Loading applied fixes…</p>}
-    </main>
+    </main></>
   }
 
-  return <div className="workspace">
-    <aside className="sidebar">
-      <nav className="tab-list" role="tablist" aria-label="Audit sections" aria-orientation="vertical">
-        {panelGroups.map(group => <div className="tab-group" role="group" aria-label={group.title} key={group.title}>
-          <div className="rail-heading" aria-hidden="true">{group.title}</div>
-          {group.panels.map(panel => <button key={panel.id} id={`tab-${panel.id}`} type="button" role="tab"
-            aria-selected={tab === panel.id} aria-controls="audit-panel" tabIndex={tab === panel.id ? 0 : -1}
-            onClick={() => setTab(panel.id)}
-            onKeyDown={event => {
-              const index = panels.indexOf(panel)
-              const last = panels.length - 1
-              const target = { ArrowDown: (index + 1) % panels.length, ArrowUp: (index + last) % panels.length,
-                ArrowRight: (index + 1) % panels.length, ArrowLeft: (index + last) % panels.length,
-                Home: 0, End: last }[event.key]
-              if (target === undefined) return
-              event.preventDefault()
-              setTab(panels[target].id)
-              document.getElementById(`tab-${panels[target].id}`)?.focus()
-            }}>
-            <span className="tab-icon" aria-hidden="true">{panel.icon}</span>
-            <span>{panel.title}</span><span className="tab-count" title={panel.id === 'wood' ? 'Coverage gaps' : undefined}>{counts[panel.id]}</span>
-          </button>)}
-        </div>)}
-      </nav>
-      <div className="rail-meta">
-        <span>Minecraft {report.mcVersion} · {report.loader}</span>
-        {showTechnical && <span>Item tag namespace <code>{report.tagNamespace}</code></span>}
-      </div>
-    </aside>
+  const applyDisabled = health ? Boolean(applyBlocked) || applying : (!total && !applied?.plan) || Boolean(invalid)
+  return <>{topBar}<div className="workspace">
+    <nav className="sidebar tab-list" role="tablist" aria-label="Audit sections" aria-orientation="vertical">
+      {panelGroups.map(group => <div className="tab-group" role="group" aria-label={group.title} key={group.title}>
+        {group.panels.map(panel => <button key={panel.id} id={`tab-${panel.id}`} type="button" role="tab"
+          aria-selected={tab === panel.id} aria-controls="audit-panel" tabIndex={tab === panel.id ? 0 : -1}
+          title={panel.description} onClick={() => setTab(panel.id)}
+          onKeyDown={event => {
+            const index = panels.indexOf(panel)
+            const last = panels.length - 1
+            const target = { ArrowDown: (index + 1) % panels.length, ArrowUp: (index + last) % panels.length,
+              ArrowRight: (index + 1) % panels.length, ArrowLeft: (index + last) % panels.length,
+              Home: 0, End: last }[event.key]
+            if (target === undefined) return
+            event.preventDefault()
+            setTab(panels[target].id)
+            document.getElementById(`tab-${panels[target].id}`)?.focus()
+          }}>
+          <span>{panel.title}</span><span className="tab-count">{counts[panel.id] || ''}</span>
+        </button>)}
+      </div>)}
+    </nav>
     <div className="work-area">
       <main className="main-content">
-        {!health && <div className="demo-banner">
-          <span className="info-icon" aria-hidden="true">i</span>
-          <span><strong>Sample Modpack Preview</strong> — run <code>/mp</code> in Minecraft to scan your own pack</span>
-        </div>}
-        {report.warnings && report.warnings.length > 0 && <details className="export-status export-warning">
+        {report.warnings && report.warnings.length > 0 && <details className="export-status">
           <summary>{report.warnings.length} registry scan warnings</summary>
           <ul>{report.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>
         </details>}
         <section className="triage-panel" role="tabpanel" id="audit-panel" aria-labelledby={`tab-${tab}`}>
-          <div className="section-heading">
-            <div className="section-title"><h2>{info.title}</h2>
-              {tab === 'wood' && <span className="chip report-badge">Read-only report</span>}
-            </div>
-            <p>{info.description}</p>
-          </div>
           <LiveIcons.Provider value={Boolean(health)}>
             <RecipeAssets.Provider value={recipeAssets}>
               {tab === 'untagged' && <UntaggedTable findings={report.untaggedLookalikes} showTechnical={showTechnical} {...untagged} />}
@@ -474,7 +507,7 @@ function AuditWorkspace({ report, health, showTechnical }: {
                 showTechnical={showTechnical} {...recipes} overrides={overrides}
                 setOverride={(id, value) => updateField(setOverrides, id, value)} />}
               {tab === 'collisions' && <CollisionTable findings={report.recipeCollisions ?? []} selected={recipeRemovals}
-                showTechnical={showTechnical} clearRemovals={clearRecipeRemovals} chooseRecipe={chooseConflictRecipe} />}
+                showTechnical={showTechnical} chooseRecipe={chooseConflictRecipe} />}
               {tab === 'brokenTags' && <BrokenTagTable findings={report.brokenTags ?? []} showTechnical={showTechnical} {...bridges} />}
               {tab === 'duplicates' && <DuplicateTable groups={report.duplicateGroups} showTechnical={showTechnical} {...duplicates} editedTags={editedTags}
                 setTag={(id, value) => updateField(setEditedTags, id, value)} />}
@@ -494,63 +527,51 @@ function AuditWorkspace({ report, health, showTechnical }: {
       </main>
       <footer className="export-panel" aria-label="Export and apply">
         {collisionStatus}
-        {stateError && <p className="export-status error-text" role="alert">{stateError}{' '}
-          <button className="button" type="button" onClick={() => setStateAttempt(value => value + 1)}>Retry applied fixes</button>
+        {stateError && <p className="export-status" role="alert">{stateError}{' '}
+          <button className="text-button" type="button" onClick={() => setStateAttempt(value => value + 1)}>Retry</button>
         </p>}
-        {health && format === 'kubejs' && !kubejsInstalled && <p className="export-status export-warning">{applyBlocked}</p>}
-        {health && effectiveTarget === 'world' && <p className="export-status">
-          This applies only to the current world{showTechnical && <> at <code>{availableTargets.find(option => option.id === 'world')?.path}</code></>}.
-        </p>}
-        {health && applied && <div className="export-row">
-          {format === 'datapack' ? <label>Apply to{' '}
-            <select value={target} onChange={event => setTarget(event.target.value)} disabled={applying}>
-              {!availableTargets.some(option => option.id === target) && <option value={target}>Select an available target</option>}
-              {availableTargets.map(option => <option key={option.id} value={option.id}>
-                {option.label}{showTechnical && option.id !== 'world' ? ` · ${option.path}` : ''}
-              </option>)}
-            </select>
-          </label> : kubejsInstalled && <span>Apply to the whole modpack{showTechnical && ' · KubeJS'}</span>}
-          <button className="button" type="button" onClick={() => void apply('undo')} disabled={applying || !applied.canUndo}>Undo Last Apply</button>
-          <button className="button" type="button" onClick={() => void apply('reset')} disabled={applying || !applied.plan}>Clear All Applied Fixes</button>
-        </div>}
-        {(invalid || applyStatus) && <div className={`export-status ${invalid || applyStatus?.error ? 'error-text' : ''}`}
-          role={invalid || applyStatus?.error ? 'alert' : 'status'}>
+        {health && format === 'kubejs' && !kubejsInstalled && <p className="export-status">{applyBlocked}</p>}
+        {(invalid || applyStatus) && <div className="export-status" role={invalid || applyStatus?.error ? 'alert' : 'status'}>
           {invalid || applyStatus?.text}
           {applyStatus?.issues && applyStatus.issues.length > 0 && <details>
             <summary>{applyStatus.issues.length} verification warnings</summary>
             <ul>{applyStatus.issues.map(issue => <li key={issue}>{issue}</li>)}</ul>
           </details>}
         </div>}
-        <div className="export-row export-actions">
-          <div className="selection-summary" aria-live="polite">
-            <div><span className="selection-count">{total}</span> <strong>{total === 1 ? 'fix' : 'fixes'} selected</strong></div>
-            {total === 0 && <span id="choose-fix-help">Pick at least one fix above to review &amp; apply</span>}
+        <div className="export-row">
+          <span className="selection-summary" aria-live="polite"><strong>{total}</strong> selected</span>
+          {total > 0 && <button className="text-button" type="button" onClick={clearAll}>Clear</button>}
+          <div className="footer-right">
+            {health && applied && (format === 'datapack' ? <select aria-label="Apply to" value={target}
+              title={effectiveTarget === 'world' ? 'Applies only to the current world' : undefined}
+              onChange={event => setTarget(event.target.value)} disabled={applying}>
+              {!availableTargets.some(option => option.id === target) && <option value={target}>Select a target</option>}
+              {availableTargets.map(option => <option key={option.id} value={option.id}>
+                {option.label}{showTechnical ? ` · ${option.path}` : ''}
+              </option>)}
+            </select> : kubejsInstalled && <span className="muted">whole modpack · KubeJS</span>)}
+            {showTechnical && <fieldset className="format-switch">
+              <legend className="sr-only">Export format</legend>
+              <label><input type="radio" name="format" checked={format === 'datapack'} onChange={() => setFormat('datapack')} /><span>Datapack</span></label>
+              <label><input type="radio" name="format" checked={format === 'kubejs'} onChange={() => setFormat('kubejs')} /><span>KubeJS</span></label>
+            </fieldset>}
+            {!health && <button className="text-button" type="button" disabled={!total || Boolean(invalid)} onClick={downloadSample}>
+              Download .zip
+            </button>}
+            <button className="text-button" type="button" onClick={() => void openPreview()}
+              disabled={!total || Boolean(invalid)}>Review</button>
+            <span className="apply-control" title={applyBlocked || undefined} tabIndex={applyBlocked ? 0 : undefined}
+              aria-label={applyBlocked || undefined}>
+              <button className="button primary" type="button" onClick={() => void apply('apply')} disabled={applyDisabled}>
+                {applying ? 'Applying…' : 'Apply'}
+              </button>
+            </span>
           </div>
-          {showTechnical && <fieldset className="format-switch">
-            <legend className="sr-only">Export format</legend>
-            <label><input type="radio" name="format" checked={format === 'datapack'} onChange={() => setFormat('datapack')} /><span>Datapack (JSON)</span></label>
-            <label><input type="radio" name="format" checked={format === 'kubejs'} onChange={() => setFormat('kubejs')} /><span>KubeJS (.js)</span></label>
-          </fieldset>}
-          <button className="button preview-button" type="button" onClick={() => void openPreview()}
-            disabled={!total || Boolean(invalid)} aria-describedby={!total ? 'choose-fix-help' : undefined}>
-            Review changes
-          </button>
-          {health ? <span className="apply-control" title={applyBlocked || undefined} tabIndex={applyBlocked ? 0 : undefined}
-            aria-label={applyBlocked || undefined}>
-            <button className="button primary footer-primary" type="button" onClick={() => void apply('apply')}
-              disabled={Boolean(applyBlocked) || applying}>
-              {applying ? 'Applying…' : 'Apply fixes to my game'}
-            </button>
-          </span> : <button className="button primary footer-primary" type="button" disabled={!total || Boolean(invalid)}
-            aria-describedby={!total ? 'choose-fix-help' : undefined}
-            onClick={downloadSample}>
-            Download sample Datapack (.zip)
-          </button>}
         </div>
       </footer>
     </div>
     {preview && <Preview preview={preview} packName={PACK_NAME} collisionStatus={collisionStatus} onClose={() => setPreview(null)} />}
-  </div>
+  </div></>
 }
 
 export default function App() {
@@ -567,28 +588,15 @@ export default function App() {
     return () => controller.abort()
   }, [attempt])
 
-  return <>
-    <header className="app-header">
-      <h1 className="brand"><span className="brand-mark" aria-hidden="true"><i /><i /><i /></span><span>Match &amp; <span>Patch</span></span></h1>
-      {connection.mode !== 'loading' && <span className={`connection-badge ${connection.mode}`}>
-        <i aria-hidden="true" />{connection.mode === 'live' ? 'Live' : 'Sample'}
-      </span>}
-      {connection.mode !== 'loading' && connection.report && <Metrics report={connection.report} />}
-      <label className="technical-toggle">
-        <input type="checkbox" role="switch" aria-label="Show technical details" checked={showTechnical}
-          onChange={event => setShowTechnical(event.target.checked)} />
-        <span className="technical-label">Show technical details</span>
-        <span className="technical-label-short" aria-hidden="true">Details</span>
-      </label>
-    </header>
-    {connection.mode === 'loading' ? <main className="connection-message"><p role="status">Loading modpack audit…</p></main>
-      : connection.report ? <AuditWorkspace report={connection.report} showTechnical={showTechnical} health={connection.mode === 'live' ? connection.health : undefined} />
-      : <main className="connection-message">
-        <h2>Modpack audit unavailable</h2><p role="alert">{connection.mode === 'live' && connection.error}</p>
-        <button className="button" type="button" onClick={() => {
-          setConnection({ mode: 'loading' })
-          setAttempt(previous => previous + 1)
-        }}>Retry connection</button>
-      </main>}
-  </>
+  const bar = <TopBar showTechnical={showTechnical} setShowTechnical={setShowTechnical} />
+  if (connection.mode === 'loading') return <>{bar}<main className="connection-message"><p role="status">Loading modpack audit…</p></main></>
+  if (connection.report) return <AuditWorkspace report={connection.report} showTechnical={showTechnical} setShowTechnical={setShowTechnical}
+    health={connection.mode === 'live' ? connection.health : undefined} />
+  return <>{bar}<main className="connection-message">
+    <h2>Modpack audit unavailable</h2><p role="alert">{connection.mode === 'live' && connection.error}</p>
+    <button className="button" type="button" onClick={() => {
+      setConnection({ mode: 'loading' })
+      setAttempt(previous => previous + 1)
+    }}>Retry connection</button>
+  </main></>
 }
