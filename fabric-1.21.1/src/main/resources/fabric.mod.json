@@ -3,7 +3,14 @@
   "id": "matchpatch",
   "version": "0.1.0",
   "name": "Match & Patch",
-  "icon": "icon.png",
+  "description": "Audits live modpack registries for cross-mod compatibility gaps and applies Datapack or KubeJS fixes from an in-game screen.",
+  "authors": ["La5u"],
+  "license": "MIT",
+  "contact": {
+    "homepage": "https://github.com/La5u/matchpatch",
+    "sources": "https://github.com/La5u/matchpatch",
+    "issues": "https://github.com/La5u/matchpatch/issues"
+  },
   "environment": "*",
   "entrypoints": {
     "main": ["dev.lasu.matchpatch.fabric.MatchPatchFabricMod"],

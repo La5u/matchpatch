@@ -47,6 +47,10 @@ gradle -p fabric-1.20.1 build --no-daemon
 gradle -p fabric-1.21.1 build --no-daemon
 ```
 
+## AI Disclosure
+
+Most of this mod's code and documentation was written with generative AI coding assistants (Claude, GPT/Codex) under the author's direction. The author reviewed, tested, and tuned it in-game. The project contains no AI-generated images. Item and block icons shown in-game are rendered at runtime from Minecraft's textures and the installed mods' own textures.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
