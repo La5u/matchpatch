@@ -1,0 +1,212 @@
+package dev.lasu.matchpatch.core.ui;
+
+import dev.lasu.matchpatch.core.analyze.AuditReport;
+import dev.lasu.matchpatch.core.analyze.DuplicateGroup;
+import dev.lasu.matchpatch.core.analyze.HardcodedRecipeFinding;
+import dev.lasu.matchpatch.core.analyze.RecipeCollisionFinding;
+import dev.lasu.matchpatch.core.analyze.Summary;
+import dev.lasu.matchpatch.core.analyze.UntaggedFinding;
+import dev.lasu.matchpatch.core.analyze.WoodMatrix;
+import dev.lasu.matchpatch.core.config.AlmostUnifiedState;
+import dev.lasu.matchpatch.core.config.EveryCompatState;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionRequest;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionResponse;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionType;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.OpenUiPayload;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.RecipeGridInfo;
+import dev.lasu.matchpatch.core.server.ApplyState;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class MatchPatchControllerTest {
+    private static final String RECIPE = "test:chair";
+    private static final String OAK = "minecraft:oak_planks";
+    private static final String MODDED = "test:fir_planks";
+    private static final String TAG = "minecraft:planks";
+    private static final int SLOT_X = 284;
+    private static final int SLOT_Y = 77;
+
+    private final FakeUiHost host = new FakeUiHost();
+    private MatchPatchController controller;
+
+    @BeforeEach
+    void init() {
+        var finding = new HardcodedRecipeFinding("fix", RECIPE, "test", "minecraft:crafting_shaped",
+                RECIPE, 2, OAK, TAG, "wood", 1, "Uses a specific plank.", true, null);
+        var untagged = new UntaggedFinding("tag", MODDED, "test", "Fir Planks", "wood", TAG, 1,
+                "This plank is missing its tag.", List.of(), false, 0);
+        var duplicate = new DuplicateGroup("chairs", "chair", "forge:chairs",
+                List.of(new DuplicateGroup.Item(RECIPE, "test", "Chair")), List.of());
+        var collision = new RecipeCollisionFinding("conflict", RECIPE, "test:stool", "test", "test",
+                finding.recipeType(), RECIPE, "test:stool", OAK, "Same inputs.");
+        var wood = new WoodMatrix(List.of(new WoodMatrix.WoodSet("test:fir", "test", "Fir", MODDED)),
+                List.of(new WoodMatrix.DecorMod("mcwfurnitures", "Macaw's Furniture")), Map.of());
+        var report = new AuditReport("1.20.1", "forge", "forge", new Summary(1, 3, 2, 1, 1, 1, 1, 70, 1, 0),
+                List.of(untagged), List.of(finding), List.of(duplicate), wood, List.of(collision), List.of(),
+                List.of("Example scan warning"));
+        List<List<String>> slots = new ArrayList<>(Collections.nCopies(9, List.of()));
+        slots.set(0, List.of(OAK));
+        slots.set(1, List.of(OAK));
+        slots.set(3, List.of("#" + TAG));
+        var grid = new RecipeGridInfo(RECIPE, finding.recipeType(), RECIPE, 2, slots, true);
+        var apply = new ApplyState(null, true, "world", "datapack", true, List.of());
+        var compat = new EveryCompatState(true, true, null, Map.of("mcfur", Map.of("chair", true)));
+        var au = new AlmostUnifiedState(true, true, null, null, null);
+        controller = new MatchPatchController(host, new OpenUiPayload(report, apply, null, compat, au,
+                true, "World", "datapack", List.of(grid)));
+        controller.init(432, 270);
+    }
+
+    @Test
+    void allTabsRenderAndNativeButtonsFitAtMinimumSize() {
+        for (String tab : List.of("items", "recipes", "conflicts", "wood", "draft")) {
+            host.press("tab." + tab);
+            controller.render(20, 54);
+            host.assertButtonLabelsFit();
+        }
+        assertFalse(controller.isBusy());
+    }
+
+    @Test
+    void pickerStagesOneSlotAndTheStepperStagesOutputOnly() {
+        host.press("tab.recipes");
+        controller.render(SLOT_X, SLOT_Y);
+        assertTrue(host.tooltip.contains("Click slot to edit manually"));
+        assertTrue(controller.mouseClicked(SLOT_X, SLOT_Y, 0));
+        host.assertButtonLabelsFit();
+        assertTrue(host.textBoxes.containsKey("slot.search"));
+        host.textBoxes.get("slot.search").accept("Fir Planks");
+        controller.mouseClicked(270, 112, 0);
+        assertTrue(host.buttons.get("slot.reset").active);
+        host.press("slot.back");
+        host.press("output.plus");
+        host.press("action.save_draft");
+
+        assertTrue(controller.isBusy());
+        assertEquals(ActionType.SAVE_DRAFT, host.request.type());
+        var rewrites = host.request.plan().recipeRewrites();
+        assertEquals(2, rewrites.size());
+        assertEquals(OAK, rewrites.get(0).fromItem());
+        assertEquals("item:" + MODDED, rewrites.get(0).toTag());
+        assertEquals(0, rewrites.get(0).slotIndex());
+        assertNull(rewrites.get(1).fromItem());
+        assertNull(rewrites.get(1).toTag());
+        assertEquals(3, rewrites.get(1).outputCountOverride());
+        controller.onActionResponse(new ActionResponse(true, "Saved", false, null));
+        assertFalse(controller.isBusy());
+    }
+
+    @Test
+    void recipePreviewCyclesThroughLiveAndNewlyStagedTagMembers() {
+        controller.render(25, 53);
+        assertTrue(host.tooltip.stream().anyMatch(line -> line.contains(RECIPE)));
+        controller.mouseClicked(25, 53, 0);
+        host.press("tab.recipes");
+
+        controller.render(SLOT_X, SLOT_Y);
+        assertEquals(OAK, host.icons.get("283,76"));
+        host.time = 1200;
+        controller.render(SLOT_X, SLOT_Y);
+        assertEquals(MODDED, host.icons.get("283,76"));
+        assertTrue(host.tooltip.contains("Suggested: #" + TAG));
+        assertTrue(host.fills.contains("282,75,-22016")); // Gold slot border
+    }
+
+    @Test
+    void pickerCanEditATagOrEmptySlotAndResetTheEdit() {
+        host.press("tab.recipes");
+        controller.mouseClicked(SLOT_X, SLOT_Y + 18, 0);
+        host.textBoxes.get("slot.search").accept("#minecraft:planks");
+        controller.mouseClicked(270, 112, 0);
+        host.press("slot.reset");
+        host.press("slot.back");
+        controller.mouseClicked(SLOT_X + 36, SLOT_Y, 0);
+        host.textBoxes.get("slot.search").accept("#minecraft:planks");
+        controller.mouseClicked(270, 112, 0);
+        host.press("action.save_draft");
+
+        var rewrites = host.request.plan().recipeRewrites();
+        assertEquals(1, rewrites.size());
+        assertNull(rewrites.get(0).fromItem());
+        assertEquals("#" + TAG, rewrites.get(0).toTag());
+        assertEquals(2, rewrites.get(0).slotIndex());
+    }
+
+    private static final class FakeUiHost implements UiHost {
+        private static final class Button {
+            int x, y, width, height;
+            String label;
+            boolean active;
+            Runnable click;
+        }
+
+        final Map<String, Button> buttons = new HashMap<>();
+        final Map<String, Consumer<String>> textBoxes = new HashMap<>();
+        final Map<String, String> icons = new HashMap<>();
+        final List<String> fills = new ArrayList<>();
+        List<String> tooltip = List.of();
+        ActionRequest request;
+        long time;
+
+        void press(String id) {
+            Button button = buttons.get(id);
+            assertNotNull(button, id);
+            assertTrue(button.active, id);
+            button.click.run();
+        }
+
+        void assertButtonLabelsFit() {
+            buttons.forEach((id, button) -> {
+                assertTrue(textWidth(button.label) + 8 <= button.width, id);
+                assertFalse(button.label.endsWith("..."), id);
+                assertTrue(button.x >= 0 && button.x + button.width <= 432, id);
+                assertTrue(button.y >= 0 && button.y + button.height <= 270, id);
+            });
+        }
+
+        @Override public void fill(int x1, int y1, int x2, int y2, int argb) { fills.add(x1 + "," + y1 + "," + argb); }
+        @Override public void drawString(String text, int x, int y, int argb, boolean shadow) {}
+        @Override public int textWidth(String text) { return text.codePointCount(0, text.length()) * 6; }
+        @Override public void renderItem(String itemId, int x, int y) { icons.put(x + "," + y, itemId); }
+        @Override public void renderTooltip(List<String> lines, int mouseX, int mouseY) { tooltip = List.copyOf(lines); }
+        @Override public void enableScissor(int x1, int y1, int x2, int y2) {}
+        @Override public void disableScissor() {}
+        @Override public void playClickSound() {}
+        @Override public String itemDisplayName(String itemId) { return MODDED.equals(itemId) ? "Fir Planks" : itemId; }
+        @Override public List<String> tagItemIds(String tagId) { return TAG.equals(tagId) ? List.of(OAK) : List.of(); }
+        @Override public List<String> allItemIds() { return List.of(OAK, MODDED, RECIPE); }
+        @Override public List<String> allTagIds() { return List.of(TAG); }
+        @Override public void clearWidgets() { buttons.clear(); textBoxes.clear(); }
+
+        @Override
+        public void addButton(String id, int x, int y, int w, int h, String label, boolean active, Runnable onClick) {
+            var button = new Button();
+            button.x = x;
+            button.y = y;
+            button.width = w;
+            button.height = h;
+            button.label = label;
+            button.active = active;
+            button.click = onClick;
+            assertNull(buttons.put(id, button));
+        }
+
+        @Override public void addTextBox(String id, int x, int y, int w, int h, String hint, String value,
+                                         Consumer<String> onChange) { textBoxes.put(id, onChange); }
+        @Override public void setButtonLabel(String id, String label) { buttons.get(id).label = label; }
+        @Override public void setButtonActive(String id, boolean active) { buttons.get(id).active = active; }
+        @Override public void setTextBoxValue(String id, String value) { textBoxes.get(id).accept(value); }
+        @Override public void sendAction(ActionRequest request) { this.request = request; }
+        @Override public void closeScreen() {}
+        @Override public long nowMillis() { return time; }
+    }
+}

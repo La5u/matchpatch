@@ -1,0 +1,1467 @@
+package dev.lasu.matchpatch.core.ui;
+
+import dev.lasu.matchpatch.core.analyze.AuditReport;
+import dev.lasu.matchpatch.core.analyze.DuplicateGroup;
+import dev.lasu.matchpatch.core.analyze.HardcodedRecipeFinding;
+import dev.lasu.matchpatch.core.analyze.RecipeCollisionFinding;
+import dev.lasu.matchpatch.core.analyze.WoodMatrix;
+import dev.lasu.matchpatch.core.config.AlmostUnifiedConfig;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionResponse;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionType;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.OpenUiPayload;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.RecipeGridInfo;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.EnumMap;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+/** Owns shared screen state and custom drawing. The host owns native widgets and their input dispatch. */
+public final class MatchPatchController {
+    private final UiHost host;
+    private int width;
+    private int height;
+    private static final int ROW = 22;
+    private static final int LINE = 10;
+    private static final int CHECKBOX_AREA = 15;
+    private static final int RECIPE_WIDTH = 126;
+    private static final int RECIPE_HEIGHT = 64;
+    /** Vanilla scrolls a label that comes within 2px of either edge, so keep 4px free on both sides. */
+    private static final int LABEL_PADDING = 8;
+    private static final int WHITE = 0xFFFFFFFF;
+    private static final int GRAY = 0xFFA8A8A8;
+    private static final int GREEN = 0xFF55FF55;
+    private static final int RED = 0xFFFF6B6B;
+    private static final int GOLD = 0xFFFFAA00;
+    private static final int AQUA = 0xFF7FD4FF;
+    private static final int AMBER = 0xFFD2A860;
+
+    private static final String EC_DISABLE_WARNING = "Disabled entries hide from tabs/recipes after restart";
+    private static final String DEDICATED_WARNING =
+            "Dedicated server: copy config/ changes to clients before restarting or clients will be kicked.";
+    private static final Pattern ITEM_ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9_./-]+");
+    private static final Set<String> COOKING_TYPES =
+            Set.of("smelting", "smoking", "blasting", "campfire_cooking");
+
+    private enum Tab { ITEMS, RECIPES, CONFLICTS, WOOD, DRAFT }
+
+    /** An untagged item or a broken tag. The values are empty when there is no known fix. */
+    private record TagRow(String icon, String title, String reason, String tag, List<String> values) {}
+
+    private record RecipeRow(String id, String result, HardcodedRecipeFinding finding) {}
+    private record PickerRow(String id, String name) {}
+    private record SlotBox(int index, int x, int y) {}
+
+    private sealed interface ConflictRow permits ConflictHeader, CollisionRow, GroupRow {}
+
+    private record ConflictHeader(RecipeCollisionFinding finding, String input) implements ConflictRow {}
+
+    private record CollisionRow(RecipeCollisionFinding finding, String recipe, String other, String result,
+                                String mod) implements ConflictRow {}
+
+    private record GroupRow(DuplicateGroup group) implements ConflictRow {}
+
+    /** A null name toggles every entry of the mod. */
+    private record EntryRow(String mod, String name, String label) {}
+
+    private final StagedChanges staged = new StagedChanges();
+    private final Map<Tab, String> searches = new EnumMap<>(Tab.class);
+    private final Map<String, RecipeGridInfo> grids = new LinkedHashMap<>();
+    private final Map<String, List<String>> tagIcons = new HashMap<>();
+    private final Map<String, List<String>> recipeHints = new HashMap<>();
+    private final Map<String, String> displayNames = new HashMap<>();
+    private Map<String, List<String>> stagedMembers = Map.of();
+    private List<PickerRow> pickerCatalog;
+    private final ScrollList<TagRow> itemList = new ScrollList<>(ROW);
+    private final ScrollList<RecipeRow> recipeList = new ScrollList<>(ROW);
+    private final ScrollList<PickerRow> pickerList = new ScrollList<>(ROW);
+    private final ScrollList<ConflictRow> conflictList = new ScrollList<>(ROW);
+    private final ScrollList<DuplicateGroup.Item> groupList = new ScrollList<>(ROW);
+    private final ScrollList<WoodMatrix.WoodSet> woodList = new ScrollList<>(18);
+    private final ScrollList<EntryRow> entryList = new ScrollList<>(14);
+    private final ScrollList<StagedChanges.Entry> stagedList = new ScrollList<>(18);
+
+    private OpenUiPayload payload;
+    private Tab tab = Tab.ITEMS;
+    private RecipeRow selectedRecipe;
+    private Integer editingSlot;
+    private String pickerQuery = "";
+    private ConflictRow selectedConflict;
+    private String selectedWood;
+    private String projectName = "";
+    private ActionType pending;
+    private boolean dirty;
+    private boolean closeWarned;
+    private boolean resetArmed;
+    private boolean restartRequired;
+    private String message = "";
+    private int messageColor = GRAY;
+    private int stagedTotal;
+
+    private int panelX;
+    private int panelY;
+    private int panelWidth;
+    private int panelHeight;
+    private int left;
+    private int top;
+    private int contentWidth;
+    private int bottom;
+    private int sideX;
+    private int sideWidth;
+    private int bottomTextWidth;
+    private final Map<ActionType, Widget> serverButtons = new EnumMap<>(ActionType.class);
+    private final Map<Tab, Widget> tabButtons = new EnumMap<>(Tab.class);
+    private Widget selectAll;
+    private Widget formatButton;
+    private Widget decrement;
+    private Widget increment;
+    private Widget resetSlot;
+
+    private record Widget(String id, int x, int y, int width) {
+        boolean hovered(int mouseX, int mouseY) {
+            return inside(mouseX, mouseY, x, y, width, 18);
+        }
+    }
+
+    private String hoverItem;
+    private List<String> hoverText = List.of();
+
+    public MatchPatchController(UiHost host, OpenUiPayload payload) {
+        this.host = host;
+        use(payload);
+        staged.load(payload);
+    }
+
+    private void use(OpenUiPayload next) {
+        payload = next;
+        loadEntries();
+        grids.clear();
+        next.recipeGrids().forEach(grid -> grids.put(grid.recipeId(), grid));
+        selectedRecipe = null;
+        editingSlot = null;
+        pickerCatalog = null;
+        displayNames.clear();
+        selectedConflict = null;
+    }
+
+    public void onActionResponse(ActionResponse response) {
+        ActionType action = pending;
+        pending = null;
+        if (response.ok() && (action == ActionType.UNDO || action == ActionType.RESET)) {
+            // The server compares the companion configs with the ones this game loaded.
+            restartRequired = response.restartRequired();
+        } else {
+            restartRequired |= response.restartRequired();
+        }
+        say(response.message(), response.ok() ? GREEN : RED);
+        if (response.refreshedPayload() != null) {
+            use(response.refreshedPayload());
+            if (action == ActionType.SAVE_COMPANION_CONFIG) {
+                staged.companionsSaved(payload);
+            } else {
+                staged.load(payload);
+                dirty = !response.ok();
+            }
+        } else if (response.ok() && action == ActionType.SAVE_DRAFT) {
+            dirty = false;
+        }
+        rebuildWidgets();
+    }
+
+    private void say(String text, int color) {
+        message = text == null ? "" : text;
+        messageColor = color;
+    }
+
+    private void send(ActionType type) {
+        if (pending != null) {
+            return;
+        }
+        try {
+            pending = type;
+            say(switch (type) {
+                case APPLY, UNDO, RESET -> "Reloading Minecraft data...";
+                default -> "Waiting for the server...";
+            }, GRAY);
+            host.sendAction(staged.request(type, projectName));
+        } catch (IllegalArgumentException e) {
+            pending = null;
+            say(e.getMessage(), RED);
+        }
+        updateButtons();
+    }
+
+    /** Edits wait for the server's answer because it can replace everything that is staged. */
+    private void edit(Runnable change) {
+        if (pending != null) {
+            return;
+        }
+        say("", GRAY);
+        change.run();
+        dirty = true;
+        closeWarned = false;
+        resetArmed = false;
+        changed();
+        updateButtons();
+        host.playClickSound();
+    }
+
+    private void changed() {
+        stagedTotal = staged.total();
+        var members = new HashMap<String, List<String>>();
+        staged.plan().tagAdditions().forEach(addition -> members.put(addition.tag(), addition.items()));
+        stagedMembers = members;
+        tagIcons.clear();
+        recipeHints.clear();
+        stagedList.rows(staged.entries());
+    }
+
+    public boolean isBusy() {
+        return pending != null;
+    }
+
+    public void init(int screenWidth, int screenHeight) {
+        width = screenWidth;
+        height = screenHeight;
+        rebuildWidgets();
+    }
+
+    private void rebuildWidgets() {
+        host.clearWidgets();
+        panelWidth = Math.min(width - 8, 760);
+        panelHeight = Math.min(height - 8, 460);
+        panelX = (width - panelWidth) / 2;
+        panelY = (height - panelHeight) / 2;
+        left = panelX + 6;
+        top = panelY + 26;
+        contentWidth = panelWidth - 12;
+        bottom = panelY + panelHeight - 26;
+        sideWidth = tab == Tab.WOOD ? contentWidth * 46 / 100
+                : Math.max(RECIPE_WIDTH + 4, Math.min(contentWidth * 2 / 5, tab == Tab.DRAFT ? 230 : 190));
+        sideX = left + contentWidth - sideWidth;
+        serverButtons.clear();
+        tabButtons.clear();
+        selectAll = null;
+        formatButton = null;
+        decrement = null;
+        increment = null;
+        resetSlot = null;
+        resetArmed = false;
+
+        int tabWidth = contentWidth / Tab.values().length;
+        for (Tab value : Tab.values()) {
+            tabButtons.put(value, button("tab." + value.name().toLowerCase(Locale.ROOT), "", left + value.ordinal() * tabWidth, panelY + 5, tabWidth - 2, () -> {
+                if (tab == value) return;
+                editingSlot = null;
+                tab = value;
+                rebuildWidgets();
+            }));
+        }
+        if (tab == Tab.DRAFT) {
+            initDraft();
+        } else if (editingSlot == null) {
+            initSearch();
+        }
+        if (tab == Tab.RECIPES) initRecipeControls();
+        layoutLists();
+
+        int y = panelY + panelHeight - 22;
+        int x = left + contentWidth;
+        x -= 42;
+        button("close", "Close", x, y, 42, this::onClose);
+        x -= 44;
+        serverButton(ActionType.UNDO, "Undo", x, y, 42);
+        x -= 44;
+        serverButton(ActionType.APPLY, "Apply", x, y, 42);
+        x -= 44;
+        serverButton(ActionType.SAVE_DRAFT, "Save", x, y, 42);
+        bottomTextWidth = x - left - 6;
+        changed();
+        filter();
+        updateButtons();
+    }
+
+    private Widget button(String id, String label, int x, int y, int width, Runnable action) {
+        host.addButton(id, x, y, width, 18, fit(label, width - LABEL_PADDING), true, action);
+        return new Widget(id, x, y, width);
+    }
+
+    private Widget serverButton(ActionType type, String label, int x, int y, int width) {
+        Widget button = button("action." + type.name().toLowerCase(Locale.ROOT), label, x, y, width, () -> send(type));
+        serverButtons.put(type, button);
+        return button;
+    }
+
+    private void label(Widget button, String text) {
+        host.setButtonLabel(button.id(), fit(text, button.width() - LABEL_PADDING));
+    }
+
+    private void active(Widget button, boolean enabled) {
+        host.setButtonActive(button.id(), enabled);
+    }
+
+    private void initSearch() {
+        int searchWidth = tab == Tab.WOOD ? mainWidth() : Math.min(220, contentWidth - 90);
+        host.addTextBox("search", left + 1, top + 1, searchWidth - 2, 14, "Search...",
+                searches.getOrDefault(tab, ""), text -> {
+                    searches.put(tab, text);
+                    activeLists().get(0).scrollTo(0);
+                    filter();
+                    updateButtons();
+                });
+        if (tab == Tab.ITEMS || tab == Tab.RECIPES) {
+            selectAll = button("selectShown", "", left + searchWidth + 4, top - 1, 84, this::toggleAll);
+        } else if (tab == Tab.WOOD && (payload.everyCompat().installed() || payload.almostUnified().installed())) {
+            serverButton(ActionType.SAVE_COMPANION_CONFIG, "Save config", left + contentWidth - 74, top - 1, 74);
+        }
+    }
+
+    private void initDraft() {
+        int y = top;
+        int half = sideWidth / 2;
+        formatButton = button("format", "", sideX, y, sideWidth, () -> edit(staged::toggleFormat));
+        y += 31;
+        host.addTextBox("project", sideX + 1, y + 1, sideWidth - 2, 14, "Project name", projectName, text -> {
+            String valid = text.replaceAll("[^a-zA-Z0-9_-]", "");
+            projectName = valid.substring(0, Math.min(64, valid.length()));
+            if (!projectName.equals(text)) host.setTextBoxValue("project", projectName);
+            updateButtons();
+        });
+        y += 18;
+        serverButton(ActionType.EXPORT_PROJECT, "Export", sideX, y, half - 1);
+        serverButton(ActionType.IMPORT_PROJECT, "Import", sideX + half + 1, y, sideWidth - half - 1);
+        y += 20;
+        serverButton(ActionType.CLEAR_DRAFT, "Clear Draft", sideX, y, half - 1);
+        serverButtons.put(ActionType.RESET, button("action.reset", "Reset All", sideX + half + 1, y,
+                sideWidth - half - 1, () -> {
+                    if (resetArmed) {
+                        resetArmed = false;
+                        send(ActionType.RESET);
+                    } else {
+                        resetArmed = true;
+                        say("Click Reset All again to erase all fixes and undo history.", GOLD);
+                    }
+                }));
+    }
+
+    private int mainWidth() {
+        return contentWidth - sideWidth - 4;
+    }
+
+    private void layoutLists() {
+        int listTop = top + 19;
+        int listHeight = bottom - listTop;
+        int mainWidth = mainWidth();
+        itemList.bounds(left, listTop, contentWidth, listHeight);
+        recipeList.bounds(left, listTop, mainWidth, listHeight);
+        pickerList.bounds(sideX, listTop + 59, sideWidth, listHeight - 59);
+        conflictList.bounds(left, listTop, mainWidth, listHeight);
+        groupList.bounds(sideX, listTop + 34, sideWidth, listHeight - 34);
+        woodList.bounds(left, listTop, mainWidth, listHeight);
+        // Always leave room for the disable note so that rows do not move under the mouse.
+        int noteHeight = wrap(EC_DISABLE_WARNING, sideWidth).size() * LINE + 2;
+        entryList.bounds(sideX, listTop + noteHeight, sideWidth, listHeight - noteHeight);
+        stagedList.bounds(left, top + 12, mainWidth, bottom - top - 12);
+    }
+
+    private List<ScrollList<?>> activeLists() {
+        return switch (tab) {
+            case ITEMS -> List.of(itemList);
+            case RECIPES -> editingSlot == null ? List.of(recipeList) : List.of(recipeList, pickerList);
+            case CONFLICTS -> selectedConflict instanceof GroupRow ? List.of(conflictList, groupList) : List.of(conflictList);
+            case WOOD -> List.of(woodList, entryList);
+            case DRAFT -> List.of(stagedList);
+        };
+    }
+
+    private boolean matches(String... values) {
+        String query = searches.getOrDefault(tab, "").strip().toLowerCase(Locale.ROOT);
+        return query.isEmpty() || Arrays.stream(values)
+                .anyMatch(value -> value != null && value.toLowerCase(Locale.ROOT).contains(query));
+    }
+
+    private void filter() {
+        AuditReport report = payload.report();
+        switch (tab) {
+            case ITEMS -> {
+                var rows = new ArrayList<TagRow>();
+                for (var finding : report.untaggedLookalikes()) {
+                    rows.add(new TagRow(finding.itemId(), itemName(finding.itemId()), finding.reason(),
+                            StagedChanges.plainTag(finding.suggestedTag()), List.of(finding.itemId())));
+                }
+                for (var finding : report.brokenTags()) {
+                    String bridge = finding.suggestedBridgeTag();
+                    rows.add(new TagRow(bridge, "#" + StagedChanges.plainTag(finding.tag()),
+                            finding.reason() + " Used by " + finding.recipeCount() + " recipes.",
+                            StagedChanges.plainTag(finding.tag()), bridge == null ? List.of() : List.of(bridge)));
+                }
+                rows.removeIf(row -> !matches(row.title(), row.icon(), row.tag()));
+                itemList.rows(rows);
+            }
+            case RECIPES -> {
+                var rows = new ArrayList<RecipeRow>();
+                var findings = new LinkedHashSet<String>();
+                for (var finding : report.hardcodedRecipes()) {
+                    findings.add(finding.recipeId());
+                    if (matches(finding.recipeId(), finding.hardcodedItem(), finding.suggestedTag(),
+                            itemName(finding.resultItem()), itemName(finding.hardcodedItem()))) {
+                        rows.add(new RecipeRow(finding.recipeId(), finding.resultItem(), finding));
+                    }
+                }
+                grids.values().stream().filter(grid -> !findings.contains(grid.recipeId()))
+                        .filter(grid -> matches(grid.recipeId(), grid.outputItemId(), itemName(grid.outputItemId()))
+                                || grid.slots3x3().stream().flatMap(List::stream).anyMatch(this::matches))
+                        .forEach(grid -> rows.add(new RecipeRow(grid.recipeId(), grid.outputItemId(), null)));
+                recipeList.rows(rows);
+                if (!rows.contains(selectedRecipe)) {
+                    selectedRecipe = rows.isEmpty() ? null : rows.get(0);
+                }
+            }
+            case CONFLICTS -> {
+                var rows = new ArrayList<ConflictRow>();
+                for (var finding : report.recipeCollisions()) {
+                    String inputName = ITEM_ID.matcher(finding.conflictingInput())
+                            .replaceAll(id -> Matcher.quoteReplacement(itemName(id.group())));
+                    if (matches(finding.recipeA(), finding.recipeB(), itemName(finding.resultA()),
+                            itemName(finding.resultB()), finding.conflictingInput(), inputName)) {
+                        rows.add(new ConflictHeader(finding, inputName));
+                        rows.add(new CollisionRow(finding, finding.recipeA(), finding.recipeB(), finding.resultA(), finding.modA()));
+                        rows.add(new CollisionRow(finding, finding.recipeB(), finding.recipeA(), finding.resultB(), finding.modB()));
+                    }
+                }
+                for (var group : report.duplicateGroups()) {
+                    if (matches(group.normalizedName(), group.suggestedTag())
+                            || group.items().stream().anyMatch(item -> matches(item.id(), item.displayName()))) {
+                        rows.add(new GroupRow(group));
+                    }
+                }
+                conflictList.rows(rows);
+                if (!rows.contains(selectedConflict)) {
+                    select(rows.stream().filter(row -> !(row instanceof ConflictHeader)).findFirst().orElse(null));
+                }
+            }
+            case WOOD -> {
+                woodList.rows(report.woodMatrix().woodSets().stream()
+                        .filter(wood -> !namespace(wood.woodId()).equals("minecraft"))
+                        .filter(wood -> matches(wood.name(), wood.woodId()))
+                        .sorted(Comparator.comparing(WoodMatrix.WoodSet::name, String.CASE_INSENSITIVE_ORDER)).toList());
+            }
+            case DRAFT -> { }
+        }
+    }
+
+    private void select(ConflictRow row) {
+        selectedConflict = row;
+        if (row instanceof GroupRow group) {
+            groupList.rows(group.group().items());
+            groupList.scrollTo(0);
+        }
+    }
+
+    private void loadEntries() {
+        var rows = new ArrayList<EntryRow>();
+        if (payload.everyCompat().installed()) {
+            payload.everyCompat().entries().entrySet().stream()
+                    .filter(entry -> !entry.getValue().isEmpty())
+                    .map(entry -> new EntryRow(entry.getKey(), null, modName(entry.getKey())))
+                    .sorted(Comparator.comparing(EntryRow::label, String.CASE_INSENSITIVE_ORDER))
+                    .forEach(header -> {
+                        rows.add(header);
+                        payload.everyCompat().entries().get(header.mod()).keySet().stream().sorted()
+                                .forEach(name -> rows.add(new EntryRow(header.mod(), name, titleCase(name))));
+                    });
+        }
+        entryList.rows(rows);
+    }
+
+    private String modName(String module) {
+        String name = host.modDisplayName(module);
+        if (name == null) name = host.modDisplayName(WoodOrigins.decorMod(module));
+        return name == null ? titleCase(WoodOrigins.decorMod(module)) : name;
+    }
+
+    private static String titleCase(String id) {
+        return Arrays.stream(id.split("[_/ ]+")).filter(word -> !word.isEmpty())
+                .map(word -> Character.toUpperCase(word.charAt(0)) + word.substring(1)).collect(Collectors.joining(" "));
+    }
+
+    private String itemName(String id) {
+        if (id == null) return "";
+        return displayNames.computeIfAbsent(id, key -> {
+            String name = host.itemDisplayName(key);
+            return name == null || name.isBlank() ? titleCase(WoodOrigins.path(key)) : name;
+        });
+    }
+
+    private boolean fixable(TagRow row) {
+        return !row.values().isEmpty();
+    }
+
+    private boolean fixable(HardcodedRecipeFinding finding) {
+        return finding != null && finding.rewritable();
+    }
+
+    private boolean allSelected() {
+        return tab == Tab.ITEMS
+                ? itemList.rows().stream().filter(this::fixable).allMatch(row -> staged.hasTag(row.tag(), row.values()))
+                : recipeList.rows().stream().map(RecipeRow::finding).filter(this::fixable).allMatch(staged::hasRewrite);
+    }
+
+    private void toggleAll() {
+        boolean add = !allSelected();
+        edit(() -> {
+            if (tab == Tab.ITEMS) {
+                itemList.rows().stream().filter(this::fixable).forEach(row -> staged.setTag(row.tag(), row.values(), add));
+            } else {
+                recipeList.rows().stream().map(RecipeRow::finding).filter(this::fixable).forEach(finding -> staged.setRewrite(finding, add));
+            }
+        });
+    }
+
+    private void updateButtons() {
+        tabButtons.forEach((value, button) -> label(button, titleCase(value.name().toLowerCase(Locale.ROOT))));
+        boolean hasPlan = payload.applyState().plan() != null;
+        serverButtons.forEach((type, button) -> active(button, pending == null && switch (type) {
+            case UNDO -> payload.applyState().canUndo();
+            case APPLY -> stagedTotal > 0 || hasPlan;
+            case RESET -> hasPlan || payload.applyState().canUndo();
+            case EXPORT_PROJECT, IMPORT_PROJECT -> !projectName.isEmpty();
+            case SAVE_COMPANION_CONFIG -> staged.everyCompatCount() + staged.almostUnifiedCount() > 0;
+            case CLEAR_DRAFT -> dirty || payload.draft() != null || stagedTotal > 0;
+            default -> true;
+        }));
+        if (selectAll != null) {
+            boolean any = tab == Tab.ITEMS ? itemList.rows().stream().anyMatch(this::fixable)
+                    : recipeList.rows().stream().map(RecipeRow::finding).anyMatch(this::fixable);
+            active(selectAll, any && pending == null);
+            label(selectAll, any && allSelected() ? "Clear shown" : "Select shown");
+        }
+        RecipeGridInfo grid = selectedGrid();
+        if (decrement != null) {
+            boolean canEdit = canEditOutput(grid);
+            int count = grid == null ? 0 : staged.outputCount(grid.recipeId(), grid.outputCount());
+            active(decrement, canEdit && count > 1);
+            active(increment, canEdit && count < 64);
+        }
+        if (resetSlot != null) {
+            active(resetSlot, canEditInputs(grid) && staged.slotReplacement(grid.recipeId(), editingSlot) != null);
+        }
+        if (formatButton != null) {
+            boolean kubeJs = staged.format().equals("kubejs");
+            label(formatButton, kubeJs ? "KubeJS" : "Format: Datapack");
+            // A draft from another pack can need KubeJS, so leave a way back to Datapack.
+            active(formatButton, pending == null && (payload.kubeJsInstalled() || kubeJs));
+        }
+    }
+
+    /** Call after native widgets have had a chance to handle the key. */
+    public boolean keyPressed(int keyCode) {
+        if (keyCode != 256) return false; // Escape
+        if (editingSlot != null) closePicker();
+        else onClose();
+        return true;
+    }
+
+    private void onClose() {
+        if (dirty && pending == null && !closeWarned) {
+            closeWarned = true;
+            say("Unsaved changes. Close again to discard.", GOLD);
+            return;
+        }
+        host.closeScreen();
+    }
+
+    // Input
+
+    /** Call after native widgets have had a chance to handle the click. */
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button != 0) {
+            return false;
+        }
+        for (ScrollList<?> list : activeLists()) {
+            if (list.startDrag(mouseX, mouseY)) {
+                return true;
+            }
+        }
+        switch (tab) {
+            case ITEMS -> {
+                TagRow row = itemList.rowAt(mouseX, mouseY);
+                if (row != null && fixable(row)) {
+                    edit(() -> staged.setTag(row.tag(), row.values(), !staged.hasTag(row.tag(), row.values())));
+                }
+            }
+            case RECIPES -> clickRecipes(mouseX, mouseY);
+            case CONFLICTS -> clickConflicts(mouseX, mouseY);
+            case WOOD -> clickWood(mouseX, mouseY);
+            case DRAFT -> {
+                var entry = stagedList.rowAt(mouseX, mouseY);
+                if (entry != null) {
+                    edit(entry.remove());
+                }
+            }
+        }
+        return true;
+    }
+
+    private void clickConflicts(double mouseX, double mouseY) {
+        ConflictRow row = conflictList.rowAt(mouseX, mouseY);
+        if (row != null && !(row instanceof ConflictHeader)) {
+            select(row);
+            if (mouseX < left + CHECKBOX_AREA) {
+                if (row instanceof CollisionRow collision) {
+                    edit(() -> {
+                        boolean disable = !staged.isRemoved(collision.recipe());
+                        staged.setRemoved(collision.recipe(), disable);
+                        // Keep one recipe of the pair.
+                        if (disable) staged.setRemoved(collision.other(), false);
+                    });
+                } else if (row instanceof GroupRow group) {
+                    List<String> ids = StagedChanges.itemIds(group.group());
+                    String tag = group.group().suggestedTag();
+                    edit(() -> staged.setTag(tag, ids, !staged.hasTag(tag, ids)));
+                }
+            }
+            return;
+        }
+        if (selectedConflict instanceof GroupRow group && unifiable(group.group())) {
+            var item = groupList.rowAt(mouseX, mouseY);
+            if (item != null && !item.modId().equals(staged.preferredMod(group.group()))) {
+                edit(() -> {
+                    if (!staged.prefer(group.group(), item.modId())) {
+                        say("minecraft always stays first in Almost Unified, so the vanilla item still wins here.", GOLD);
+                    }
+                });
+            }
+        }
+    }
+
+    private void clickWood(double mouseX, double mouseY) {
+        var wood = woodList.rowAt(mouseX, mouseY);
+        if (wood != null) {
+            selectedWood = wood.woodId();
+            if (mouseX < left + CHECKBOX_AREA && payload.everyCompat().installed()) {
+                String mod = namespace(wood.woodId());
+                String name = WoodOrigins.path(wood.woodId());
+                edit(() -> staged.setWood(mod, name, !staged.woodEnabled(mod, name)));
+            }
+            return;
+        }
+        EntryRow entry = entryList.rowAt(mouseX, mouseY);
+        if (entry != null && payload.everyCompat().installed()) {
+            edit(() -> {
+                boolean enable = !entryEnabled(entry);
+                if (entry.name() != null) {
+                    staged.setEntry(entry.mod(), entry.name(), enable);
+                } else {
+                    payload.everyCompat().entries().get(entry.mod()).keySet()
+                            .forEach(name -> staged.setEntry(entry.mod(), name, enable));
+                }
+            });
+        }
+    }
+
+    private boolean entryEnabled(EntryRow row) {
+        return row.name() != null ? staged.entryEnabled(row.mod(), row.name())
+                : payload.everyCompat().entries().get(row.mod()).keySet().stream()
+                        .allMatch(name -> staged.entryEnabled(row.mod(), name));
+    }
+
+    private static String namespace(String id) {
+        return id.substring(0, Math.max(0, id.indexOf(':')));
+    }
+
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        for (ScrollList<?> list : activeLists()) {
+            if (list.drag(mouseY)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        activeLists().forEach(ScrollList::stopDrag);
+        return false;
+    }
+
+    public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+        for (ScrollList<?> list : activeLists()) {
+            if (list.mouseScrolled(mouseX, mouseY, delta)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Rendering
+
+    public void render(int mouseX, int mouseY) {
+        hoverItem = null;
+        hoverText = List.of();
+        panel();
+        switch (tab) {
+            case ITEMS -> renderItems(mouseX, mouseY);
+            case RECIPES -> renderRecipes(mouseX, mouseY);
+            case CONFLICTS -> renderConflicts(mouseX, mouseY);
+            case WOOD -> renderWood(mouseX, mouseY);
+            case DRAFT -> renderDraft(mouseX, mouseY);
+        }
+        renderStatus(mouseX, mouseY);
+        if (hoverItem != null || !hoverText.isEmpty()) {
+            var tooltip = new ArrayList<String>();
+            if (hoverItem != null) {
+                tooltip.add(itemName(hoverItem));
+                tooltip.add(hoverItem);
+            }
+            tooltip.addAll(hoverText);
+            host.renderTooltip(tooltip, mouseX, mouseY);
+        }
+    }
+
+    private void panel() {
+        host.fill(panelX - 1, panelY - 1, panelX + panelWidth + 1, panelY + panelHeight + 1, 0xFF000000);
+        host.fill(panelX, panelY, panelX + panelWidth, panelY + panelHeight, 0xFF34343A);
+        bevel(panelX, panelY, panelWidth, panelHeight, 2, 0xFF7A7A80, 0xFF1C1C20);
+        int tabWidth = contentWidth / Tab.values().length;
+        int x = left + tab.ordinal() * tabWidth;
+        host.fill(x + 2, panelY + 23, x + tabWidth - 4, panelY + 24, GOLD);
+    }
+
+    private void bevel(int x, int y, int width, int height, int size, int light, int dark) {
+        host.fill(x, y, x + width, y + size, light);
+        host.fill(x, y, x + size, y + height, light);
+        host.fill(x + size, y + height - size, x + width, y + height, dark);
+        host.fill(x + width - size, y + size, x + width, y + height, dark);
+    }
+
+    private void outline(int x, int y, int w, int h, int color) {
+        bevel(x, y, w, h, 1, color, color);
+    }
+
+    private String fit(String text, int maxWidth) {
+        if (host.textWidth(text) <= maxWidth) return text;
+        String suffix = host.textWidth("...") <= maxWidth ? "..." : "";
+        return text.substring(0, prefixLength(text, maxWidth - host.textWidth(suffix))) + suffix;
+    }
+
+    private int prefixLength(String text, int maxWidth) {
+        int end = 0;
+        while (end < text.length()) {
+            int next = end + Character.charCount(text.codePointAt(end));
+            if (host.textWidth(text.substring(0, next)) > maxWidth) break;
+            end = next;
+        }
+        return end;
+    }
+
+    private List<String> wrap(String text, int maxWidth) {
+        var lines = new ArrayList<String>();
+        for (String paragraph : text.split("\n")) {
+            String remaining = paragraph.strip();
+            while (!remaining.isEmpty()) {
+                int end = prefixLength(remaining, maxWidth);
+                if (end == 0) break;
+                if (end < remaining.length() && remaining.charAt(end) != ' ') {
+                    int space = remaining.lastIndexOf(' ', end - 1);
+                    if (space > 0) end = space;
+                }
+                lines.add(remaining.substring(0, end));
+                remaining = remaining.substring(end).stripLeading();
+            }
+        }
+        return lines;
+    }
+
+    private void text(String text, int x, int y, int maxWidth, int color) {
+        host.drawString(fit(text, maxWidth), x, y, color, true);
+    }
+
+    /** Draws as many wrapped lines as fit and returns the next y. */
+    private int wrapped(String text, int x, int y, int maxWidth, int maxY, int color) {
+        for (String line : wrap(text, maxWidth)) {
+            if (y + LINE > maxY) break;
+            host.drawString(line, x, y, color, true);
+            y += LINE;
+        }
+        return y;
+    }
+
+    private void checkbox(int x, int y, boolean checked, boolean enabled) {
+        host.fill(x, y, x + 10, y + 10, enabled ? 0xFF101010 : 0xFF303030);
+        outline(x, y, 10, 10, enabled ? 0xFFA0A0A0 : 0xFF505050);
+        if (checked) {
+            host.drawString("x", x + 3, y, enabled ? GREEN : GRAY, false);
+        }
+    }
+
+    private static boolean inside(double mouseX, double mouseY, int x, int y, int width, int height) {
+        return mouseX >= x && mouseX < x + width && mouseY >= y && mouseY < y + height;
+    }
+
+    private static List<String> lines(String... values) {
+        return Arrays.stream(values).filter(value -> value != null && !value.isEmpty())
+                .toList();
+    }
+
+    private List<String> tooltipLines(String... values) {
+        return Arrays.stream(values).filter(value -> value != null && !value.isBlank())
+                .flatMap(value -> wrap(value, Math.min(280, width - 24)).stream()).toList();
+    }
+
+    private void empty(ScrollList<?> list, String text) {
+        if (list.rows().isEmpty()) {
+            boolean searching = tab != Tab.DRAFT && !searches.getOrDefault(tab, "").isBlank();
+            text(searching ? "No matches." : text, list.x() + 6, list.y() + 6, list.rowWidth() - 12, GRAY);
+        }
+    }
+
+    private void renderItems(int mouseX, int mouseY) {
+        itemList.render(host, mouseX, mouseY, (row, x, y, width, hovered) -> {
+            checkbox(x + 3, y + 6, staged.hasTag(row.tag(), row.values()) && fixable(row), fixable(row));
+            String icon = row.icon() == null ? null : cycle(List.of(row.icon()));
+            drawItem(icon, x + 17, y + 3);
+            text(row.title(), x + 37, y + 2, width - 40, WHITE);
+            boolean bridge = fixable(row) && row.values().get(0).startsWith("#");
+            text(!fixable(row) ? "Empty tag with no known replacement" : bridge ? "add " + row.values().get(0)
+                    : "#" + row.tag(), x + 37, y + 12, width - 40, fixable(row) ? AQUA : RED);
+            if (hovered) {
+                hoverItem = icon;
+                var recipes = recipeHints.computeIfAbsent(row.tag(), this::acceptingRecipes);
+                if (recipes.isEmpty()) {
+                    hoverText = tooltipLines(row.reason());
+                } else {
+                    var details = new ArrayList<String>();
+                    details.add(row.reason());
+                    details.add(recipes.size() + " loaded recipe(s) use this tag or a vanilla equivalent:");
+                    recipes.stream().limit(5).forEach(details::add);
+                    if (recipes.size() > 5) details.add("+" + (recipes.size() - 5) + " more");
+                    hoverText = tooltipLines(details.toArray(String[]::new));
+                }
+            }
+        });
+        empty(itemList, "Every item is tagged.");
+    }
+
+    private List<String> acceptingRecipes(String tag) {
+        String selector = "#" + tag;
+        var ids = new LinkedHashSet<String>();
+        var equivalents = new LinkedHashSet<>(tagMembers(tag));
+        payload.report().hardcodedRecipes().stream()
+                .filter(finding -> tag.equals(StagedChanges.plainTag(finding.suggestedTag())))
+                .filter(finding -> grids.containsKey(finding.recipeId()))
+                .forEach(finding -> {
+                    ids.add(finding.recipeId());
+                    equivalents.add(finding.hardcodedItem());
+                });
+        grids.values().stream().filter(grid -> usesTag(grid, selector, equivalents))
+                .forEach(grid -> ids.add(grid.recipeId()));
+        return ids.stream().map(id -> itemName(grids.get(id).outputItemId()) + " (" + id + ")").toList();
+    }
+
+    private boolean usesTag(RecipeGridInfo grid, String selector, Set<String> equivalents) {
+        for (int slot = 0; slot < 9; slot++) {
+            String exact = staged.slotReplacement(grid.recipeId(), slot);
+            if (exact != null) {
+                if (selector.equals(exact)) return true;
+                continue;
+            }
+            for (String input : grid.slots3x3().get(slot)) {
+                String replacement = staged.replacement(grid.recipeId(), input);
+                String current = replacement == null ? input : replacement;
+                if (selector.equals(current) || (current.startsWith("minecraft:") && equivalents.contains(current))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void initRecipeControls() {
+        if (editingSlot != null) {
+            int y = top + 39;
+            button("slot.back", "Back", sideX + sideWidth - 44, y, 44, this::closePicker);
+            resetSlot = button("slot.reset", "Reset", sideX + sideWidth - 94, y, 46, () -> setSlot(null));
+            host.addTextBox("slot.search", sideX + 1, y + 22, sideWidth - 2, 14,
+                    "Find item or #tag", pickerQuery, this::filterPicker);
+        } else if (!grids.isEmpty()) {
+            int x = previewX() + 103;
+            int y = previewY();
+            decrement = button("output.minus", "-", x, y + 34, 20, () -> stepOutput(-1));
+            increment = button("output.plus", "+", x, y + 12, 20, () -> stepOutput(1));
+        }
+    }
+
+    private RecipeGridInfo selectedGrid() {
+        return selectedRecipe == null ? null : grids.get(selectedRecipe.id());
+    }
+
+    private boolean canEditInputs(RecipeGridInfo grid) {
+        return grid != null && !Boolean.FALSE.equals(grid.editableInputs()) && canEditRecipe(grid);
+    }
+
+    private boolean canEditOutput(RecipeGridInfo grid) {
+        return grid != null && !Boolean.FALSE.equals(grid.editableOutput()) && canEditRecipe(grid);
+    }
+
+    private boolean canEditRecipe(RecipeGridInfo grid) {
+        var finding = selectedRecipe.finding();
+        return !isBusy() && !staged.isRemoved(grid.recipeId()) && (finding == null || finding.rewritable());
+    }
+
+    private void clickRecipes(double mouseX, double mouseY) {
+        RecipeRow row = recipeList.rowAt(mouseX, mouseY);
+        if (row != null) {
+            selectedRecipe = row;
+            if (editingSlot != null) closePicker();
+            if (mouseX < left + CHECKBOX_AREA && fixable(row.finding())) {
+                edit(() -> staged.setRewrite(row.finding(), !staged.hasRewrite(row.finding())));
+            }
+            updateButtons();
+            return;
+        }
+        RecipeGridInfo grid = selectedGrid();
+        if (!canEditInputs(grid)) return;
+        if (editingSlot != null) {
+            PickerRow choice = pickerList.rowAt(mouseX, mouseY);
+            if (choice != null) setSlot(choice.id().startsWith("#") ? choice.id() : "item:" + choice.id());
+            return;
+        }
+        for (SlotBox slot : inputSlots(grid)) {
+            if (inside(mouseX, mouseY, slot.x() - 1, slot.y() - 1, 18, 18)) {
+                openPicker(slot.index());
+                return;
+            }
+        }
+    }
+
+    private void openPicker(int slot) {
+        editingSlot = slot;
+        pickerQuery = "";
+        filterPicker("");
+        rebuildWidgets();
+        host.playClickSound();
+    }
+
+    private void closePicker() {
+        editingSlot = null;
+        rebuildWidgets();
+    }
+
+    private void filterPicker(String text) {
+        if (pickerCatalog == null) {
+            var tags = new LinkedHashSet<String>();
+            host.allTagIds().forEach(tag -> tags.add(StagedChanges.plainTag(tag)));
+            tags.addAll(stagedMembers.keySet());
+            var choices = new ArrayList<PickerRow>();
+            tags.stream().sorted().forEach(tag -> choices.add(new PickerRow("#" + tag, "#" + tag)));
+            host.allItemIds().stream().filter(id -> !id.equals("minecraft:air")).distinct().sorted()
+                    .forEach(id -> choices.add(new PickerRow(id, itemName(id))));
+            pickerCatalog = List.copyOf(choices);
+        }
+        pickerQuery = text;
+        String query = text.strip().toLowerCase(Locale.ROOT);
+        pickerList.rows(pickerCatalog.stream().filter(row -> row.id().contains(query)
+                || row.name().toLowerCase(Locale.ROOT).contains(query)).toList());
+        pickerList.scrollTo(0);
+    }
+
+    private void setSlot(String target) {
+        RecipeGridInfo grid = selectedGrid();
+        if (!canEditInputs(grid) || editingSlot == null) return;
+        int slot = editingSlot;
+        List<String> candidates = grid.slots3x3().get(slot);
+        String original = candidates.isEmpty() ? null : candidates.get(0);
+        edit(() -> staged.setSlot(grid.recipeId(), slot, original, target));
+    }
+
+    private void stepOutput(int delta) {
+        RecipeGridInfo grid = selectedGrid();
+        if (!canEditOutput(grid)) return;
+        int current = staged.outputCount(grid.recipeId(), grid.outputCount());
+        int count = Math.max(1, Math.min(64, current + delta));
+        if (count != current) {
+            edit(() -> staged.setOutputCount(grid.recipeId(), count == grid.outputCount() ? null : count));
+        }
+    }
+
+    private void renderRecipes(int mouseX, int mouseY) {
+        recipeList.render(host, mouseX, mouseY, (row, x, y, width, hovered) -> {
+            HardcodedRecipeFinding finding = row.finding();
+            if (row.equals(selectedRecipe)) outline(x, y, width, ROW, GOLD);
+            if (finding != null) checkbox(x + 3, y + 6, staged.hasRewrite(finding), fixable(finding));
+            String icon = itemIcon(row.result());
+            drawItem(icon, x + 17, y + 3);
+            text(itemName(row.result()), x + 37, y + 2, width - 40, WHITE);
+            String details = finding == null ? row.id()
+                    : itemName(finding.hardcodedItem()) + " -> #" + StagedChanges.plainTag(finding.suggestedTag());
+            text(details, x + 37, y + 12, width - 40, fixable(finding) ? AQUA : GRAY);
+            if (hovered) {
+                if (mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) hoverItem = icon;
+                hoverText = lines(row.id(), finding == null ? null : finding.reason(),
+                        finding != null && !fixable(finding) ? "This recipe has no editable source." : null);
+            }
+        });
+        empty(recipeList, "No recipes to review.");
+        if (editingSlot != null) {
+            renderPicker(mouseX, mouseY);
+        } else if (selectedRecipe != null) {
+            var finding = selectedRecipe.finding();
+            int y = renderRecipe(selectedRecipe.id(), selectedRecipe.result(), finding, mouseX, mouseY);
+            if (finding != null) {
+                y = renderSuggestion(finding, y, mouseX, mouseY);
+                wrapped(finding.reason(), sideX, y, sideWidth, bottom, GRAY);
+            }
+        }
+    }
+
+    private int renderSuggestion(HardcodedRecipeFinding finding, int y, int mouseX, int mouseY) {
+        if (y + 18 > bottom) return y;
+        String from = finding.hardcodedItem();
+        String stagedTarget = staged.replacement(finding.recipeId(), from);
+        String target = stagedTarget == null ? "#" + StagedChanges.plainTag(finding.suggestedTag()) : stagedTarget;
+        drawItem(itemIcon(from), sideX + 2, y);
+        host.drawString("->", sideX + 23, y + 5, WHITE, true);
+        drawItem(cycle(List.of(target)), sideX + 38, y);
+        text(target, sideX + 58, y + 5, sideWidth - 58, AQUA);
+        if (inside(mouseX, mouseY, sideX, y, sideWidth, 18)) {
+            hoverText = tooltipLines("Current: " + from, (stagedTarget == null ? "Suggested: " : "Staged: ") + target);
+        }
+        return y + 20;
+    }
+
+    private void renderPicker(int mouseX, int mouseY) {
+        RecipeGridInfo grid = selectedGrid();
+        text("Edit slot " + (editingSlot + 1), sideX, top + 19, sideWidth, WHITE);
+        List<String> current = grid == null ? List.of() : grid.slots3x3().get(editingSlot);
+        String replacement = grid == null ? null : staged.slotReplacement(grid.recipeId(), editingSlot);
+        String state = replacement == null ? "Current: " + describe(current) : "Staged: " + replacement;
+        text(state, sideX, top + 29, sideWidth, replacement == null ? GRAY : GOLD);
+        if (inside(mouseX, mouseY, sideX, top + 29, sideWidth, LINE)) {
+            hoverText = tooltipLines("Current: " + describe(current), replacement == null ? null : state);
+        }
+        pickerList.render(host, mouseX, mouseY, (row, x, y, width, hovered) -> {
+            if (row.id().equals(replacement)) outline(x, y, width, ROW, GOLD);
+            String icon = cycle(List.of(row.id()));
+            drawItem(icon, x + 3, y + 3);
+            text(row.name(), x + 23, y + (row.name().equals(row.id()) ? 7 : 2), width - 26, WHITE);
+            if (!row.name().equals(row.id())) text(row.id(), x + 23, y + 12, width - 26, GRAY);
+            if (hovered) hoverText = lines(row.name(), row.name().equals(row.id()) ? null : row.id(),
+                    "Click to stage this replacement");
+        });
+        if (pickerList.rows().isEmpty()) text("No matching items or tags.", sideX + 4, pickerList.y() + 5, sideWidth - 8, GRAY);
+    }
+
+    private int previewX() {
+        return sideX + (sideWidth - RECIPE_WIDTH) / 2;
+    }
+
+    private int previewY() {
+        return top + 40;
+    }
+
+    private List<SlotBox> inputSlots(RecipeGridInfo grid) {
+        int x = previewX();
+        int y = previewY();
+        if (singleInput(grid)) {
+            int slot = 4;
+            for (int i = 0; i < 9; i++) {
+                if (!grid.slots3x3().get(i).isEmpty()) {
+                    slot = i;
+                    break;
+                }
+            }
+            return List.of(new SlotBox(slot, x + 21, y + 26));
+        }
+        var slots = new ArrayList<SlotBox>(9);
+        for (int i = 0; i < 9; i++) slots.add(new SlotBox(i, x + 6 + i % 3 * 18, y + 6 + i / 3 * 18));
+        return slots;
+    }
+
+    private int renderRecipe(String recipe, String result, HardcodedRecipeFinding finding, int mouseX, int mouseY) {
+        RecipeGridInfo grid = grids.get(recipe);
+        int y = top + 19;
+        text(itemName(result), sideX, y, sideWidth, WHITE);
+        String shape = grid == null ? "" : WoodOrigins.path(String.valueOf(grid.recipeType()));
+        text(shape.isEmpty() ? recipe : titleCase(shape), sideX, y + LINE, sideWidth, GRAY);
+        if (inside(mouseX, mouseY, sideX, y, sideWidth, 2 * LINE)) hoverText = lines(recipe);
+        if (grid == null) {
+            return wrapped("No preview is available for this recipe.", sideX, previewY(), sideWidth, bottom, GRAY) + 2;
+        }
+        boolean editable = tab == Tab.RECIPES;
+        int x = previewX();
+        y = previewY();
+        host.fill(x, y, x + RECIPE_WIDTH, y + RECIPE_HEIGHT, 0xFFC6C6C6);
+        bevel(x, y, RECIPE_WIDTH, RECIPE_HEIGHT, 1, WHITE, 0xFF555555);
+        for (SlotBox slot : inputSlots(grid)) {
+            renderInput(grid, slot, finding, editable, mouseX, mouseY);
+        }
+        host.drawString("->", x + (singleInput(grid) ? 49 : 62), y + 30, 0xFF505050, false);
+        int outX = x + (editable ? 82 : 94);
+        int outY = y + 25;
+        int count = staged.outputCount(recipe, grid.outputCount());
+        drawSlot(outX, outY, count != grid.outputCount());
+        drawItem(itemIcon(grid.outputItemId()), outX, outY);
+        host.drawString("x" + count, outX, outY + 19, 0xFF303030, false);
+        if (inside(mouseX, mouseY, outX - 1, outY - 1, 18, 18)) {
+            hoverItem = itemIcon(grid.outputItemId());
+            hoverText = lines("Output count: " + grid.outputCount(),
+                    count == grid.outputCount() ? null : "Staged count: " + count);
+        }
+        return y + RECIPE_HEIGHT + 5;
+    }
+
+    private static boolean singleInput(RecipeGridInfo grid) {
+        String type = WoodOrigins.path(String.valueOf(grid.recipeType()));
+        return COOKING_TYPES.contains(type) || (!grid.shaped() && !type.startsWith("crafting")
+                && grid.slots3x3().stream().filter(slot -> !slot.isEmpty()).count() == 1);
+    }
+
+    private void renderInput(RecipeGridInfo grid, SlotBox slot, HardcodedRecipeFinding finding,
+                             boolean editable, int mouseX, int mouseY) {
+        List<String> candidates = grid.slots3x3().get(slot.index());
+        String exact = staged.slotReplacement(grid.recipeId(), slot.index());
+        var shown = new LinkedHashSet<String>();
+        var replacements = new LinkedHashSet<String>();
+        if (exact != null) {
+            shown.add(exact);
+            replacements.add("Staged: " + exact);
+        } else {
+            for (String candidate : candidates) {
+                String stagedTarget = staged.replacement(grid.recipeId(), candidate);
+                if (stagedTarget != null) {
+                    shown.add(stagedTarget);
+                    replacements.add("Staged: " + candidate + " -> " + stagedTarget);
+                } else if (finding != null && candidate.equals(finding.hardcodedItem())) {
+                    String target = "#" + StagedChanges.plainTag(finding.suggestedTag());
+                    shown.add(target);
+                    replacements.add("Suggested: " + target);
+                } else {
+                    shown.add(candidate);
+                }
+            }
+        }
+        drawSlot(slot.x(), slot.y(), !replacements.isEmpty());
+        String icon = cycle(List.copyOf(shown));
+        drawItem(icon, slot.x(), slot.y());
+        if (inside(mouseX, mouseY, slot.x() - 1, slot.y() - 1, 18, 18)) {
+            hoverItem = icon;
+            var details = new ArrayList<String>();
+            details.add("Current: " + describe(candidates));
+            details.addAll(replacements);
+            if (editable) details.add(canEditInputs(grid) ? "Click slot to edit manually" : "Slot editing unavailable");
+            hoverText = tooltipLines(details.toArray(String[]::new));
+        }
+    }
+
+    private static String describe(List<String> candidates) {
+        return candidates.isEmpty() ? "Empty" : String.join(" or ", candidates);
+    }
+
+    private void drawSlot(int x, int y, boolean changed) {
+        host.fill(x, y, x + 16, y + 16, changed ? 0xFF556947 : 0xFF858585);
+        bevel(x - 1, y - 1, 18, 18, 1, changed ? GOLD : 0xFF383838, changed ? GOLD : WHITE);
+    }
+
+    private static String itemIcon(String id) {
+        return id == null || id.isBlank() || "minecraft:air".equals(id) ? null : id;
+    }
+
+    private void drawItem(String id, int x, int y) {
+        if (id != null) host.renderItem(id, x, y);
+    }
+
+    private String cycle(List<String> ingredients) {
+        if (ingredients.isEmpty()) return null;
+        if (ingredients.size() == 1 && !ingredients.get(0).startsWith("#")) return itemIcon(ingredients.get(0));
+        var options = new LinkedHashSet<String>();
+        for (String ingredient : ingredients) {
+            if (ingredient.startsWith("#")) options.addAll(tagMembers(ingredient));
+            else if (itemIcon(ingredient) != null) options.add(ingredient);
+        }
+        if (options.isEmpty()) return "minecraft:barrier";
+        int index = Math.floorMod(Math.floorDiv(host.nowMillis(), 1200), options.size());
+        return new ArrayList<>(options).get(index);
+    }
+
+    private List<String> tagMembers(String tag) {
+        return tagIcons.computeIfAbsent(StagedChanges.plainTag(tag), id -> {
+            var items = new LinkedHashSet<String>();
+            collectTagMembers(id, items, new LinkedHashSet<>());
+            return List.copyOf(items);
+        });
+    }
+
+    private void collectTagMembers(String tag, Set<String> items, Set<String> seen) {
+        if (!seen.add(tag)) return;
+        host.tagItemIds(tag).stream().filter(id -> itemIcon(id) != null).forEach(items::add);
+        for (String member : stagedMembers.getOrDefault(tag, List.of())) {
+            if (member.startsWith("#")) collectTagMembers(StagedChanges.plainTag(member), items, seen);
+            else if (itemIcon(member) != null) items.add(member);
+        }
+    }
+
+    private void renderConflicts(int mouseX, int mouseY) {
+        conflictList.render(host, mouseX, mouseY, (row, x, y, width, hovered) -> {
+            if (row == selectedConflict) {
+                outline(x, y, width, ROW, GOLD);
+            }
+            if (row instanceof ConflictHeader header) {
+                text("Same input, different result", x + 3, y + 2, width - 6, GOLD);
+                text(header.input(), x + 3, y + 12, width - 6, GRAY);
+                if (hovered) hoverText = lines(header.finding().reason(), header.input());
+            } else if (row instanceof CollisionRow collision) {
+                boolean removed = staged.isRemoved(collision.recipe());
+                checkbox(x + 3, y + 6, removed, true);
+                String icon = cycle(List.of(collision.result()));
+                drawItem(icon, x + 17, y + 3);
+                text(itemName(collision.result()) + " (" + collision.mod() + ")", x + 37, y + 2, width - 40,
+                        removed ? GRAY : WHITE);
+                text((removed ? "Disabled: " : "Disable ") + collision.recipe(), x + 37, y + 12, width - 40,
+                        removed ? RED : GRAY);
+                if (hovered && mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) hoverItem = icon;
+                else if (hovered) hoverText = lines(collision.recipe());
+            } else if (row instanceof GroupRow group) {
+                renderGroupRow(group.group(), x, y, width, hovered, mouseX);
+            }
+        });
+        empty(conflictList, "No recipe conflicts or duplicate items.");
+        if (selectedConflict instanceof CollisionRow collision) {
+            int y = renderRecipe(collision.recipe(), collision.result(), null, mouseX, mouseY);
+            wrapped(collision.finding().reason(), sideX, y, sideWidth, bottom, GRAY);
+        } else if (selectedConflict instanceof GroupRow group) {
+            renderGroup(group.group(), mouseX, mouseY);
+        }
+    }
+
+    private void renderGroupRow(DuplicateGroup group, int x, int y, int width, boolean hovered,
+                                int mouseX) {
+        checkbox(x + 3, y + 6, staged.hasTag(group.suggestedTag(), StagedChanges.itemIds(group)), true);
+        int shown = Math.min(group.items().size(), 3);
+        for (int index = 0; index < shown; index++) {
+            String icon = cycle(List.of(group.items().get(index).id()));
+            int iconX = x + 17 + index * 18;
+            drawItem(icon, iconX, y + 3);
+            if (hovered && mouseX >= iconX && mouseX < iconX + 18) hoverItem = icon;
+        }
+        int textX = x + 19 + shown * 18;
+        text(groupName(group) + " x" + group.items().size(), textX, y + 2,
+                x + width - textX - 2, WHITE);
+        text("#" + StagedChanges.plainTag(group.suggestedTag()), textX, y + 12, x + width - textX - 2, AQUA);
+        if (hovered && hoverItem == null) {
+            hoverText = lines("Check this to put all " + group.items().size() + " items in #"
+                    + StagedChanges.plainTag(group.suggestedTag()));
+        }
+    }
+
+    private String groupName(DuplicateGroup group) {
+        return group.items().stream().map(DuplicateGroup.Item::id).filter(id -> itemIcon(id) != null)
+                .map(this::itemName).findFirst()
+                .or(() -> group.items().stream().map(DuplicateGroup.Item::displayName).filter(name -> !name.isBlank()).findFirst())
+                .orElseGet(() -> titleCase(group.normalizedName()));
+    }
+
+    private void renderGroup(DuplicateGroup group, int mouseX, int mouseY) {
+        boolean auInstalled = payload.almostUnified().installed();
+        boolean installed = unifiable(group);
+        String preferred = installed ? staged.preferredMod(group) : null;
+        int y = top + 19;
+        text("Almost Unified: " + (auInstalled ? "installed" : "not installed"), sideX, y, sideWidth,
+                auInstalled ? GREEN : RED);
+        wrapped(installed ? "Click the mod whose item recipes should make."
+                : auInstalled ? "Almost Unified ignores this tag." : "Install it to pick one mod's item.",
+                sideX, y + LINE, sideWidth, y + 33, GRAY);
+        groupList.render(host, mouseX, mouseY, (item, x, rowY, width, hovered) -> {
+            String icon = cycle(List.of(item.id()));
+            drawItem(icon, x + 2, rowY + 3);
+            if (installed) {
+                boolean current = item.modId().equals(preferred);
+                host.fill(x + 21, rowY + 2, x + width - 2, rowY + ROW - 2, current ? 0xFF2F5F2F : 0xFF5A5A5A);
+                bevel(x + 21, rowY + 2, width - 23, ROW - 4, 1, current ? 0xFF1C1C1C : 0xFF9A9A9A,
+                        current ? 0xFF5F9F5F : 0xFF2A2A2A);
+                text((current ? "Using " : "Prefer ") + compactMod(item.modId()), x + 25, rowY + 7, width - 30, WHITE);
+            } else {
+                text(itemName(item.id()), x + 22, rowY + 2, width - 24, WHITE);
+                text(item.modId(), x + 22, rowY + 12, width - 24, GRAY);
+            }
+            if (hovered) {
+                hoverItem = icon;
+                if (installed) hoverText = lines((item.modId().equals(preferred) ? "Preferred: " : "Prefer ") + item.modId(),
+                        "This order applies to every item both mods share.");
+            }
+        });
+    }
+
+    /** Almost Unified only unifies material tags, so furniture duplicates like #forge:acacia_chair get no button. */
+    private boolean unifiable(DuplicateGroup group) {
+        return payload.almostUnified().installed() && AlmostUnifiedConfig.isUnifiableTag(group.suggestedTag());
+    }
+
+    /** Drops common decor prefixes and separators so the mod name fits the button. */
+    private static String compactMod(String modId) {
+        String name = modId.startsWith("mcw") && modId.length() > 3 ? modId.substring(3) : modId;
+        return name.replace('_', ' ');
+    }
+
+    private void renderWood(int mouseX, int mouseY) {
+        woodList.render(host, mouseX, mouseY, (wood, x, y, width, hovered) ->
+                renderWoodRow(wood, x, y, width, hovered, mouseX));
+        empty(woodList, "No modded woods found.");
+        renderEntries(mouseX, mouseY);
+    }
+
+    private void renderWoodRow(WoodMatrix.WoodSet wood, int x, int y, int width, boolean hovered,
+                               int mouseX) {
+        if (wood.woodId().equals(selectedWood)) {
+            host.fill(x, y, x + width, y + 18, 0x30FFFFFF);
+        }
+        String mod = namespace(wood.woodId());
+        String name = WoodOrigins.path(wood.woodId());
+        boolean toggle = payload.everyCompat().installed();
+        boolean enabled = !toggle || staged.woodEnabled(mod, name);
+        if (toggle) {
+            checkbox(x + 3, y + 4, enabled, pending == null);
+        }
+        int iconX = x + (payload.everyCompat().installed() ? 17 : 3);
+        String icon = itemIcon(wood.plankId());
+        drawItem(icon, iconX, y + 1);
+
+        WoodMatrix matrix = payload.report().woodMatrix();
+        Map<String, Integer> coverage = matrix.coverage().getOrDefault(wood.woodId(), Map.of());
+        int total = matrix.decorMods().size();
+        long covered = matrix.decorMods().stream().filter(decor -> coverage.getOrDefault(decor.modId(), 0) > 0).count();
+        String count = total == 0 ? "" : covered + "/" + total;
+        int countX = x + width - 4 - host.textWidth(count);
+        host.drawString(count, countX, y + 5, covered < total ? AMBER : GRAY, true);
+        text(wood.name(), iconX + 20, y + 5, countX - iconX - 26, enabled ? WHITE : GRAY);
+        if (hovered) {
+            if (mouseX >= iconX && mouseX < iconX + 16) hoverItem = icon;
+            String toggleHint = toggle && mouseX < x + CHECKBOX_AREA
+                    ? (enabled ? "Disable Every Compat for this wood" : "Enable Every Compat for this wood") : null;
+            hoverText = tooltipLines(hoverItem == null ? wood.name() : null,
+                    coverageLine("Covered: ", matrix, coverage, true),
+                    coverageLine("Missing: ", matrix, coverage, false), toggleHint);
+        }
+    }
+
+    /** Returns null when no mod is in the wanted state. */
+    private static String coverageLine(String label, WoodMatrix matrix, Map<String, Integer> coverage, boolean covered) {
+        String mods = matrix.decorMods().stream()
+                .filter(decor -> (coverage.getOrDefault(decor.modId(), 0) > 0) == covered)
+                .map(WoodMatrix.DecorMod::name).collect(Collectors.joining(", "));
+        return mods.isEmpty() ? null : label + mods;
+    }
+
+    private void renderEntries(int mouseX, int mouseY) {
+        boolean installed = payload.everyCompat().installed();
+        Widget save = serverButtons.get(ActionType.SAVE_COMPANION_CONFIG);
+        int headingWidth = save == null ? sideWidth : sideWidth - 78;
+        text("Every Compat", sideX, top + 4, headingWidth, WHITE);
+        if (save != null && save.hovered(mouseX, mouseY)) {
+            hoverText = tooltipLines("Writes companion settings. Apply also saves them.",
+                    host.isLocalServer() ? null : DEDICATED_WARNING);
+        }
+        if (staged.disablesEveryCompat()) {
+            wrapped(EC_DISABLE_WARNING, sideX, top + 19, sideWidth, entryList.y(), AMBER);
+        }
+        entryList.render(host, mouseX, mouseY, (row, x, y, width, hovered) -> {
+            boolean header = row.name() == null;
+            boolean enabled = entryEnabled(row);
+            int indent = header ? 3 : 13;
+            checkbox(x + indent, y + 2, enabled, pending == null);
+            text(row.label(), x + indent + 14, y + 3, width - indent - 16, header || enabled ? WHITE : GRAY);
+            if (hovered) {
+                hoverText = lines(row.label(), header ? "Toggle all blocks" : null);
+            }
+        });
+        if (entryList.rows().isEmpty()) {
+            wrapped(!installed ? "Every Compat is not installed."
+                            : !payload.everyCompat().fileExists()
+                            ? "Start the game once with Every Compat to create its config."
+                            : "Every Compat lists no blocks.", sideX + 6, entryList.y() + 6, sideWidth - 12, bottom, GRAY);
+        }
+    }
+
+    private void renderDraft(int mouseX, int mouseY) {
+        text("Staged changes (click to remove)", left, top, mainWidth(), WHITE);
+        stagedList.render(host, mouseX, mouseY, (entry, x, y, width, hovered) -> {
+            host.drawString("x", x + 4, y + 4, hovered ? RED : GRAY, true);
+            int textX = x + 14;
+            if (entry.icon() != null) {
+                drawItem(cycle(List.of(entry.icon())), textX, y + 1);
+                textX += 19;
+            }
+            text(entry.text(), textX, y + 5, x + width - textX - 2, WHITE);
+            if (hovered) hoverText = lines(entry.text(), "Click to remove");
+        });
+        empty(stagedList, "Nothing is staged.");
+        if (formatButton != null) {
+            if (!payload.kubeJsInstalled() && formatButton.hovered(mouseX, mouseY)) {
+                hoverText = lines("Install KubeJS to use its format.");
+            }
+            String target = staged.format().equals("kubejs") ? "To: kubejs folder" : "To: " + payload.targetDescription();
+            int targetY = formatButton.y() + 20;
+            text(target, sideX, targetY, sideWidth, GRAY);
+            if (inside(mouseX, mouseY, sideX, targetY, sideWidth, LINE)) {
+                hoverText = lines(target);
+            }
+        }
+        int y = serverButtons.get(ActionType.RESET).y() + 24;
+        for (String warning : companionWarnings()) {
+            if (y + LINE > bottom) break;
+            int warningTop = y;
+            y = wrapped(warning, sideX, y, sideWidth, bottom, AMBER) + 2;
+            if (inside(mouseX, mouseY, sideX, warningTop, sideWidth, y - warningTop)) {
+                hoverText = lines(warning);
+            }
+        }
+        List<String> warnings = payload.report().warnings();
+        if (!warnings.isEmpty() && y + LINE <= bottom) {
+            text(warnings.size() + " scan warnings", sideX, y, sideWidth, AMBER);
+            if (inside(mouseX, mouseY, sideX, y, sideWidth, LINE)) {
+                hoverText = lines(warnings.stream().limit(8).toArray(String[]::new));
+            }
+        }
+    }
+
+    /** Every Compat disables hide blocks from tabs and recipes, and a dedicated server's config/ must reach every client. */
+    private List<String> companionWarnings() {
+        var result = new ArrayList<String>();
+        if (staged.disablesEveryCompat()) {
+            result.add(EC_DISABLE_WARNING);
+        }
+        if (staged.everyCompatCount() + staged.almostUnifiedCount() > 0 && !host.isLocalServer()) {
+            result.add(DEDICATED_WARNING);
+        }
+        return result;
+    }
+
+    /** The only place for server answers, the restart reminder and the staged count. */
+    private void renderStatus(int mouseX, int mouseY) {
+        String status = message;
+        int color = messageColor;
+        boolean remind = restartRequired && !message.toLowerCase(Locale.ROOT).contains("restart");
+        if (message.isEmpty()) {
+            String count = stagedTotal == 0 && !dirty ? "" : stagedTotal + " staged" + (dirty ? ", not saved" : "");
+            status = remind ? "Restart required. " + count : count;
+            color = remind ? AMBER : GRAY;
+        } else if (remind && messageColor == GREEN) {
+            status = "Restart required. " + message;
+            color = AMBER;
+        }
+        int y = panelY + panelHeight - 17;
+        text(status, left, y, bottomTextWidth, color);
+        if (!status.isBlank() && inside(mouseX, mouseY, left, y, bottomTextWidth, LINE)) {
+            hoverText = tooltipLines(status);
+        }
+    }
+}

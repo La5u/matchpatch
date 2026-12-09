@@ -33,7 +33,31 @@ public record PatchPlan(
         }
     }
 
-    public record RecipeRewrite(String recipeId, String fromItem, String toTag, Integer outputCountOverride) {}
+    /**
+     * A selector-based rewrite, an output count override, or an exact edit of a preview slot.
+     * Bare replacement IDs and IDs prefixed with # are tags. Use item:namespace:path for items.
+     * A null slot index keeps the original recipe-wide selector behavior.
+     */
+    public record RecipeRewrite(String recipeId, String fromItem, String toTag, Integer outputCountOverride,
+                                Integer slotIndex) {
+        public RecipeRewrite(String recipeId, String fromItem, String toTag, Integer outputCountOverride) {
+            this(recipeId, fromItem, toTag, outputCountOverride, null);
+        }
+
+        public boolean hasInput() {
+            return slotIndex != null || (fromItem != null && !fromItem.isBlank());
+        }
+
+        public String replacement() {
+            if (toTag == null || toTag.isBlank()) {
+                throw new IllegalArgumentException("Missing replacement ingredient");
+            }
+            if (toTag.startsWith("item:") && toTag.indexOf(':', "item:".length()) >= 0) {
+                return toTag.substring("item:".length());
+            }
+            return toTag.startsWith("#") ? toTag : "#" + toTag;
+        }
+    }
 
     public record CustomConversion(String id, String inputItem, String outputItem, int outputCount) {}
 }

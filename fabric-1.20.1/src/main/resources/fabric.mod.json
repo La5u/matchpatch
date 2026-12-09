@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "matchpatch",
+  "version": "0.1.0",
+  "name": "Match & Patch",
+  "description": "Audits live modpack registries for cross-mod compatibility gaps and applies Datapack or KubeJS fixes from an in-game screen.",
+  "authors": ["La5u"],
+  "license": "MIT",
+  "icon": "icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.lasu.matchpatch.fabric.MatchPatchFabricMod"],
+    "client": ["dev.lasu.matchpatch.fabric.MatchPatchFabricClient"]
+  },
+  "mixins": ["matchpatch-fabric.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.15",
+    "minecraft": "~1.20.1",
+    "java": ">=17",
+    "fabric-api": "*"
+  }
+}

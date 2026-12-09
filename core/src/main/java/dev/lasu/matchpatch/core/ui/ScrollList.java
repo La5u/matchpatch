@@ -1,7 +1,4 @@
-package dev.lasu.matchpatch.forge.client;
-
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.util.Mth;
+package dev.lasu.matchpatch.core.ui;
 
 import java.util.List;
 
@@ -61,7 +58,7 @@ final class ScrollList<T> {
     }
 
     void scrollTo(double value) {
-        scroll = Mth.clamp(value, 0, maxScroll());
+        scroll = Math.max(0, Math.min(value, maxScroll()));
     }
 
     /** The scroll position stays exact so that small touchpad steps add up. */
@@ -85,7 +82,7 @@ final class ScrollList<T> {
         return index < rows.size() ? rows.get(index) : null;
     }
 
-    void render(GuiGraphics graphics, int mouseX, int mouseY, RowRenderer<T> renderer) {
+    void render(UiHost graphics, int mouseX, int mouseY, RowRenderer<T> renderer) {
         graphics.fill(x, y, x + width, y + frameHeight, 0xA0000000);
         graphics.enableScissor(x, y, x + width, y + height);
         int offset = offset();
@@ -103,7 +100,7 @@ final class ScrollList<T> {
             renderer.render(rows.get(index), x, rowY, rowWidth(), hover);
         }
         graphics.disableScissor();
-        if (maxScroll() > 0) {
+        if (height > 0 && maxScroll() > 0) {
             int barX = x + rowWidth();
             int barY = y + (int) ((height - barHeight()) * scroll / maxScroll());
             graphics.fill(barX, y, barX + BAR_WIDTH, y + height, 0xFF000000);
@@ -113,7 +110,7 @@ final class ScrollList<T> {
     }
 
     private int barHeight() {
-        return Mth.clamp(height * height / Math.max(1, rows.size() * rowHeight), Math.min(16, height), height);
+        return Math.max(Math.min(16, height), height * height / Math.max(1, rows.size() * rowHeight));
     }
 
     boolean mouseScrolled(double mouseX, double mouseY, double delta) {

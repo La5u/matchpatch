@@ -346,6 +346,69 @@ class ExporterTest {
         assertTrue(DatapackExporter.rewriteWarnings(snapshot, plan).get(0).contains(generated.id()));
     }
 
+    @Test
+    void explicitItemAndTagSelectorsExportAsJsonAndScopedKubeJs() {
+        var recipe = recipe("example:stew", "minecraft:crafting_shapeless", "minecraft:rabbit_stew", """
+                {"type":"minecraft:crafting_shapeless","ingredients":[{"tag":"forge:vegetables"},"#forge:vegetables",
+                  {"item":"minecraft:bowl"}],"result":{"item":"minecraft:rabbit_stew"}}
+                """);
+        var snapshot = snapshot("1.20.1", recipe);
+        var plan = new PatchPlan("1.20.1", "forge", "test", List.of(), List.of(
+                rewrite(recipe, "#forge:vegetables", "item:minecraft:carrot", null),
+                rewrite(recipe, "minecraft:bowl", "#example:bowls", null)), List.of());
+        var datapack = DatapackExporter.export(snapshot, plan);
+        assertEquals(parse("""
+                [{"item":"minecraft:carrot"},{"item":"minecraft:carrot"},{"tag":"example:bowls"}]
+                """), object(datapack, "data/example/recipes/stew.json").get("ingredients"));
+        var files = KubeJSExporter.export(snapshot, plan);
+        assertEquals(Set.of(KubeJSExporter.FILENAME), files.keySet());
+        String script = files.get(KubeJSExporter.FILENAME);
+        assertTrue(script.contains("event.replaceInput({ id: \"example:stew\" }, \"#forge:vegetables\", \"minecraft:carrot\");"));
+        assertTrue(script.contains("event.replaceInput({ id: \"example:stew\" }, \"minecraft:bowl\", \"#example:bowls\");"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1.20.1,recipes,item", "1.21.1,recipe,id"})
+    void outputCountOnlyPreservesFurnaceInputAndTiming(String version, String directory, String stackKey) {
+        var recipe = recipe("example:iron", "minecraft:smelting", "minecraft:iron_ingot", """
+                {"type":"minecraft:smelting","ingredient":{"tag":"forge:ores/iron"},
+                 "result":"minecraft:iron_ingot","cookingtime":240}
+                """);
+        var snapshot = snapshot(version, recipe);
+        var expected = parse("""
+                {"type":"minecraft:smelting","ingredient":{"tag":"forge:ores/iron"},
+                 "result":{"%s":"minecraft:iron_ingot","count":4},"cookingtime":240}
+                """.formatted(stackKey));
+        String path = "data/example/" + directory + "/iron.json";
+        for (String from : new String[]{null, ""}) {
+            var plan = new PatchPlan(version, snapshot.loader(), "test", List.of(),
+                    List.of(rewrite(recipe, from, null, 4)), List.of());
+            assertEquals(expected, object(DatapackExporter.export(snapshot, plan), path));
+            assertEquals(expected, object(KubeJSExporter.export(snapshot, plan), "kubejs/" + path));
+        }
+    }
+
+    @Test
+    void positionalRewritesKeepOtherUsesOfTheSameShapedKeyAndCanFillAnEmptySlot() {
+        var recipe = recipe("example:chair", "minecraft:crafting_shaped", "example:chair", """
+                {"type":"minecraft:crafting_shaped","pattern":["PP"," P"],"key":{"P":{"item":"minecraft:oak_planks"}},
+                 "result":{"item":"example:chair"}}
+                """);
+        var snapshot = snapshot("1.20.1", recipe);
+        var plan = new PatchPlan("1.20.1", "forge", "test", List.of(), List.of(
+                rewrite(recipe, "minecraft:oak_planks", "minecraft:planks", null),
+                new PatchPlan.RecipeRewrite(recipe.id(), "minecraft:oak_planks", "item:example:fir_planks", null, 0),
+                new PatchPlan.RecipeRewrite(recipe.id(), null, "#forge:nails", null, 8)), List.of());
+        var expected = parse("""
+                {"type":"minecraft:crafting_shaped","pattern":["AP "," P ","  B"],
+                 "key":{"P":{"tag":"minecraft:planks"},"A":{"item":"example:fir_planks"},"B":{"tag":"forge:nails"}},
+                 "result":{"item":"example:chair"}}
+                """);
+        String path = "data/example/recipes/chair.json";
+        assertEquals(expected, object(DatapackExporter.export(snapshot, plan), path));
+        assertEquals(expected, object(KubeJSExporter.export(snapshot, plan), "kubejs/" + path));
+    }
+
     private static RegistrySnapshot snapshot(String version, RecipeInfo... recipes) {
         boolean modern = version.equals("1.21.1");
         return new RegistrySnapshot(version, modern ? "neoforge" : "forge", modern ? "c" : "forge",

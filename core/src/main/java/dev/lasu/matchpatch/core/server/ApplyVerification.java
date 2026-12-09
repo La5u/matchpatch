@@ -3,6 +3,7 @@ package dev.lasu.matchpatch.core.server;
 import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
+import dev.lasu.matchpatch.core.net.UiSyncPayload;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -55,12 +56,13 @@ public record ApplyVerification(Count tagAdditions, Count recipeRemovals, Count 
         for (var rewrite : rewrites) {
             RecipeInfo recipe = recipes.get(rewrite.recipeId());
             if (recipe != null && recipe.rewritable()
-                    && hasIngredient(recipe, "tag", tagId(rewrite.toTag()))
-                    && !hasIngredient(recipe, "item", rewrite.fromItem())
+                    && confirmsInput(recipe, rewrite)
                     && (rewrite.outputCountOverride() == null || rewrite.outputCountOverride() == recipe.resultCount())) {
                 confirmedRewrites++;
             } else {
-                issues.add("Could not confirm rewrite of " + rewrite.fromItem() + " in recipe " + rewrite.recipeId());
+                String subject = rewrite.slotIndex() != null ? "slot " + (rewrite.slotIndex() + 1)
+                        : rewrite.hasInput() ? rewrite.fromItem() : "output count";
+                issues.add("Could not confirm rewrite of " + subject + " in recipe " + rewrite.recipeId());
             }
         }
 
@@ -79,6 +81,29 @@ public record ApplyVerification(Count tagAdditions, Count recipeRemovals, Count 
         return new ApplyVerification(new Count(additions.size(), confirmedTags), new Count(removals.size(), confirmedRemovals),
                 new Count(rewrites.size(), confirmedRewrites), new Count(plan.customConversions().size(), confirmedConversions),
                 List.copyOf(issues));
+    }
+
+    private static boolean confirmsInput(RecipeInfo recipe, PatchPlan.RecipeRewrite rewrite) {
+        if (!rewrite.hasInput()) return true;
+        String target = rewrite.replacement();
+        if (!hasSelector(recipe, target)) return false;
+        if (rewrite.slotIndex() == null) {
+            return target.equals(rewrite.fromItem()) || !hasSelector(recipe, rewrite.fromItem());
+        }
+        var grid = UiSyncPayload.recipeGrid(recipe);
+        if (!grid.shaped() && (rewrite.fromItem() == null || rewrite.fromItem().isBlank())) {
+            // A shapeless recipe packs new ingredients into the end of its ingredient list.
+            return true;
+        }
+        String canonical = tagId(target).contains(":") ? target
+                : (target.startsWith("#") ? "#minecraft:" : "minecraft:") + tagId(target);
+        return grid.slots3x3().get(rewrite.slotIndex()).contains(canonical);
+    }
+
+    private static boolean hasSelector(RecipeInfo recipe, String selector) {
+        String id = tagId(selector);
+        return hasIngredient(recipe, selector.startsWith("#") ? "tag" : "item",
+                id.contains(":") ? id : "minecraft:" + id);
     }
 
     private static boolean hasIngredient(RecipeInfo recipe, String kind, String id) {

@@ -7,6 +7,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 
@@ -15,7 +16,9 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -122,34 +125,129 @@ public final class DatapackExporter {
         for (RecipeInfo recipe : snapshot.recipes()) {
             recipes.put(recipe.id(), recipe);
         }
-        Map<String, JsonObject> changedRecipes = new LinkedHashMap<>();
-        for (PatchPlan.RecipeRewrite rewrite : plan.recipeRewrites()) {
-            if (removals.contains(rewrite.recipeId())) {
-                continue;
-            }
+        Map<String, List<PatchPlan.RecipeRewrite>> byRecipe = new LinkedHashMap<>();
+        for (var rewrite : plan.recipeRewrites()) {
+            if (removals.contains(rewrite.recipeId())) continue;
             RecipeInfo original = recipes.get(rewrite.recipeId());
-            if (original == null) {
-                throw new IllegalArgumentException("Unknown recipe " + rewrite.recipeId());
-            }
-            if (!original.rewritable()) {
-                continue;
-            }
-            try {
-                JsonObject recipe = changedRecipes.computeIfAbsent(original.id(), key -> parseRecipe(original));
-                String toTag = withoutTagPrefix(rewrite.toTag());
-                resourceFile(toTag, "tag");
-                if (rewriteItems(recipe, rewrite.fromItem(), toTag, false) == 0) {
-                    throw new IllegalArgumentException("No ingredient matching " + rewrite.fromItem() + " in the source JSON");
-                }
-                if (rewrite.outputCountOverride() != null) {
-                    checkCount(rewrite.outputCountOverride());
-                    overrideCount(recipe, original, rewrite.outputCountOverride(), modern);
-                }
-            } catch (IllegalArgumentException ex) {
-                throw new IllegalArgumentException("Cannot rewrite recipe " + original.id() + ": " + ex.getMessage(), ex);
+            if (original == null) throw new IllegalArgumentException("Unknown recipe " + rewrite.recipeId());
+            if (original.rewritable()) {
+                byRecipe.computeIfAbsent(original.id(), key -> new ArrayList<>()).add(rewrite);
             }
         }
+
+        Map<String, JsonObject> changedRecipes = new LinkedHashMap<>();
+        byRecipe.forEach((id, rewrites) -> {
+            RecipeInfo original = recipes.get(id);
+            try {
+                JsonObject recipe = parseRecipe(original);
+                JsonObject active = activeRecipe(recipe, original.type());
+                JsonObject source = active.deepCopy();
+                for (var rewrite : rewrites) {
+                    if (rewrite.slotIndex() == null && rewrite.hasInput()
+                            && rewriteItems(recipe, rewrite.fromItem(), selector(rewrite), false) == 0) {
+                        throw new IllegalArgumentException("No ingredient matching " + rewrite.fromItem() + " in the source JSON");
+                    }
+                    if (rewrite.outputCountOverride() != null) {
+                        checkCount(rewrite.outputCountOverride());
+                        overrideCount(active, original, rewrite.outputCountOverride(), modern);
+                    } else if (!rewrite.hasInput()) {
+                        throw new IllegalArgumentException("Missing ingredient or output count");
+                    }
+                }
+                rewrites.stream().filter(rewrite -> rewrite.slotIndex() != null)
+                        .sorted(Comparator.comparingInt(PatchPlan.RecipeRewrite::slotIndex))
+                        .forEach(rewrite -> rewriteSlot(active, source, rewrite));
+                changedRecipes.put(id, recipe);
+            } catch (IllegalArgumentException ex) {
+                throw new IllegalArgumentException("Cannot rewrite recipe " + id + ": " + ex.getMessage(), ex);
+            }
+        });
         return changedRecipes;
+    }
+
+    private static JsonObject activeRecipe(JsonObject json, String type) {
+        if (!"forge:conditional".equals(stringValue(json.get("type"))) || !json.has("recipes")
+                || !json.get("recipes").isJsonArray()) return json;
+        JsonObject first = null;
+        for (JsonElement branch : json.getAsJsonArray("recipes")) {
+            if (!branch.isJsonObject()) continue;
+            JsonElement nested = branch.getAsJsonObject().get("recipe");
+            if (nested == null || !nested.isJsonObject()) continue;
+            JsonObject candidate = activeRecipe(nested.getAsJsonObject(), type);
+            String candidateType = stringValue(candidate.get("type"));
+            if (candidateType != null && (candidateType.equals(type) || ("minecraft:" + candidateType).equals(type))) {
+                return candidate;
+            }
+            if (first == null) first = candidate;
+        }
+        return first == null ? json : first;
+    }
+
+    private static void rewriteSlot(JsonObject recipe, JsonObject source, PatchPlan.RecipeRewrite rewrite) {
+        int slot = rewrite.slotIndex();
+        if (slot < 0 || slot >= 9) throw new IllegalArgumentException("Invalid input slot " + slot);
+        JsonObject replacement = selector(rewrite);
+        if (source.has("pattern") && source.has("key")) {
+            rewriteShapedSlot(recipe, source, rewrite, replacement);
+        } else if (source.has("ingredients") && source.get("ingredients").isJsonArray()) {
+            JsonArray original = source.getAsJsonArray("ingredients");
+            JsonArray ingredients = recipe.getAsJsonArray("ingredients");
+            if (original.size() > 9) throw new IllegalArgumentException("Recipe has more than nine inputs");
+            checkSlotSource(slot < original.size() ? original.get(slot) : null, rewrite);
+            if (slot < original.size()) ingredients.set(slot, replacement);
+            else ingredients.add(replacement);
+        } else if (slot == 4 && source.has("ingredient")) {
+            checkSlotSource(source.get("ingredient"), rewrite);
+            recipe.add("ingredient", replacement);
+        } else {
+            throw new IllegalArgumentException("No editable input slot " + (slot + 1));
+        }
+    }
+
+    private static void rewriteShapedSlot(JsonObject recipe, JsonObject source, PatchPlan.RecipeRewrite rewrite,
+                                          JsonObject replacement) {
+        int x = rewrite.slotIndex() % 3;
+        int y = rewrite.slotIndex() / 3;
+        JsonArray original = source.getAsJsonArray("pattern");
+        String sourceRow = y < original.size() ? original.get(y).getAsString() : "";
+        String originalSymbol = x < sourceRow.length() ? sourceRow.substring(x, x + 1) : " ";
+        checkSlotSource(source.getAsJsonObject("key").get(originalSymbol), rewrite);
+
+        JsonArray pattern = recipe.getAsJsonArray("pattern");
+        JsonObject keys = recipe.getAsJsonObject("key");
+        int width = Math.max(x + 1, pattern.get(0).getAsString().length());
+        if (width > 3 || pattern.size() > 3) throw new IllegalArgumentException("Recipe pattern exceeds 3x3");
+        while (pattern.size() <= y) pattern.add("");
+        String row = pattern.get(y).getAsString();
+        String symbol = x < row.length() ? row.substring(x, x + 1) : " ";
+        long uses = 0;
+        for (JsonElement line : pattern) uses += line.getAsString().chars().filter(c -> c == symbol.charAt(0)).count();
+        String editSymbol = symbol;
+        if (" ".equals(symbol) || uses > 1) {
+            for (char c = 'A'; c <= 'Z'; c++) {
+                editSymbol = String.valueOf(c);
+                if (!keys.has(editSymbol)) break;
+            }
+        }
+        for (int i = 0; i < pattern.size(); i++) {
+            String current = pattern.get(i).getAsString();
+            current += " ".repeat(width - current.length());
+            pattern.set(i, new JsonPrimitive(i == y
+                    ? current.substring(0, x) + editSymbol + current.substring(x + 1) : current));
+        }
+        keys.add(editSymbol, replacement);
+    }
+
+    private static void checkSlotSource(JsonElement ingredient, PatchPlan.RecipeRewrite rewrite) {
+        String from = rewrite.fromItem();
+        if (from == null || from.isBlank()) {
+            if (ingredient == null || ingredient.isJsonNull()) return;
+        } else if (ingredient != null) {
+            JsonArray candidates = new JsonArray();
+            candidates.add(ingredient.deepCopy());
+            if (rewriteItems(candidates, from, new JsonObject(), true) > 0) return;
+        }
+        throw new IllegalArgumentException("Input slot " + (rewrite.slotIndex() + 1) + " no longer matches " + from);
     }
 
     private static JsonObject parseRecipe(RecipeInfo recipe) {
@@ -166,51 +264,68 @@ public final class DatapackExporter {
         throw new IllegalArgumentException("Missing recipe JSON object for " + recipe.id());
     }
 
-    private static int rewriteItems(JsonElement element, String fromItem, String toTag, boolean input) {
+    private static int rewriteItems(JsonElement element, String from, JsonObject replacement, boolean input) {
         int count = 0;
         if (element.isJsonArray()) {
             JsonArray array = element.getAsJsonArray();
             for (int i = 0; i < array.size(); i++) {
                 JsonElement value = array.get(i);
-                if (input && matchesItem(value, fromItem)) {
-                    array.set(i, tagSelector(toTag));
+                if (input && matchesSelector(value, from)) {
+                    array.set(i, replacement.deepCopy());
                     count++;
                 } else {
-                    count += rewriteItems(value, fromItem, toTag, input);
+                    count += rewriteItems(value, from, replacement, input);
                 }
             }
         } else if (element.isJsonObject()) {
             JsonObject object = element.getAsJsonObject();
-            if (matchesItem(object.get("item"), fromItem)) {
-                object.remove("item");
-                object.addProperty("tag", toTag);
+            String key = from.startsWith("#") ? "tag" : "item";
+            if (matchesId(object.get(key), from.startsWith("#") ? from.substring(1) : from)) {
+                object.remove(key);
+                replacement.entrySet().forEach(entry -> object.add(entry.getKey(), entry.getValue()));
                 count++;
             }
             for (var entry : object.entrySet()) {
                 String field = entry.getKey();
-                if (OUTPUT_KEYS.contains(field) || NON_INGREDIENT_KEYS.contains(field)) {
+                if (field.equals("item") || OUTPUT_KEYS.contains(field) || NON_INGREDIENT_KEYS.contains(field)) {
                     continue;
                 }
                 boolean selector = input || INPUT_KEYS.contains(field);
-                if (selector && matchesItem(entry.getValue(), fromItem)) {
-                    entry.setValue(tagSelector(toTag));
+                if (selector && matchesSelector(entry.getValue(), from)) {
+                    entry.setValue(replacement.deepCopy());
                     count++;
                 } else {
-                    count += rewriteItems(entry.getValue(), fromItem, toTag, selector);
+                    count += rewriteItems(entry.getValue(), from, replacement, selector);
                 }
             }
         }
         return count;
     }
 
-    private static boolean matchesItem(JsonElement value, String fromItem) {
-        String item = stringValue(value);
-        return item != null && (item.equals(fromItem) || (item.indexOf(':') < 0 && ("minecraft:" + item).equals(fromItem)));
+    private static boolean matchesSelector(JsonElement value, String from) {
+        String id = stringValue(value);
+        return id != null && id.startsWith("#") == from.startsWith("#")
+                && matchesId(value, from);
     }
 
-    private static JsonObject tagSelector(String tag) {
+    private static boolean matchesId(JsonElement value, String from) {
+        String id = stringValue(value);
+        if (id == null) return false;
+        String normalized = id.startsWith("#") ? "#" + qualify(id.substring(1)) : qualify(id);
+        return id.equals(from) || normalized.equals(from);
+    }
+
+    private static String qualify(String id) {
+        return id.indexOf(':') < 0 ? "minecraft:" + id : id;
+    }
+
+    private static JsonObject selector(PatchPlan.RecipeRewrite rewrite) {
+        String target = rewrite.replacement();
+        boolean tag = target.startsWith("#");
+        String id = tag ? target.substring(1) : target;
+        resourceFile(id, tag ? "tag" : "item");
         JsonObject selector = new JsonObject();
-        selector.addProperty("tag", tag);
+        selector.addProperty(tag ? "tag" : "item", id);
         return selector;
     }
 

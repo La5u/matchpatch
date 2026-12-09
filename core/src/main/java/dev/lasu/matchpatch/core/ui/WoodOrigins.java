@@ -1,4 +1,4 @@
-package dev.lasu.matchpatch.forge.client;
+package dev.lasu.matchpatch.core.ui;
 
 import java.util.Map;
 

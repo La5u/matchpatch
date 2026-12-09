@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "matchpatch",
+  "version": "0.1.0",
+  "name": "Match & Patch",
+  "icon": "icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.lasu.matchpatch.fabric.MatchPatchFabricMod"],
+    "client": ["dev.lasu.matchpatch.fabric.MatchPatchFabricClient"]
+  },
+  "mixins": ["matchpatch-fabric.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.16",
+    "minecraft": "~1.21.1",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

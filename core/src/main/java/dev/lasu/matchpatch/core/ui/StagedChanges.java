@@ -1,4 +1,4 @@
-package dev.lasu.matchpatch.forge.client;
+package dev.lasu.matchpatch.core.ui;
 
 import dev.lasu.matchpatch.core.analyze.AuditReport;
 import dev.lasu.matchpatch.core.analyze.DuplicateGroup;
@@ -25,7 +25,12 @@ import java.util.Set;
  * applied plan and keeps fixes that the live report no longer lists.
  */
 final class StagedChanges {
-    private record RewriteKey(String recipe, String item) {}
+    private record RewriteKey(String recipe, String item, Integer slot) {
+        static RewriteKey of(PatchPlan.RecipeRewrite rewrite) {
+            return new RewriteKey(rewrite.recipeId(), rewrite.slotIndex() == null && rewrite.hasInput()
+                    ? rewrite.fromItem() : null, rewrite.slotIndex());
+        }
+    }
 
     /** One removable line on the Draft tab. The icon is an item ID, a #tag or null. */
     record Entry(String icon, String text, Runnable remove) {}
@@ -78,7 +83,7 @@ final class StagedChanges {
         }
         plan.tagAdditions().forEach(addition -> setTag(addition.tag(), addition.items(), true));
         plan.recipeRewrites().forEach(rewrite ->
-                rewrites.put(new RewriteKey(rewrite.recipeId(), rewrite.fromItem()), rewrite));
+                rewrites.put(RewriteKey.of(rewrite), rewrite));
         removals.addAll(plan.recipeRemovals());
         conversions.addAll(plan.customConversions());
     }
@@ -111,11 +116,11 @@ final class StagedChanges {
     }
 
     boolean hasRewrite(HardcodedRecipeFinding finding) {
-        return rewrites.containsKey(new RewriteKey(finding.recipeId(), finding.hardcodedItem()));
+        return rewrites.containsKey(new RewriteKey(finding.recipeId(), finding.hardcodedItem(), null));
     }
 
     void setRewrite(HardcodedRecipeFinding finding, boolean staged) {
-        var key = new RewriteKey(finding.recipeId(), finding.hardcodedItem());
+        var key = new RewriteKey(finding.recipeId(), finding.hardcodedItem(), null);
         if (staged) {
             rewrites.putIfAbsent(key, new PatchPlan.RecipeRewrite(finding.recipeId(), finding.hardcodedItem(),
                     plainTag(finding.suggestedTag()), null));
@@ -124,10 +129,46 @@ final class StagedChanges {
         }
     }
 
-    /** Returns the tag that replaces this item in the recipe, or null. */
+    /** Returns the recipe-wide ingredient replacement, if staged. */
     String replacement(String recipe, String item) {
-        var rewrite = rewrites.get(new RewriteKey(recipe, item));
-        return rewrite == null ? null : rewrite.toTag();
+        var rewrite = rewrites.get(new RewriteKey(recipe, item, null));
+        return rewrite == null ? null : rewrite.replacement();
+    }
+
+    String slotReplacement(String recipe, int slot) {
+        var rewrite = rewrites.get(new RewriteKey(recipe, null, slot));
+        return rewrite == null ? null : rewrite.replacement();
+    }
+
+    void setSlot(String recipe, int slot, String original, String target) {
+        var key = new RewriteKey(recipe, null, slot);
+        if (target == null) {
+            rewrites.remove(key);
+        } else {
+            var previous = rewrites.get(key);
+            rewrites.put(key, new PatchPlan.RecipeRewrite(recipe, previous == null ? original : previous.fromItem(), target,
+                    previous == null ? null : previous.outputCountOverride(), slot));
+        }
+    }
+
+    int outputCount(String recipe, int original) {
+        int count = original;
+        for (var rewrite : rewrites.values()) {
+            if (recipe.equals(rewrite.recipeId()) && rewrite.outputCountOverride() != null) {
+                count = rewrite.outputCountOverride();
+            }
+        }
+        return count;
+    }
+
+    void setOutputCount(String recipe, Integer count) {
+        rewrites.entrySet().removeIf(entry -> recipe.equals(entry.getKey().recipe()) && !entry.getValue().hasInput());
+        rewrites.replaceAll((key, rewrite) -> recipe.equals(key.recipe()) && rewrite.outputCountOverride() != null
+                ? new PatchPlan.RecipeRewrite(recipe, rewrite.fromItem(), rewrite.toTag(), null, rewrite.slotIndex())
+                : rewrite);
+        if (count != null) {
+            rewrites.put(new RewriteKey(recipe, null, null), new PatchPlan.RecipeRewrite(recipe, null, null, count));
+        }
     }
 
     boolean isRemoved(String recipe) {
@@ -221,7 +262,7 @@ final class StagedChanges {
             // These rewrites use a tag that only works once the duplicate items are in it.
             DuplicateGroup group = finding.duplicateGroupId() == null ? null : groups.get(finding.duplicateGroupId());
             String tag = replacement(finding.recipeId(), finding.hardcodedItem());
-            if (group != null && tag != null && !isRemoved(finding.recipeId())) {
+            if (group != null && ("#" + plainTag(finding.suggestedTag())).equals(tag) && !isRemoved(finding.recipeId())) {
                 additions.computeIfAbsent(plainTag(tag), key -> new LinkedHashSet<>()).addAll(itemIds(group));
             }
         }
@@ -275,8 +316,14 @@ final class StagedChanges {
         var result = new ArrayList<Entry>();
         tags.forEach((tag, items) -> items.forEach(item -> result.add(new Entry(item, "Tag #" + tag + " + " + item,
                 () -> setTag(tag, List.of(item), false)))));
-        rewrites.forEach((key, rewrite) -> result.add(new Entry(key.item(), "Rewrite " + key.recipe() + ": "
-                + key.item() + " -> #" + plainTag(rewrite.toTag()), () -> rewrites.remove(key))));
+        rewrites.forEach((key, rewrite) -> {
+            String slot = key.slot() == null ? "" : " slot " + (key.slot() + 1);
+            String input = rewrite.hasInput() ? (rewrite.fromItem() == null ? "Empty" : rewrite.fromItem())
+                    + " -> " + rewrite.replacement() : "";
+            String count = rewrite.outputCountOverride() == null ? "" : "Output x" + rewrite.outputCountOverride();
+            String details = input.isEmpty() ? count : count.isEmpty() ? input : input + ", " + count;
+            result.add(new Entry(rewrite.fromItem(), key.recipe() + slot + ": " + details, () -> rewrites.remove(key)));
+        });
         removals.forEach(recipe -> result.add(new Entry(null, "Disable " + recipe, () -> removals.remove(recipe))));
         conversions.forEach(conversion -> result.add(new Entry(conversion.outputItem(), "Convert "
                 + conversion.inputItem() + " -> " + conversion.outputItem(), () -> conversions.remove(conversion))));

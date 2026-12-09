@@ -40,7 +40,13 @@ public final class UiSyncPayload {
 
     /** Slots run left to right, top to bottom. Each one lists candidate item IDs or #tags, and is empty when blank. */
     public record RecipeGridInfo(String recipeId, String recipeType, String outputItemId, int outputCount,
-                                 List<List<String>> slots3x3, boolean shaped) {
+                                 List<List<String>> slots3x3, boolean shaped, Boolean editableInputs,
+                                 Boolean editableOutput) {
+        public RecipeGridInfo(String recipeId, String recipeType, String outputItemId, int outputCount,
+                              List<List<String>> slots3x3, boolean shaped) {
+            this(recipeId, recipeType, outputItemId, outputCount, slots3x3, shaped, null, null);
+        }
+
         public RecipeGridInfo {
             if (slots3x3 == null || slots3x3.size() != SLOTS) {
                 throw new IllegalArgumentException("A recipe grid needs " + SLOTS + " slots");
@@ -64,18 +70,29 @@ public final class UiSyncPayload {
     public record ActionResponse(boolean ok, String message, boolean restartRequired,
                                  OpenUiPayload refreshedPayload) {}
 
-    private record Grid(List<List<String>> slots, boolean shaped) {}
+    private record Grid(List<List<String>> slots, boolean shaped, boolean editableInputs, boolean editableOutput) {}
 
     private UiSyncPayload() {}
 
     /** Extracts only the recipes that the report refers to, so the client does not need the registry snapshot. */
     public static List<RecipeGridInfo> buildRecipeGrids(RegistrySnapshot snapshot, AuditReport report) {
+        return buildRecipeGrids(snapshot, report, null);
+    }
+
+    /**
+     * Use the applier's export snapshot to show pre-patch ingredients and counts for already-applied edits.
+     * Include the current plan so those recipes stay visible after their audit findings are resolved.
+     */
+    public static List<RecipeGridInfo> buildRecipeGrids(RegistrySnapshot snapshot, AuditReport report, PatchPlan plan) {
         var ids = new LinkedHashSet<String>();
         report.hardcodedRecipes().forEach(finding -> ids.add(finding.recipeId()));
         report.recipeCollisions().forEach(finding -> {
             ids.add(finding.recipeA());
             ids.add(finding.recipeB());
         });
+        if (plan != null) {
+            plan.recipeRewrites().forEach(rewrite -> ids.add(rewrite.recipeId()));
+        }
         Map<String, RecipeInfo> recipes = new HashMap<>();
         for (RecipeInfo recipe : snapshot.recipes()) {
             if (ids.contains(recipe.id())) {
@@ -86,12 +103,16 @@ public final class UiSyncPayload {
         for (String id : ids) {
             RecipeInfo recipe = recipes.get(id);
             if (recipe != null) {
-                Grid grid = grid(recipe);
-                result.add(new RecipeGridInfo(id, recipe.type(), recipe.resultItem(), recipe.resultCount(),
-                        grid.slots(), grid.shaped()));
+                result.add(recipeGrid(recipe));
             }
         }
         return List.copyOf(result);
+    }
+
+    public static RecipeGridInfo recipeGrid(RecipeInfo recipe) {
+        Grid grid = grid(recipe);
+        return new RecipeGridInfo(recipe.id(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
+                grid.slots(), grid.shaped(), grid.editableInputs() ? null : false, grid.editableOutput() ? null : false);
     }
 
     private static Grid grid(RecipeInfo recipe) {
@@ -102,6 +123,10 @@ public final class UiSyncPayload {
                 Grid grid = active == null ? null : parse(active);
                 if (grid != null && grid.slots().stream().anyMatch(slot -> !slot.isEmpty())) {
                     return grid;
+                }
+                if (active != null) {
+                    Grid fallback = fallback(recipe);
+                    return new Grid(fallback.slots(), fallback.shaped(), false, hasOutput(active));
                 }
             } catch (JsonParseException ignored) {
                 // The live ingredients below still describe the recipe.
@@ -129,7 +154,13 @@ public final class UiSyncPayload {
         } else {
             slots.set(CENTER, candidates(json.get("ingredient")));
         }
-        return new Grid(slots, false);
+        boolean editable = ingredients != null && ingredients.isJsonArray()
+                ? ingredients.getAsJsonArray().size() <= SLOTS : json.has("ingredient");
+        return new Grid(slots, false, editable, true);
+    }
+
+    private static boolean hasOutput(JsonObject recipe) {
+        return List.of("result", "results", "output", "outputs").stream().anyMatch(recipe::has);
     }
 
     private static Grid shaped(JsonElement pattern, JsonObject key) {
@@ -148,7 +179,7 @@ public final class UiSyncPayload {
             }
             y++;
         }
-        return new Grid(slots, true);
+        return new Grid(slots, true, true, true);
     }
 
     private static Grid fallback(RecipeInfo recipe) {
@@ -170,7 +201,7 @@ public final class UiSyncPayload {
                 slots.set(slot++, List.of(value));
             }
         }
-        return new Grid(slots, false);
+        return new Grid(slots, false, false, false);
     }
 
     /** Finds the forge:conditional branch that matches the live recipe type, or else the first branch. */

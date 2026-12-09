@@ -1,0 +1,41 @@
+plugins {
+    id 'fabric-loom' version '1.8-SNAPSHOT'
+}
+
+group = 'dev.lasu.matchpatch'
+version = '0.1.0'
+
+repositories {
+    mavenCentral()
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+configurations {
+    bundledCore {
+        canBeConsumed = false
+        transitive = false
+    }
+    implementation.extendsFrom(bundledCore)
+}
+
+dependencies {
+    minecraft 'com.mojang:minecraft:1.21.1'
+    mappings loom.officialMojangMappings()
+    modImplementation 'net.fabricmc:fabric-loader:0.16.9'
+    modImplementation 'net.fabricmc.fabric-api:fabric-api:0.107.0+1.21.1'
+
+    bundledCore project(path: ':core', configuration: 'runtimeElements')
+}
+
+tasks.named('jar') {
+    from(configurations.bundledCore.elements.map { files ->
+        files.collect { zipTree(it.asFile) }
+    }) {
+        include 'dev/lasu/matchpatch/core/**'
+    }
+}
