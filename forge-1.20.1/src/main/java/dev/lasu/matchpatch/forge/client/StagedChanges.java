@@ -147,14 +147,6 @@ final class StagedChanges {
         return enabled(entries, payload.everyCompat().entries(), mod, entry);
     }
 
-    boolean woodStaged(String mod, String wood) {
-        return woodTypes.getOrDefault(mod, Map.of()).containsKey(wood);
-    }
-
-    boolean entryStaged(String mod, String entry) {
-        return entries.getOrDefault(mod, Map.of()).containsKey(entry);
-    }
-
     void setWood(String mod, String wood, boolean enabled) {
         set(woodTypes, payload.everyCompat().woodTypes(), mod, wood, enabled);
     }
@@ -265,7 +257,7 @@ final class StagedChanges {
         return woodTypes.values().stream().mapToInt(Map::size).sum() + entries.values().stream().mapToInt(Map::size).sum();
     }
 
-    /** True when any staged Every Compat toggle turns something off, which deletes those blocks from worlds. */
+    /** True when any staged Every Compat toggle turns something off, which hides it from tabs and recipes. */
     boolean disablesEveryCompat() {
         return woodTypes.values().stream().anyMatch(values -> values.containsValue(false))
                 || entries.values().stream().anyMatch(values -> values.containsValue(false));
@@ -289,9 +281,9 @@ final class StagedChanges {
         conversions.forEach(conversion -> result.add(new Entry(conversion.outputItem(), "Convert "
                 + conversion.inputItem() + " -> " + conversion.outputItem(), () -> conversions.remove(conversion))));
         woodTypes.forEach((mod, values) -> values.forEach((name, enabled) -> result.add(new Entry(null,
-                (enabled ? "Enable" : "Disable") + " wood " + mod + ":" + name + (enabled ? "" : " (removes placed blocks)"), () -> unstage(woodTypes, mod, name)))));
+                (enabled ? "Enable" : "Disable") + " wood " + mod + ":" + name, () -> unstage(woodTypes, mod, name)))));
         entries.forEach((mod, values) -> values.forEach((name, enabled) -> result.add(new Entry(null,
-                (enabled ? "Enable" : "Disable") + " blocks " + mod + ":" + name + (enabled ? "" : " (removes placed blocks)"), () -> unstage(entries, mod, name)))));
+                (enabled ? "Enable" : "Disable") + " blocks " + mod + ":" + name, () -> unstage(entries, mod, name)))));
         if (modPriorities != null) {
             result.add(new Entry(null, "Mod priority: " + String.join(", ", modPriorities), () -> modPriorities = null));
         }

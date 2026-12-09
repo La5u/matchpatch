@@ -5,7 +5,7 @@ import net.minecraft.util.Mth;
 
 import java.util.List;
 
-/** Fixed-height rows with a scroll bar. Only visible rows are drawn. */
+/** Fixed-height rows with a scroll bar. Only whole rows are drawn, so none is cut off at the top or bottom. */
 final class ScrollList<T> {
     static final int BAR_WIDTH = 6;
 
@@ -19,6 +19,8 @@ final class ScrollList<T> {
     private int x;
     private int y;
     private int width;
+    private int frameHeight;
+    /** The part of the frame that whole rows fill. */
     private int height;
     private double scroll;
     private boolean dragging;
@@ -31,7 +33,8 @@ final class ScrollList<T> {
         this.x = x;
         this.y = y;
         this.width = width;
-        this.height = Math.max(0, height);
+        this.frameHeight = Math.max(0, height);
+        this.height = frameHeight / rowHeight * rowHeight;
         scrollTo(scroll);
     }
 
@@ -49,12 +52,21 @@ final class ScrollList<T> {
         return x;
     }
 
+    int y() {
+        return y;
+    }
+
     int rowWidth() {
         return width - BAR_WIDTH;
     }
 
     void scrollTo(double value) {
         scroll = Mth.clamp(value, 0, maxScroll());
+    }
+
+    /** The scroll position stays exact so that small touchpad steps add up. */
+    private int offset() {
+        return (int) Math.round(scroll / rowHeight) * rowHeight;
     }
 
     private int maxScroll() {
@@ -69,16 +81,16 @@ final class ScrollList<T> {
         if (!contains(mouseX, mouseY) || mouseX >= x + rowWidth()) {
             return null;
         }
-        int index = (int) ((mouseY - y + (int) scroll) / rowHeight);
+        int index = (int) ((mouseY - y + offset()) / rowHeight);
         return index < rows.size() ? rows.get(index) : null;
     }
 
     void render(GuiGraphics graphics, int mouseX, int mouseY, RowRenderer<T> renderer) {
-        graphics.fill(x, y, x + width, y + height, 0xA0000000);
+        graphics.fill(x, y, x + width, y + frameHeight, 0xA0000000);
         graphics.enableScissor(x, y, x + width, y + height);
-        int offset = (int) scroll;
+        int offset = offset();
         T hovered = rowAt(mouseX, mouseY);
-        int last = Math.min(rows.size(), (offset + height + rowHeight - 1) / rowHeight);
+        int last = Math.min(rows.size(), (offset + height) / rowHeight);
         for (int index = offset / rowHeight; index < last; index++) {
             int rowY = y + index * rowHeight - offset;
             if (index % 2 == 1) {
