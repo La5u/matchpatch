@@ -34,6 +34,7 @@ public final class MatchPatchScreen extends Screen implements UiHost {
     private final List<Tooltip> tooltips = new ArrayList<>();
     private MatchPatchController controller;
     private GuiGraphics graphics;
+    private final Map<String, ItemStack> stacks = new HashMap<>();
     private boolean updatingTextBox;
 
     private record Tooltip(List<Component> lines, int x, int y) {}
@@ -139,9 +140,12 @@ public final class MatchPatchScreen extends Screen implements UiHost {
         minecraft.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F));
     }
 
-    private static ItemStack itemStack(String itemId) {
-        ResourceLocation id = ResourceLocation.tryParse(itemId);
-        return BuiltInRegistries.ITEM.getOptional(id).map(ItemStack::new).orElse(ItemStack.EMPTY);
+    private ItemStack itemStack(String itemId) {
+        return stacks.computeIfAbsent(itemId, key -> {
+            ResourceLocation id = ResourceLocation.tryParse(key);
+            return id == null ? ItemStack.EMPTY
+                    : BuiltInRegistries.ITEM.getOptional(id).map(ItemStack::new).orElse(ItemStack.EMPTY);
+        });
     }
 
     @Override

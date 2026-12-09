@@ -69,15 +69,25 @@ public final class DatapackExporter {
                 files.put(resourceFile(id, modern ? "recipe" : "recipes"), json(recipe)));
         if (!removals.isEmpty()) {
             String loader = snapshot.loader();
-            if (!(modern ? "neoforge" : "forge").equalsIgnoreCase(loader)) {
+            JsonObject disabled = new JsonObject();
+            if ("fabric".equalsIgnoreCase(loader)) {
+                JsonObject condition = new JsonObject();
+                condition.addProperty("condition", "fabric:all_mods_loaded");
+                JsonArray values = new JsonArray();
+                values.add("matchpatch_disabled_recipe");
+                condition.add("values", values);
+                JsonArray conditions = new JsonArray();
+                conditions.add(condition);
+                disabled.add("fabric:load_conditions", conditions);
+            } else if ((modern ? "neoforge" : "forge").equalsIgnoreCase(loader)) {
+                JsonObject condition = new JsonObject();
+                condition.addProperty("type", modern ? "neoforge:false" : "forge:false");
+                JsonArray conditions = new JsonArray();
+                conditions.add(condition);
+                disabled.add(modern ? "neoforge:conditions" : "conditions", conditions);
+            } else {
                 throw new IllegalArgumentException("Recipe removal is unsupported on " + loader);
             }
-            JsonObject disabled = new JsonObject();
-            JsonObject condition = new JsonObject();
-            condition.addProperty("type", modern ? "neoforge:false" : "forge:false");
-            JsonArray conditions = new JsonArray();
-            conditions.add(condition);
-            disabled.add(modern ? "neoforge:conditions" : "conditions", conditions);
             for (String id : new LinkedHashSet<>(plan.recipeRemovals())) {
                 files.put(resourceFile(id, modern ? "recipe" : "recipes"), json(disabled));
             }

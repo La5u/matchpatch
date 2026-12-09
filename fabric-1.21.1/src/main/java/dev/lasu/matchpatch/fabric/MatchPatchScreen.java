@@ -26,10 +26,12 @@ import java.util.function.Consumer;
 
 public final class MatchPatchScreen extends Screen implements UiHost {
     private final MatchPatchController controller;
+    private final Map<String, ItemStack> stacks = new HashMap<>();
     private final Map<String, Button> buttons = new HashMap<>();
     private final Map<String, EditBox> textBoxes = new HashMap<>();
     private GuiGraphics graphics;
     private Tooltip tooltip;
+    private boolean updatingTextBox;
     private record Tooltip(List<Component> lines, int x, int y) {}
 
     MatchPatchScreen(OpenUiPayload payload) {
@@ -146,10 +148,12 @@ public final class MatchPatchScreen extends Screen implements UiHost {
         return stack.isEmpty() ? itemId : stack.getHoverName().getString();
     }
 
-    private static ItemStack stack(String itemId) {
-        ResourceLocation id = ResourceLocation.tryParse(itemId);
-        return id == null ? ItemStack.EMPTY
-                : BuiltInRegistries.ITEM.getOptional(id).map(item -> item.getDefaultInstance()).orElse(ItemStack.EMPTY);
+    private ItemStack stack(String itemId) {
+        return stacks.computeIfAbsent(itemId, key -> {
+            ResourceLocation id = ResourceLocation.tryParse(key);
+            return id == null ? ItemStack.EMPTY
+                    : BuiltInRegistries.ITEM.getOptional(id).map(item -> item.getDefaultInstance()).orElse(ItemStack.EMPTY);
+        });
     }
 
     @Override
@@ -193,7 +197,9 @@ public final class MatchPatchScreen extends Screen implements UiHost {
         box.setMaxLength(256);
         box.setHint(Component.literal(hint));
         box.setValue(value);
-        box.setResponder(onChange);
+        box.setResponder(text -> {
+            if (!updatingTextBox) onChange.accept(text);
+        });
         textBoxes.put(id, addRenderableWidget(box));
     }
     @Override
@@ -209,7 +215,14 @@ public final class MatchPatchScreen extends Screen implements UiHost {
     @Override
     public void setTextBoxValue(String id, String value) {
         EditBox box = textBoxes.get(id);
-        if (box != null && !box.getValue().equals(value)) box.setValue(value);
+        if (box != null && !box.getValue().equals(value)) {
+            updatingTextBox = true;
+            try {
+                box.setValue(value);
+            } finally {
+                updatingTextBox = false;
+            }
+        }
     }
 
     @Override

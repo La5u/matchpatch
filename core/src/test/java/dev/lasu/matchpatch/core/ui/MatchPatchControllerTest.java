@@ -141,6 +141,43 @@ class MatchPatchControllerTest {
         assertEquals(2, rewrites.get(0).slotIndex());
     }
 
+    @Test
+    void multiResolutionScissorAndZeroHotLookup() {
+        int[][] sizes = {{320, 240}, {427, 240}, {432, 270}, {640, 360}, {960, 540}};
+        String[] tabs = {"tab.items", "tab.recipes", "tab.conflicts", "tab.wood", "tab.draft"};
+        for (int[] size : sizes) {
+            int w = size[0], h = size[1];
+            controller.init(w, h);
+            for (String tab : tabs) {
+                host.press(tab);
+                controller.render(0, 0);
+                assertEquals(0, host.scissorDepth, "Unbalanced scissor on " + tab + " at " + w + "x" + h);
+                int lookupsBefore = host.registryLookups;
+                controller.render(w / 2, h / 2);
+                assertEquals(lookupsBefore, host.registryLookups,
+                        "Per-frame registry scan on " + tab + " at " + w + "x" + h);
+                assertEquals(0, host.scissorDepth, "Unbalanced scissor on 2nd frame " + tab);
+                var list = new ArrayList<>(host.buttons.entrySet());
+                for (int i = 0; i < list.size(); i++) {
+                    var a = list.get(i).getValue();
+                    String idA = list.get(i).getKey() + "@" + w + "x" + h;
+                    assertTrue(a.x >= 0 && a.y >= 0 && a.x + a.width <= w && a.y + a.height <= h,
+                            "Out of bounds: " + idA + " (" + a.x + "," + a.y + "," + a.width + "x" + a.height + ")");
+                    if (w >= 427) {
+                        assertTrue(host.textWidth(a.label) <= a.width - 8,
+                                "Button label too tight: " + idA + " '" + a.label + "' w=" + a.width);
+                    }
+                    for (int j = i + 1; j < list.size(); j++) {
+                        var b = list.get(j).getValue();
+                        boolean overlap = a.x < b.x + b.width && a.x + a.width > b.x
+                                && a.y < b.y + b.height && a.y + a.height > b.y;
+                        assertFalse(overlap, "Overlapping buttons: " + idA + " and " + list.get(j).getKey());
+                    }
+                }
+            }
+        }
+    }
+
     private static final class FakeUiHost implements UiHost {
         private static final class Button {
             int x, y, width, height;
@@ -156,6 +193,8 @@ class MatchPatchControllerTest {
         List<String> tooltip = List.of();
         ActionRequest request;
         long time;
+        int scissorDepth;
+        int registryLookups;
 
         void press(String id) {
             Button button = buttons.get(id);
@@ -178,13 +217,13 @@ class MatchPatchControllerTest {
         @Override public int textWidth(String text) { return text.codePointCount(0, text.length()) * 6; }
         @Override public void renderItem(String itemId, int x, int y) { icons.put(x + "," + y, itemId); }
         @Override public void renderTooltip(List<String> lines, int mouseX, int mouseY) { tooltip = List.copyOf(lines); }
-        @Override public void enableScissor(int x1, int y1, int x2, int y2) {}
-        @Override public void disableScissor() {}
+        @Override public void enableScissor(int x1, int y1, int x2, int y2) { scissorDepth++; }
+        @Override public void disableScissor() { scissorDepth--; }
         @Override public void playClickSound() {}
         @Override public String itemDisplayName(String itemId) { return MODDED.equals(itemId) ? "Fir Planks" : itemId; }
-        @Override public List<String> tagItemIds(String tagId) { return TAG.equals(tagId) ? List.of(OAK) : List.of(); }
-        @Override public List<String> allItemIds() { return List.of(OAK, MODDED, RECIPE); }
-        @Override public List<String> allTagIds() { return List.of(TAG); }
+        @Override public List<String> tagItemIds(String tagId) { registryLookups++; return TAG.equals(tagId) ? List.of(OAK) : List.of(); }
+        @Override public List<String> allItemIds() { registryLookups++; return List.of(OAK, MODDED, RECIPE); }
+        @Override public List<String> allTagIds() { registryLookups++; return List.of(TAG); }
         @Override public void clearWidgets() { buttons.clear(); textBoxes.clear(); }
 
         @Override

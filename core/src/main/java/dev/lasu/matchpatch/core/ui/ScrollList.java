@@ -85,21 +85,24 @@ final class ScrollList<T> {
     void render(UiHost graphics, int mouseX, int mouseY, RowRenderer<T> renderer) {
         graphics.fill(x, y, x + width, y + frameHeight, 0xA0000000);
         graphics.enableScissor(x, y, x + width, y + height);
-        int offset = offset();
-        T hovered = rowAt(mouseX, mouseY);
-        int last = Math.min(rows.size(), (offset + height) / rowHeight);
-        for (int index = offset / rowHeight; index < last; index++) {
-            int rowY = y + index * rowHeight - offset;
-            if (index % 2 == 1) {
-                graphics.fill(x, rowY, x + rowWidth(), rowY + rowHeight, 0x10FFFFFF);
+        try {
+            int offset = offset();
+            T hovered = rowAt(mouseX, mouseY);
+            int last = Math.min(rows.size(), (offset + height) / rowHeight);
+            for (int index = offset / rowHeight; index < last; index++) {
+                int rowY = y + index * rowHeight - offset;
+                if (index % 2 == 1) {
+                    graphics.fill(x, rowY, x + rowWidth(), rowY + rowHeight, 0x10FFFFFF);
+                }
+                boolean hover = hovered != null && mouseY >= rowY && mouseY < rowY + rowHeight;
+                if (hover) {
+                    graphics.fill(x, rowY, x + rowWidth(), rowY + rowHeight, 0x28FFFFFF);
+                }
+                renderer.render(rows.get(index), x, rowY, rowWidth(), hover);
             }
-            boolean hover = hovered != null && mouseY >= rowY && mouseY < rowY + rowHeight;
-            if (hover) {
-                graphics.fill(x, rowY, x + rowWidth(), rowY + rowHeight, 0x28FFFFFF);
-            }
-            renderer.render(rows.get(index), x, rowY, rowWidth(), hover);
+        } finally {
+            graphics.disableScissor();
         }
-        graphics.disableScissor();
         if (height > 0 && maxScroll() > 0) {
             int barX = x + rowWidth();
             int barY = y + (int) ((height - barHeight()) * scroll / maxScroll());
