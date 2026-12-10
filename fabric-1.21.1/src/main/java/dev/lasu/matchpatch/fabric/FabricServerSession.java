@@ -174,6 +174,48 @@ public final class FabricServerSession {
     }
 
     /** /mp status. Console sources (RCON) need output before the command returns, so they scan inline. */
+    /** Runs the headless self-test once the server has started, then stops the server. */
+    void selfTest(Path out) {
+        worker.execute(() -> {
+            boolean ok = dev.lasu.matchpatch.core.selftest.SelfTest.run(new dev.lasu.matchpatch.core.selftest.SelfTest.Server() {
+                @Override
+                public OpenUiPayload open() throws IOException {
+                    try {
+                        scan(); return payload(null);
+                    } catch (IOException | RuntimeException e) {
+                        throw e;
+                    } catch (Exception e) {
+                        throw new IOException(e);
+                    }
+                }
+
+                @Override
+                public ActionResponse handle(ActionRequest request) throws IOException {
+                    try {
+                        return process(request);
+                    } catch (IOException | RuntimeException e) {
+                        throw e;
+                    } catch (Exception e) {
+                        throw new IOException(e);
+                    }
+                }
+
+                @Override
+                public RegistrySnapshot snapshot() {
+                    try {
+                        return onServer(() -> FabricRegistryScanner.extract(server));
+                    } catch (RuntimeException e) {
+                        throw e;
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+            }, out);
+            LOGGER.info("Match & Patch self-test {}; report in {}", ok ? "passed" : "failed", out);
+            server.execute(() -> server.halt(false));
+        });
+    }
+
     public void status(CommandSourceStack source) {
         if (source.getEntity() == null) {
             source.sendSuccess(() -> summary(GapAnalyzer.analyze(FabricRegistryScanner.extract(server)).summary()), false);

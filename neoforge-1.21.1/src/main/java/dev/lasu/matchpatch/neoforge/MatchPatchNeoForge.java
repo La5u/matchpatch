@@ -11,6 +11,7 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.loading.FMLEnvironment;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.server.ServerStartedEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import org.slf4j.Logger;
 
@@ -22,6 +23,10 @@ public final class MatchPatchNeoForge {
         NeoForgeNetwork.register(modBus);
         NeoForge.EVENT_BUS.addListener(this::registerCommands);
         NeoForge.EVENT_BUS.addListener((ServerStoppingEvent event) -> NeoForgeSessionService.shutdown());
+        NeoForge.EVENT_BUS.addListener((ServerStartedEvent event) -> {
+            var out = dev.lasu.matchpatch.core.selftest.SelfTest.outputDir();
+            if (out != null) NeoForgeSessionService.get(event.getServer()).selfTest(out);
+        });
         if (FMLEnvironment.dist.isClient()) {
             dev.lasu.matchpatch.neoforge.client.ClientPacketHandler.registerClientEvents();
         }

@@ -31,6 +31,10 @@ public final class MatchPatchFabricMod implements ModInitializer {
         PayloadTypeRegistry.playC2S().register(FabricChunkPayload.C2S, FabricChunkPayload.C2S_CODEC);
         ServerPlayNetworking.registerGlobalReceiver(FabricChunkPayload.C2S, this::receive);
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> uploads.remove(handler));
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            var out = dev.lasu.matchpatch.core.selftest.SelfTest.outputDir();
+            if (out != null) FabricServerSession.get(server).selfTest(out);
+        });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             uploads.clear();
             FabricServerSession.shutdown(server);

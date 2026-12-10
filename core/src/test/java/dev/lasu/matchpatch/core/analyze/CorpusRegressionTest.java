@@ -132,6 +132,11 @@ class CorpusRegressionTest {
                         List.of(new IngredientRef("item", "minecraft:cooked_cod", 1)), "{}"),
                 new RecipeInfo("travelersbackpack:ocelot", "travelersbackpack", "travelersbackpack:backpack_shaped",
                         "travelersbackpack:ocelot", 1, List.of(new IngredientRef("item", "minecraft:cod", 3)), "{}"),
+                // Pixelmon infusers report every fuel as an ingredient; only items in the file are rewritable.
+                new RecipeInfo("pixelmon:evo_item/syrupy_apple", "pixelmon", "pixelmon:infuser",
+                        "pixelmon:syrupy_apple", 1, List.of(new IngredientRef("item", "minecraft:oak_planks", 1),
+                        new IngredientRef("item", "minecraft:honey_bottle", 1)),
+                        "{\"ingredients\":[{\"item\":\"minecraft:honey_bottle\"}]}"),
                 recipe("mcwfurnitures:black_chaise", "mcwfurnitures:black_chaise", "oak_planks"),
                 recipe("oceansdelight:fish_stew", "oceansdelight:fish_stew", "cod")
         );
@@ -156,6 +161,19 @@ class CorpusRegressionTest {
                 "{\"key\":{\"E\":" + alternatives + ",\"X\":{\"item\":\"minecraft:egg\"}}}");
         var findings = GapAnalyzer.analyze(snapshot(eggs, List.of(flexible, mixed))).hardcodedRecipes();
         assertEquals(List.of(mixed.id()), findings.stream().map(HardcodedRecipeFinding::recipeId).toList());
+    }
+
+    @Test
+    void groupsStorageBlocksAcrossModsAndSkipsGearDuplicates() {
+        // NeoForge 1.21.1 niche pack: Pixelmon and Mythic Upgrades both add ruby gems, blocks and gear.
+        var items = List.of(
+                item("pixelmon:ruby", "Ruby", false), item("pixelmon:ruby_block", "Ruby Block", true),
+                item("pixelmon:ruby_sword", "Ruby Sword", false),
+                item("mythicupgrades:ruby", "Ruby", false), item("mythicupgrades:ruby_block", "Block of Ruby", true),
+                item("mythicupgrades:ruby_sword", "Ruby Sword", false));
+        var groups = GapAnalyzer.analyze(snapshot(items, List.of())).duplicateGroups().stream()
+                .collect(Collectors.toMap(DuplicateGroup::normalizedName, DuplicateGroup::suggestedTag));
+        assertEquals(Map.of("ruby", "forge:ruby", "ruby_block", "forge:storage_blocks/ruby"), groups);
     }
 
     private static RegistrySnapshot snapshot(List<ItemInfo> items, List<RecipeInfo> recipes) {

@@ -64,11 +64,15 @@ public final class HardcodedVanillaDetector {
             if ("minecraft".equals(recipe.modId()) || recipe.id().startsWith("minecraft:")) {
                 continue;
             }
-            List<String> fixedItems = recipe.ingredients().stream()
+            List<String> reported = recipe.ingredients().stream()
                     .filter(ingredient -> "item".equals(ingredient.kind()))
                     .map(IngredientRef::value)
                     .distinct()
                     .toList();
+            // Some machine recipes (e.g. Pixelmon infusers) report every fuel as an ingredient. When the recipe
+            // file names its inputs, only those can be rewritten.
+            List<String> literal = reported.stream().filter(item -> inSource(recipe.rawJson(), item)).toList();
+            List<String> fixedItems = literal.isEmpty() ? reported : literal;
             List<JsonElement> slots = fixedItems.isEmpty() ? List.of() : inputSlots(recipe.rawJson());
             for (String ingredient : fixedItems) {
                 DuplicateGroup group = duplicateByItem.get(ingredient);
@@ -343,6 +347,12 @@ public final class HardcodedVanillaDetector {
             return LOG;
         }
         return null;
+    }
+
+    private static boolean inSource(String rawJson, String item) {
+        if (rawJson == null) return false;
+        if (rawJson.contains('"' + item + '"')) return true;
+        return item.startsWith("minecraft:") && rawJson.contains('"' + item.substring("minecraft:".length()) + '"');
     }
 
     private static HardcodedRecipeFinding finding(String tag, RecipeInfo recipe,

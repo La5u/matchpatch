@@ -19,6 +19,10 @@ public final class MatchPatchFabricMod implements ModInitializer {
     public void onInitialize() {
         CommandRegistrationCallback.EVENT.register((dispatcher, registries, environment) -> registerCommands(dispatcher));
         ServerLifecycleEvents.SERVER_STARTED.register(FabricServerSession::start);
+        ServerLifecycleEvents.SERVER_STARTED.register(server -> {
+            var out = dev.lasu.matchpatch.core.selftest.SelfTest.outputDir();
+            if (out != null) FabricServerSession.current(server).selfTest(out);
+        });
         ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
             FabricServerSession.stop(server);
             FabricNetwork.clear();

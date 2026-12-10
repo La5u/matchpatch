@@ -36,6 +36,10 @@ public final class DuplicateNameDetector {
             "key", "icon", "frame", "bucket", "hammer", "chisel", "straw", "spell_book", "stove", "radio"
     );
     private static final Pattern HOST_SPECIFIC = ItemNames.tokens("spawn_eggs?|upgrades?|banner_patterns?");
+    // Same-material gear from two mods is reported through the material itself (c:gems/ruby); a tag per
+    // sword or helmet is not a convention any recipe uses.
+    private static final Pattern GEAR = Pattern.compile(
+            "_(sword|axe|pickaxe|shovel|hoe|paxel|hammer|helmet|chestplate|leggings|boots|horse_armor)$");
     private static final Pattern DISC_ID = Pattern.compile("^music_disc_|_disc$");
     private static final Set<String> CROPS = Set.of("corn", "onion", "tomato", "rice");
 
@@ -50,9 +54,23 @@ public final class DuplicateNameDetector {
     static List<DuplicateGroup> detect(RegistrySnapshot snapshot, TagIndex index, boolean includeShared) {
         Map<String, Map<Boolean, List<ItemInfo>>> byName = new TreeMap<>();
         Map<String, ConventionalMaterialForm> forms = new HashMap<>();
+        // A form found for one mod's item (pixelmon:ruby_block next to pixelmon:ruby) also applies to another
+        // mod's identically named item whose siblings are named differently (mythicupgrades:ruby_block).
+        Map<String, ConventionalMaterialForm> formByName = new HashMap<>();
+        for (ItemInfo item : snapshot.items()) {
+            var form = ItemNames.modded(item) ? ConventionalMaterialForm.detect(item, index) : null;
+            if (form != null) formByName.putIfAbsent(form.name(), form);
+        }
         for (ItemInfo item : snapshot.items()) {
             if (ItemNames.modded(item)) {
                 var form = ConventionalMaterialForm.detect(item, index);
+                if (form == null && !item.isFood()) {
+                    var shared = formByName.get(duplicateName(item));
+                    if (shared != null && (shared.family().equals("storage_blocks") || shared.family().equals("ores"))
+                            == item.isBlockItem()) {
+                        form = shared;
+                    }
+                }
                 String name = form == null ? duplicateName(item) : form.name();
                 String key = form == null ? name : form.path();
                 String path = ItemNames.basename(item.id());
@@ -60,6 +78,7 @@ public final class DuplicateNameDetector {
                         && !HOST_SPECIFIC.matcher(name).find()
                         && !HOST_SPECIFIC.matcher(path).find()
                         && !DISC_ID.matcher(path).find()
+                        && !GEAR.matcher(path).find()
                         && !index.tags(item.id()).contains("minecraft:music_discs")) {
                     boolean block = item.isBlockItem() && !item.isFood();
                     if (form != null) {

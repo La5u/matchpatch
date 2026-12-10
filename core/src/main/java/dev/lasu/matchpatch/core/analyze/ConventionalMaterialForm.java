@@ -25,7 +25,7 @@ record ConventionalMaterialForm(String family, String material) {
                 material = material.replaceFirst("^deepslate_", "");
             }
             if (form.equals("block")) {
-                return hasSibling(id, material, index, "ingot", "gem")
+                return hasSibling(id, material, index, "ingot", "gem", "")
                         ? new ConventionalMaterialForm("storage_blocks", material) : null;
             }
             return new ConventionalMaterialForm(form + "s", material);
@@ -46,7 +46,7 @@ record ConventionalMaterialForm(String family, String material) {
         String directory = id.substring(0, id.length() - basename.length());
         String namespace = ItemNames.namespace(id) + ":";
         for (String suffix : suffixes) {
-            String sibling = material + "_" + suffix;
+            String sibling = suffix.isEmpty() ? material : material + "_" + suffix;
             if (index.itemIds().contains(directory + sibling) || index.itemIds().contains(namespace + sibling)) {
                 return true;
             }

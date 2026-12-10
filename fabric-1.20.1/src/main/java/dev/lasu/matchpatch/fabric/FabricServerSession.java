@@ -119,6 +119,30 @@ final class FabricServerSession {
         });
     }
 
+    /** Runs the headless self-test once the server has started, then stops the server. */
+    void selfTest(Path out) {
+        worker.execute(() -> {
+            boolean ok = dev.lasu.matchpatch.core.selftest.SelfTest.run(new dev.lasu.matchpatch.core.selftest.SelfTest.Server() {
+                @Override
+                public OpenUiPayload open() throws IOException {
+                    scan(); return payload();
+                }
+
+                @Override
+                public ActionResponse handle(ActionRequest request) throws IOException {
+                    return process(request);
+                }
+
+                @Override
+                public RegistrySnapshot snapshot() {
+                    return server.submit(() -> FabricRegistryScanner.extract(server)).join();
+                }
+            }, out);
+            LOGGER.info("Match & Patch self-test {}; report in {}", ok ? "passed" : "failed", out);
+            server.execute(() -> server.halt(false));
+        });
+    }
+
     void status(CommandSourceStack source) {
         if (source.getEntity() == null) {
             // RCON only returns output that is sent before the command ends.

@@ -171,6 +171,48 @@ public final class NeoForgeSessionService {
     }
 
     /** /mp status. Console sources (RCON) need output before the command returns, so they scan inline. */
+    /** Runs the headless self-test once the server has started, then stops the server. */
+    void selfTest(Path out) {
+        worker.execute(() -> {
+            boolean ok = dev.lasu.matchpatch.core.selftest.SelfTest.run(new dev.lasu.matchpatch.core.selftest.SelfTest.Server() {
+                @Override
+                public OpenUiPayload open() throws IOException {
+                    try {
+                        scan(); return payload(null);
+                    } catch (IOException | RuntimeException e) {
+                        throw e;
+                    } catch (Exception e) {
+                        throw new IOException(e);
+                    }
+                }
+
+                @Override
+                public ActionResponse handle(ActionRequest request) throws IOException {
+                    try {
+                        return process(request);
+                    } catch (IOException | RuntimeException e) {
+                        throw e;
+                    } catch (Exception e) {
+                        throw new IOException(e);
+                    }
+                }
+
+                @Override
+                public RegistrySnapshot snapshot() {
+                    try {
+                        return onServer(() -> NeoForgeRegistryExtractor.extract(server));
+                    } catch (RuntimeException e) {
+                        throw e;
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+            }, out);
+            LOGGER.info("Match & Patch self-test {}; report in {}", ok ? "passed" : "failed", out);
+            server.execute(() -> server.halt(false));
+        });
+    }
+
     public void status(CommandSourceStack source) {
         if (source.getEntity() == null) {
             source.sendSuccess(() -> summary(GapAnalyzer.analyze(NeoForgeRegistryExtractor.extract(server)).summary()), false);
@@ -519,8 +561,14 @@ public final class NeoForgeSessionService {
         });
         plan.recipeRewrites().forEach(rewrite -> {
             requireId(rewrite.recipeId(), false);
-            requireId(rewrite.fromItem(), false);
-            requireId(rewrite.toTag(), true);
+            if (rewrite.hasInput()) {
+                if (rewrite.slotIndex() == null) {
+                    requireId(rewrite.fromItem(), false);
+                } else if (rewrite.slotIndex() < 0 || rewrite.slotIndex() >= 9) {
+                    throw new IllegalArgumentException("Recipe slot must be between 0 and 8");
+                }
+                requireId(rewrite.replacement(), true);
+            }
         });
         plan.customConversions().forEach(conversion -> {
             requireId(conversion.id(), false);

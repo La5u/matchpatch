@@ -230,6 +230,16 @@ public final class MatchPatchController {
         return pending != null;
     }
 
+    /** For the headless self-test. */
+    public int stagedCount() {
+        return stagedTotal;
+    }
+
+    /** For the headless self-test. */
+    public String statusMessage() {
+        return message;
+    }
+
     public void init(int screenWidth, int screenHeight) {
         width = screenWidth;
         height = screenHeight;
