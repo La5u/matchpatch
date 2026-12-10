@@ -237,6 +237,34 @@ class CorpusRegressionTest {
         assertEquals(Map.of("ruby", "forge:ruby", "ruby_block", "forge:storage_blocks/ruby"), groups);
     }
 
+    @Test
+    void skipsRewritesThatMakeAnotherRecipeOverlap() {
+        // Forge 1.20.1 niche pack: Mekanism's raw lead block takes 8 #raw_materials/lead + 1 Mekanism raw lead, so
+        // turning TFMG's 9 TFMG raw lead into 9 #raw_materials/lead would let 9 Mekanism raw lead make either block.
+        var items = List.of(
+                item("mekanism:raw_lead", "Raw Lead", false, "forge:raw_materials/lead"),
+                item("tfmg:raw_lead", "Raw Lead", false, "forge:raw_materials/lead"),
+                item("mekanism:block_raw_lead", "Block of Raw Lead", true),
+                item("tfmg:raw_lead_block", "Block of Raw Lead", true));
+        var tfmg = new RecipeInfo("tfmg:crafting/kinetics/raw_lead_block", "tfmg", "minecraft:crafting_shaped",
+                "tfmg:raw_lead_block", 1, List.of(new IngredientRef("item", "tfmg:raw_lead", 9)),
+                "{\"type\":\"minecraft:crafting_shaped\",\"key\":{\"B\":{\"item\":\"tfmg:raw_lead\"}},"
+                        + "\"pattern\":[\"BBB\",\"BBB\",\"BBB\"],\"result\":{\"item\":\"tfmg:raw_lead_block\"}}");
+        var mekanism = new RecipeInfo("mekanism:processing/lead/raw_storage_blocks/from_raw", "mekanism",
+                "minecraft:crafting_shaped", "mekanism:block_raw_lead", 1, List.of(
+                        new IngredientRef("tag", "forge:raw_materials/lead", 8),
+                        new IngredientRef("item", "mekanism:raw_lead", 1)),
+                "{\"type\":\"minecraft:crafting_shaped\",\"key\":{\"#\":{\"tag\":\"forge:raw_materials/lead\"},"
+                        + "\"P\":{\"item\":\"mekanism:raw_lead\"}},\"pattern\":[\"###\",\"#P#\",\"###\"],"
+                        + "\"result\":{\"item\":\"mekanism:block_raw_lead\"}}");
+        var control = GapAnalyzer.analyze(snapshot(items, List.of(tfmg))).hardcodedRecipes().stream()
+                .map(HardcodedRecipeFinding::recipeId).toList();
+        assertTrue(control.contains(tfmg.id()), control.toString());
+        var report = GapAnalyzer.analyze(snapshot(items, List.of(tfmg, mekanism)));
+        assertTrue(report.hardcodedRecipes().stream().noneMatch(f -> f.recipeId().equals(tfmg.id())),
+                report.hardcodedRecipes().toString());
+    }
+
     private static RegistrySnapshot snapshot(List<ItemInfo> items, List<RecipeInfo> recipes) {
         return new RegistrySnapshot("1.20.1", "forge", "forge", "", List.of(), items, Map.of(), recipes);
     }
