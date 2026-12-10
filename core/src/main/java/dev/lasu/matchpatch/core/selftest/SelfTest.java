@@ -160,6 +160,8 @@ public final class SelfTest {
 
         step("disable conflicting recipe", this::disableConflict, true);
 
+        step("disable and revert any recipe", this::disableAndRevert, true);
+
         step("undo", () -> {
             open();
             if (!host.press("action.undo")) {
@@ -179,7 +181,8 @@ public final class SelfTest {
         step("reset", () -> {
             open();
             pressDraftReset();
-            List<String> diff = withoutNoise(diff(baseline, server.snapshot()));
+            // Compare with the state after "reset before": the startup scan may include a pack left by a killed run.
+            List<String> diff = withoutNoise(diff(history.get(0), server.snapshot()));
             if (!diff.isEmpty()) {
                 throw new Failure("Reset did not restore the original registries", diff);
             }
@@ -312,6 +315,33 @@ public final class SelfTest {
         host.press("tab.conflicts");
         render();
         int before = controller.stagedCount();
+        // Prefer the one-click "drop every clash of this mod" button on a selected conflict.
+        for (int y = 30; y < host.height - 30; y += 6) {
+            controller.mouseClicked(host.width / 4, y, 0);
+            render();
+            var drop = host.buttons.get("conflict.dropmod");
+            String label = drop == null ? null : drop.label;
+            if (host.press("conflict.dropmod")) {
+                render();
+                if (label.startsWith("Re-enable")) {
+                    // Already dropped (by an earlier step): this click restored them, the next drops them again.
+                    before = controller.stagedCount();
+                    if (!host.press("conflict.dropmod")) throw new Failure("Drop-mod button vanished", List.of(label));
+                    render();
+                }
+                // Rewrites of a disabled recipe stop counting, so the staged total can stay flat: check the game instead.
+                int dropped = Integer.parseInt(label.replaceAll("\\D+", " ").strip().split(" ")[0]);
+                var removed = new java.util.HashSet<>(history.get(history.size() - 1).recipes().stream()
+                        .map(r -> r.id()).toList());
+                String message = apply();
+                server.snapshot().recipes().forEach(r -> removed.remove(r.id()));
+                if (removed.size() < dropped) {
+                    throw new Failure("Only " + removed.size() + " of " + dropped + " dropped recipes are gone",
+                            List.of(label, message));
+                }
+                return "dropped " + dropped + " clashing recipes (" + removed.size() + " now gone); " + message;
+            }
+        }
         for (int y = 30; y < host.height - 30; y += 2) {
             controller.mouseClicked(12, y, 0);
             if (controller.stagedCount() != before) {
@@ -320,6 +350,60 @@ public final class SelfTest {
             }
         }
         return "no conflict row to toggle";
+    }
+
+    /** Finds a vanilla recipe nothing flagged, disables it from the editor, applies, then reverts and applies. */
+    private String disableAndRevert() throws IOException {
+        open();
+        host.press("tab.recipes");
+        render();
+        var search = host.textBoxes.get("search");
+        if (search == null) {
+            throw new Failure("Recipes tab has no search box", List.of());
+        }
+        String target = "minecraft:painting";
+        search.accept(target);
+        render();
+        int listRight = host.width / 2;
+        for (var row : host.icons.stream().filter(icon -> icon.x() < listRight).toList()) {
+            controller.mouseClicked(row.x() + 4, row.y() + 4, 0);
+            render();
+            if (target.equals(controller.selectedRecipeId())) {
+                break;
+            }
+        }
+        if (!target.equals(controller.selectedRecipeId())) {
+            throw new Failure("Searching the Recipes tab did not find " + target, List.of());
+        }
+        if (!host.press("recipe.disable")) {
+            throw new Failure("Disable button inactive for " + target, List.of());
+        }
+        render();
+        String disabled = apply();
+        if (server.snapshot().recipes().stream().anyMatch(recipe -> recipe.id().equals(target))) {
+            throw new Failure(target + " still loads after disabling it", List.of(disabled));
+        }
+        open();
+        host.press("tab.recipes");
+        render();
+        host.textBoxes.get("search").accept(target);
+        render();
+        for (var row : host.icons.stream().filter(icon -> icon.x() < listRight).toList()) {
+            controller.mouseClicked(row.x() + 4, row.y() + 4, 0);
+            render();
+            if (target.equals(controller.selectedRecipeId())) {
+                break;
+            }
+        }
+        if (!host.press("recipe.revert")) {
+            throw new Failure("Revert button inactive for disabled " + target, List.of());
+        }
+        render();
+        String reverted = apply();
+        if (server.snapshot().recipes().stream().noneMatch(recipe -> recipe.id().equals(target))) {
+            throw new Failure(target + " did not come back after Revert", List.of(reverted));
+        }
+        return "disabled and restored " + target;
     }
 
     private void pressDraftReset() throws IOException {

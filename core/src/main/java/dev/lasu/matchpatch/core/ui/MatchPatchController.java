@@ -126,6 +126,9 @@ public final class MatchPatchController {
     private Widget decrement;
     private Widget increment;
     private Widget resetSlot;
+    private Widget disableRecipe;
+    private Widget revertRecipe;
+    private Widget dropModClashes;
 
     private record Widget(String id, int x, int y, int width) {
         boolean hovered(int mouseX, int mouseY) {
@@ -271,6 +274,9 @@ public final class MatchPatchController {
         decrement = null;
         increment = null;
         resetSlot = null;
+        disableRecipe = null;
+        revertRecipe = null;
+        dropModClashes = null;
         resetArmed = false;
 
         int tabWidth = contentWidth / Tab.values().length;
@@ -288,6 +294,7 @@ public final class MatchPatchController {
             initSearch();
         }
         if (tab == Tab.RECIPES) initRecipeControls();
+        if (tab == Tab.CONFLICTS) initConflictControls();
         layoutLists();
 
         int y = panelY + panelHeight - 22;
@@ -437,6 +444,12 @@ public final class MatchPatchController {
                         .filter(grid -> matches(grid.recipeId(), grid.outputItemId(), itemName(grid.outputItemId()))
                                 || grid.slots3x3().stream().flatMap(List::stream).anyMatch(this::matches))
                         .forEach(grid -> rows.add(new RecipeRow(grid.recipeId(), grid.outputItemId(), null)));
+                // Typing a recipe or item id should put that exact recipe first, ahead of recipes that merely use it.
+                String query = searches.getOrDefault(tab, "").strip().toLowerCase(Locale.ROOT);
+                if (!query.isEmpty()) {
+                    rows.sort(java.util.Comparator.comparingInt(row -> row.id().equals(query) ? 0
+                            : query.equals(row.result()) ? 1 : 2));
+                }
                 recipeList.rows(rows);
                 if (!rows.contains(selectedRecipe)) {
                     selectedRecipe = rows.isEmpty() ? null : rows.get(0);
@@ -568,6 +581,11 @@ public final class MatchPatchController {
             active(decrement, canEdit && count > 1);
             active(increment, canEdit && count < grid.outputLimit());
         }
+        if (disableRecipe != null) {
+            active(disableRecipe, !isBusy() && grid != null);
+            label(disableRecipe, grid != null && staged.isRemoved(grid.recipeId()) ? "Enable" : "Disable");
+            active(revertRecipe, !isBusy() && grid != null && staged.touches(grid.recipeId()));
+        }
         if (resetSlot != null) {
             active(resetSlot, canEditInputs(grid) && staged.slotReplacement(grid.recipeId(), editingSlot) != null);
         }
@@ -631,7 +649,9 @@ public final class MatchPatchController {
     private void clickConflicts(double mouseX, double mouseY) {
         ConflictRow row = conflictList.rowAt(mouseX, mouseY);
         if (row != null && !(row instanceof ConflictHeader)) {
+            boolean changed = row != selectedConflict;
             select(row);
+            if (changed) rebuildWidgets();
             if (mouseX < left + CHECKBOX_AREA) {
                 if (row instanceof CollisionRow collision) {
                     edit(() -> {
@@ -913,7 +933,49 @@ public final class MatchPatchController {
             int y = previewY();
             decrement = button("output.minus", "-", x, y + 34, 20, () -> stepOutput(-1));
             increment = button("output.plus", "+", x, y + 12, 20, () -> stepOutput(1));
+            if (tab == Tab.RECIPES) {
+                int half = (RECIPE_WIDTH - 4) / 2;
+                int rowY = y + RECIPE_HEIGHT + 4;
+                // Act on whatever is selected at click time; the selection changes without a widget rebuild.
+                disableRecipe = button("recipe.disable", "Disable", previewX(), rowY, half, () -> {
+                    RecipeGridInfo grid = selectedGrid();
+                    if (grid != null) edit(() -> staged.setRemoved(grid.recipeId(), !staged.isRemoved(grid.recipeId())));
+                });
+                revertRecipe = button("recipe.revert", "Revert", previewX() + half + 4, rowY, half, () -> {
+                    RecipeGridInfo grid = selectedGrid();
+                    if (grid != null) edit(() -> staged.revert(grid.recipeId()));
+                });
+            }
         }
+    }
+
+    /** One click for "keep mod A's version": disables every recipe of the selected mod that clashes with the other mod. */
+    private void initConflictControls() {
+        if (!(selectedConflict instanceof CollisionRow collision)) return;
+        String mod = collision.mod();
+        String otherMod = collision.finding().modA().equals(mod) ? collision.finding().modB() : collision.finding().modA();
+        if (mod.equals(otherMod)) return;
+        var clashes = modClashes(mod, otherMod);
+        boolean all = clashes.keySet().stream().allMatch(staged::isRemoved);
+        String label = (all ? "Re-enable " : "Drop ") + clashes.size() + " from " + modName(mod);
+        if (host.textWidth(label) + 8 > sideWidth) label = (all ? "Re-enable all " : "Drop all ") + clashes.size();
+        dropModClashes = button("conflict.dropmod", label, sideX, previewY() + RECIPE_HEIGHT + 4, sideWidth, () -> {
+            edit(() -> clashes.forEach((recipe, other) -> {
+                staged.setRemoved(recipe, !all);
+                if (!all) staged.setRemoved(other, false);
+            }));
+            rebuildWidgets();
+        });
+    }
+
+    /** Recipes of {@code mod} that clash with a recipe of {@code otherMod}, mapped to that other recipe. */
+    private Map<String, String> modClashes(String mod, String otherMod) {
+        var clashes = new LinkedHashMap<String, String>();
+        for (var finding : payload.report().recipeCollisions()) {
+            if (finding.modA().equals(mod) && finding.modB().equals(otherMod)) clashes.put(finding.recipeA(), finding.recipeB());
+            else if (finding.modB().equals(mod) && finding.modA().equals(otherMod)) clashes.put(finding.recipeB(), finding.recipeA());
+        }
+        return clashes;
     }
 
     private RecipeGridInfo selectedGrid() {
@@ -1021,7 +1083,11 @@ public final class MatchPatchController {
             text(itemName(row.result()), x + 37, y + 2, width - 40, WHITE);
             String details = finding == null ? row.id()
                     : itemName(finding.hardcodedItem()) + " -> #" + StagedChanges.plainTag(finding.suggestedTag());
-            text(details, x + 37, y + 12, width - 40, fixable(finding) ? AQUA : GRAY);
+            if (staged.isRemoved(row.id())) {
+                details = "Disabled - " + row.id();
+            }
+            text(details, x + 37, y + 12, width - 40, staged.isRemoved(row.id()) ? 0xFFFF5555
+                    : finding == null && staged.touches(row.id()) ? GOLD : fixable(finding) ? AQUA : GRAY);
             if (hovered) {
                 if (mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) hoverItem = icon;
                 hoverText = lines(row.id(), finding == null ? null : finding.reason(),
@@ -1134,7 +1200,11 @@ public final class MatchPatchController {
             hoverText = lines("Output count: " + grid.outputCount(),
                     count == grid.outputCount() ? null : "Staged count: " + count);
         }
-        return y + RECIPE_HEIGHT + 5;
+        if (staged.isRemoved(recipe)) {
+            host.fill(x + 1, y + 1, x + RECIPE_WIDTH - 1, y + RECIPE_HEIGHT - 1, 0xA0000000);
+            host.drawString("Disabled", x + (RECIPE_WIDTH - host.textWidth("Disabled")) / 2, y + 28, 0xFFFF5555, true);
+        }
+        return y + RECIPE_HEIGHT + (editable ? 27 : 5);
     }
 
     private static boolean singleInput(RecipeGridInfo grid) {
@@ -1254,6 +1324,17 @@ public final class MatchPatchController {
         empty(conflictList, "No recipe conflicts or duplicate items.");
         if (selectedConflict instanceof CollisionRow collision) {
             int y = renderRecipe(collision.recipe(), collision.result(), null, mouseX, mouseY);
+            if (dropModClashes != null) {
+                y += 22;
+                if (inside(mouseX, mouseY, sideX, previewY() + RECIPE_HEIGHT + 4, sideWidth, 18)) {
+                    String other = collision.finding().modA().equals(collision.mod()) ? collision.finding().modB()
+                            : collision.finding().modA();
+                    hoverText = tooltipLines("Disables every " + modName(collision.mod()) + " recipe that makes the same"
+                            + " thing from the same inputs as a " + modName(other) + " recipe, keeping " + modName(other)
+                            + "'s.",
+                            "Click again to undo.");
+                }
+            }
             wrapped(collision.finding().reason(), sideX, y, sideWidth, bottom, GRAY);
         } else if (selectedConflict instanceof GroupRow group) {
             renderGroup(group.group(), mouseX, mouseY);

@@ -107,12 +107,12 @@ public final class UiSyncPayload {
         }
         Map<String, Integer> stacks = new HashMap<>();
         snapshot.items().forEach(item -> stacks.put(item.id(), item.maxStackSize()));
+        // Flagged recipes first, then every other one so players can search, edit or disable any recipe.
         Map<String, RecipeInfo> recipes = new HashMap<>();
-        for (RecipeInfo recipe : snapshot.recipes()) {
-            if (ids.contains(recipe.id())) {
-                recipes.put(recipe.id(), recipe);
-            }
-        }
+        snapshot.recipes().stream().sorted(java.util.Comparator.comparing(RecipeInfo::id)).forEach(recipe -> {
+            recipes.put(recipe.id(), recipe);
+            ids.add(recipe.id());
+        });
         var result = new ArrayList<RecipeGridInfo>();
         for (String id : ids) {
             RecipeInfo recipe = recipes.get(id);

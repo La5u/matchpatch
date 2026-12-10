@@ -171,6 +171,17 @@ final class StagedChanges {
         }
     }
 
+    /** Whether the draft changes this recipe in any way (inputs, output count or removal). */
+    boolean touches(String recipe) {
+        return removals.contains(recipe) || rewrites.keySet().stream().anyMatch(key -> recipe.equals(key.recipe()));
+    }
+
+    /** Drops every staged change to one recipe, so the next Apply restores the mod's original. */
+    void revert(String recipe) {
+        rewrites.keySet().removeIf(key -> recipe.equals(key.recipe()));
+        removals.remove(recipe);
+    }
+
     boolean isRemoved(String recipe) {
         return removals.contains(recipe);
     }

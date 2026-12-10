@@ -150,11 +150,11 @@ class PayloadCodecTest {
     }
 
     @Test
-    void includesEachReferencedRecipeOnce() {
+    void listsReferencedRecipesFirstThenEveryOtherRecipeOnce() {
         var recipes = List.of(named("a"), named("b"), named("c"), named("unused"));
         var report = report(List.of(hardcoded("b"), hardcoded("b"), hardcoded("missing")),
                 List.of(collision("a", "b"), collision("a", "c")));
-        assertEquals(List.of("b", "a", "c"), UiSyncPayload.buildRecipeGrids(snapshot(recipes), report).stream()
+        assertEquals(List.of("b", "a", "c", "unused"), UiSyncPayload.buildRecipeGrids(snapshot(recipes), report).stream()
                 .map(RecipeGridInfo::recipeId).toList());
     }
 
