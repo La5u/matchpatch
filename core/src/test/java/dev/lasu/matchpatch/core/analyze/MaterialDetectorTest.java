@@ -117,7 +117,7 @@ class MaterialDetectorTest {
                 recipe("furnace", "crafting_shaped", "cobblestone"),
                 recipe("sandstone", "stonecutting", "sandstone"),
                 recipe("brickwork_station", "crafting_shaped", "sandstone"),
-                recipe("kiln", "crafting_shaped", "deepslate"),
+                recipe("kiln", "crafting_shaped", "deepslate", "furnace"),
                 recipe("machine", "crafting_shaped", "cobbled_deepslate"),
                 recipe("hammer", "crafting_shaped", "cobbled_deepslate"));
         assertEquals(Map.of(

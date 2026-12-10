@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -59,6 +60,9 @@ public final class SelfTest {
     private MatchPatchController controller;
     /** The registries after the initial reset and after each successful apply. */
     private final List<RegistrySnapshot> history = new ArrayList<>();
+    /** Changes a plain reload made on its own (e.g. two mods fighting over one recipe file); undo cannot fix those. */
+    private final Set<String> reloadNoise = new TreeSet<>();
+    private String lastMessage;
 
     private SelfTest(Server server, Path out) {
         this.server = server;
@@ -165,21 +169,21 @@ public final class SelfTest {
             if (history.size() < 2) {
                 return message + " (nothing applied before)";
             }
-            List<String> diff = diff(history.get(history.size() - 2), server.snapshot());
+            List<String> diff = withoutNoise(diff(history.get(history.size() - 2), server.snapshot()));
             if (!diff.isEmpty()) {
                 throw new Failure("Undo did not restore the previous state", diff);
             }
-            return message;
+            return message + noiseNote();
         }, true);
 
         step("reset", () -> {
             open();
             pressDraftReset();
-            List<String> diff = diff(baseline, server.snapshot());
+            List<String> diff = withoutNoise(diff(baseline, server.snapshot()));
             if (!diff.isEmpty()) {
                 throw new Failure("Reset did not restore the original registries", diff);
             }
-            return "original state restored";
+            return "original state restored" + noiseNote();
         }, true);
     }
 
@@ -283,15 +287,20 @@ public final class SelfTest {
                     continue;
                 }
                 var choice = choices.get(0);
+                if ("minecraft:barrier".equals(choice.itemId())) {
+                    throw new Failure("The picker offered an empty tag for \"planks\"", List.of());
+                }
                 controller.mouseClicked(choice.x() + 4, choice.y() + 4, 0);
                 host.press("slot.back");
                 render();
-                host.press("output.plus");
+                String output = host.press("output.plus") ? "output +1" : "output locked";
                 int staged = controller.stagedCount() - before;
                 if (staged <= 0) {
                     throw new Failure("Picking " + choice.itemId() + " staged nothing", List.of());
                 }
-                return "slot -> " + choice.itemId() + ", output +1; " + apply();
+                String recipe = controller.selectedRecipeId();
+                return "slot -> " + choice.itemId() + ", " + output + " in " + recipe + "; " + apply()
+                        + (reloadNoise.isEmpty() ? "" : " | reload noise: " + reloadNoise);
             }
         }
         return "no editable recipe grid found";
@@ -329,9 +338,20 @@ public final class SelfTest {
         if (!host.press("action.apply")) {
             throw new Failure("Apply button inactive", List.of(controller.statusMessage()));
         }
-        String message = answer();
-        history.add(server.snapshot());
-        return message;
+        try {
+            return answer();
+        } finally {
+            // A flagged apply ("Minecraft discarded part of the patch") still wrote and reloaded the pack.
+            if (lastMessage != null && lastMessage.contains("Applied ")) {
+                history.add(server.snapshot());
+                if (history.size() == 2) {
+                    // The first apply only adds tags and rewrites recipes, so a recipe that vanished was dropped by
+                    // the reload itself (e.g. two mods shipping the same recipe file).
+                    diff(history.get(0), history.get(1)).stream()
+                            .filter(line -> line.startsWith("recipe missing ")).forEach(reloadNoise::add);
+                }
+            }
+        }
     }
 
     /** Sends the request the controller produced and feeds the answer back. */
@@ -339,12 +359,21 @@ public final class SelfTest {
         ActionRequest request = Objects.requireNonNull(host.request, "the controller sent nothing");
         host.request = null;
         ActionResponse response = server.handle(request);
+        lastMessage = response.message();
         controller.onActionResponse(response);
         render();
         if (!response.ok()) {
             throw new Failure(request.type() + " failed: " + response.message(), List.of());
         }
         return request.type() + ": " + response.message();
+    }
+
+    private List<String> withoutNoise(List<String> diff) {
+        return diff.stream().filter(line -> !reloadNoise.contains(line)).toList();
+    }
+
+    private String noiseNote() {
+        return reloadNoise.isEmpty() ? "" : " (ignored reload noise: " + reloadNoise + ")";
     }
 
     private static List<String> diff(RegistrySnapshot expected, RegistrySnapshot actual) {

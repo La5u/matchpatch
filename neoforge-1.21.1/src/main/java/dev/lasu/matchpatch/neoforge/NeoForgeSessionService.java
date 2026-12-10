@@ -313,7 +313,7 @@ public final class NeoForgeSessionService {
         String format = draft != null && draft.format() != null ? draft.format()
                 : applyState.format() != null ? applyState.format() : "datapack";
         return new OpenUiPayload(report, applyState, draft, everyCompat, almostUnified, loaded("kubejs"), target, format,
-                UiSyncPayload.buildRecipeGrids(snapshot, report));
+                UiSyncPayload.buildRecipeGrids(applier.exportSnapshot(snapshot), report, packState.plan()));
     }
 
     private ActionResponse process(ActionRequest request) throws Exception {
@@ -444,7 +444,7 @@ public final class NeoForgeSessionService {
     }
 
     private List<String> collisionWarnings(PatchPlan plan) {
-        List<RecipeCollisionFinding> findings = PlanCollisionChecker.check(snapshot, plan);
+        List<RecipeCollisionFinding> findings = PlanCollisionChecker.check(applier.exportSnapshot(snapshot), plan);
         return findings.stream().map(c -> c.recipeA() + " vs " + c.recipeB()
                 + (c.conflictingInput() == null ? "" : " on " + c.conflictingInput())).toList();
     }

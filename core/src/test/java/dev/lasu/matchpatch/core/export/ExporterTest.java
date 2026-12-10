@@ -3,6 +3,7 @@ package dev.lasu.matchpatch.core.export;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import dev.lasu.matchpatch.core.net.UiSyncPayload;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import org.junit.jupiter.api.Test;
@@ -407,6 +408,36 @@ class ExporterTest {
         String path = "data/example/recipes/chair.json";
         assertEquals(expected, object(DatapackExporter.export(snapshot, plan), path));
         assertEquals(expected, object(KubeJSExporter.export(snapshot, plan), "kubejs/" + path));
+    }
+
+    @Test
+    void rejectsOutputCountAboveMaxStackSize() {
+        var saddle = new RecipeInfo("aether:aether_saddle", "aether", "minecraft:crafting_shaped", "minecraft:saddle", 1,
+                List.of(), "{\"type\":\"minecraft:crafting_shaped\",\"pattern\":[\"L\"],"
+                + "\"key\":{\"L\":{\"item\":\"minecraft:leather\"}},\"result\":{\"id\":\"minecraft:saddle\"}}");
+        var items = List.of(new dev.lasu.matchpatch.core.model.ItemInfo("minecraft:saddle", "minecraft", "Saddle",
+                false, 0, 0, false, List.of(), 1));
+        var snapshot = new RegistrySnapshot("1.21.1", "neoforge", "c", "2026-12-10T00:00:00Z", List.of(), items,
+                Map.of(), List.of(saddle));
+        var plan = new PatchPlan("1.21.1", "neoforge", "test", List.of(), List.of(rewrite(saddle, null, null, 2)), List.of());
+        var error = assertThrows(IllegalArgumentException.class, () -> DatapackExporter.export(snapshot, plan));
+        assertTrue(error.getMessage().contains("stacks to 1"), error.getMessage());
+    }
+
+    @Test
+    void cookingOutputCountsOnlyChangeOnForgeLoaders() {
+        var fried = recipe("additionaladditions:fried_egg", "minecraft:smelting", "additionaladditions:fried_egg",
+                "{\"type\":\"minecraft:smelting\",\"ingredient\":{\"item\":\"minecraft:egg\"},"
+                        + "\"result\":{\"id\":\"additionaladditions:fried_egg\"}}");
+        var fabric = new RegistrySnapshot("1.21.1", "fabric", "c", "2026-12-10T00:00:00Z", List.of(), List.of(),
+                Map.of(), List.of(fried));
+        var plan = new PatchPlan("1.21.1", "fabric", "test", List.of(), List.of(rewrite(fried, null, null, 2)), List.of());
+        var error = assertThrows(IllegalArgumentException.class, () -> DatapackExporter.export(fabric, plan));
+        assertTrue(error.getMessage().contains("always make 1"), error.getMessage());
+        assertFalse(UiSyncPayload.buildRecipeGrids(fabric, dev.lasu.matchpatch.core.analyze.GapAnalyzer.analyze(fabric), plan)
+                .get(0).editableOutput());
+        assertTrue(DatapackExporter.outputCountEditable("minecraft:smelting", "forge"));
+        assertTrue(DatapackExporter.outputCountEditable("minecraft:blasting", "neoforge"));
     }
 
     private static RegistrySnapshot snapshot(String version, RecipeInfo... recipes) {

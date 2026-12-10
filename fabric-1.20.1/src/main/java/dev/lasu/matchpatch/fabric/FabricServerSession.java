@@ -390,14 +390,11 @@ final class FabricServerSession {
         if (plan == null && !companions) {
             throw new IllegalArgumentException("Nothing is staged.");
         }
-        if (plan != null && !plan.recipeRemovals().isEmpty() && !"kubejs".equals(requested.format())) {
-            throw new IllegalArgumentException("Recipe removal on Fabric requires the KubeJS format.");
-        }
         scan();
         ApplyState state = applier.state(snapshot);
         String message = "";
         if (plan != null && !(state.plan() == null && isEmpty(plan))) {
-            List<RecipeCollisionFinding> collisions = PlanCollisionChecker.check(snapshot, plan);
+            List<RecipeCollisionFinding> collisions = PlanCollisionChecker.check(applier.exportSnapshot(snapshot), plan);
             ApplyResult result = "kubejs".equals(requested.format()) ? applier.apply("kubejs", plan)
                     : applier.apply("datapack", datapackTarget(state), plan);
             if (result.unchanged()) {

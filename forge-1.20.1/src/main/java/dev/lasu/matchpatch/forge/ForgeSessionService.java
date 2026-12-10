@@ -323,7 +323,7 @@ final class ForgeSessionService {
                 .map(option -> option.label() + " (" + option.path() + ")").findFirst().orElse(targetId);
         String format = draft != null ? draft.format() : state.format() != null ? state.format() : "datapack";
         return new OpenUiPayload(shown, state, draft, everyCompat, almostUnified, loaded("kubejs"), target, format,
-                UiSyncPayload.buildRecipeGrids(snapshot, report));
+                UiSyncPayload.buildRecipeGrids(applier.exportSnapshot(snapshot), report, state.plan()));
     }
 
     /** Keeps using the place that the last datapack was written to. */
@@ -391,7 +391,7 @@ final class ForgeSessionService {
         ApplyState state = applier.state(snapshot);
         String message = "";
         if (plan != null && !(state.plan() == null && isEmpty(plan))) {
-            List<RecipeCollisionFinding> collisions = PlanCollisionChecker.check(snapshot, plan);
+            List<RecipeCollisionFinding> collisions = PlanCollisionChecker.check(applier.exportSnapshot(snapshot), plan);
             ApplyResult result = "kubejs".equals(requested.format()) ? applier.apply("kubejs", plan)
                     : applier.apply("datapack", datapackTarget(state), plan);
             if (result.unchanged()) {

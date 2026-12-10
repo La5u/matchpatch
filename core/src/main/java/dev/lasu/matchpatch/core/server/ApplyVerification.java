@@ -54,6 +54,12 @@ public record ApplyVerification(Count tagAdditions, Count recipeRemovals, Count 
                 .filter(rewrite -> !removals.contains(rewrite.recipeId())).toList();
         int confirmedRewrites = 0;
         for (var rewrite : rewrites) {
+            RecipeInfo live = recipes.get(rewrite.recipeId());
+            if (live != null && supersededBySlot(rewrite, rewrites)
+                    && (!hasSelector(live, rewrite.fromItem()) || hasSelector(live, rewrite.replacement()))) {
+                confirmedRewrites++;
+                continue;
+            }
             RecipeInfo recipe = recipes.get(rewrite.recipeId());
             if (recipe != null && recipe.rewritable()
                     && confirmsInput(recipe, rewrite)
@@ -81,6 +87,13 @@ public record ApplyVerification(Count tagAdditions, Count recipeRemovals, Count 
         return new ApplyVerification(new Count(additions.size(), confirmedTags), new Count(removals.size(), confirmedRemovals),
                 new Count(rewrites.size(), confirmedRewrites), new Count(plan.customConversions().size(), confirmedConversions),
                 List.copyOf(issues));
+    }
+
+    /** A slot override on the same item takes over from a recipe-wide swap, so the tag may legitimately be absent. */
+    private static boolean supersededBySlot(PatchPlan.RecipeRewrite rewrite, List<PatchPlan.RecipeRewrite> rewrites) {
+        if (rewrite.slotIndex() != null || !rewrite.hasInput()) return false;
+        return rewrites.stream().anyMatch(other -> other.slotIndex() != null
+                && other.recipeId().equals(rewrite.recipeId()) && rewrite.fromItem().equals(other.fromItem()));
     }
 
     private static boolean confirmsInput(RecipeInfo recipe, PatchPlan.RecipeRewrite rewrite) {

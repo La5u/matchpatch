@@ -29,7 +29,11 @@ for report in (server / "crash-reports").glob("*.txt"):
     text = report.read_text(errors="replace")
     bad_files.update(Path(f).name for f in re.findall(r"File (\S+\.jar) is a \w+ mod and cannot be loaded", text))
     broken.update(re.findall(r"\(([a-z0-9_]+)\) has failed to load correctly", text))
-    bad_files.update(Path(f).name for f in re.findall(r"Mod File: (\S+\.jar)", report.read_text(errors="replace")))
+    bad_files.update(Path(f).name for f in re.findall(r"Mod File: (\S+\.jar)", text))
+    # Runtime crashes (e.g. "Ticking entity" with NoSuchFieldError) inside a mixin handler: blame the mixin's mod.
+    head = text.split("A detailed walkthrough", 1)[0]
+    broken.update(set(re.findall(r"\$[a-z0-9]{6}\$([a-z0-9_]+)\$", head))
+                  - {"matchpatch", "minecraft", "neoforge", "forge", "fabricloader"})
     report.unlink()
 for name in bad_files:
     if (server / "mods" / name).exists():

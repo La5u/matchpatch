@@ -450,7 +450,7 @@ public final class FabricServerSession {
     }
 
     private List<String> collisionWarnings(PatchPlan plan) {
-        List<RecipeCollisionFinding> findings = PlanCollisionChecker.check(snapshot, plan);
+        List<RecipeCollisionFinding> findings = PlanCollisionChecker.check(applier.exportSnapshot(snapshot), plan);
         return findings.stream().map(c -> c.recipeA() + " vs " + c.recipeB()
                 + (c.conflictingInput() == null ? "" : " on " + c.conflictingInput())).toList();
     }

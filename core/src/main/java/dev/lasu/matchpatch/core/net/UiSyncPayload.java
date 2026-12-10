@@ -10,6 +10,7 @@ import dev.lasu.matchpatch.core.config.AlmostUnifiedState;
 import dev.lasu.matchpatch.core.config.EveryCompatEdits;
 import dev.lasu.matchpatch.core.config.EveryCompatState;
 import dev.lasu.matchpatch.core.draft.DraftState;
+import dev.lasu.matchpatch.core.export.DatapackExporter;
 import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
@@ -41,10 +42,21 @@ public final class UiSyncPayload {
     /** Slots run left to right, top to bottom. Each one lists candidate item IDs or #tags, and is empty when blank. */
     public record RecipeGridInfo(String recipeId, String recipeType, String outputItemId, int outputCount,
                                  List<List<String>> slots3x3, boolean shaped, Boolean editableInputs,
-                                 Boolean editableOutput) {
+                                 Boolean editableOutput, Integer maxOutput) {
         public RecipeGridInfo(String recipeId, String recipeType, String outputItemId, int outputCount,
                               List<List<String>> slots3x3, boolean shaped) {
-            this(recipeId, recipeType, outputItemId, outputCount, slots3x3, shaped, null, null);
+            this(recipeId, recipeType, outputItemId, outputCount, slots3x3, shaped, null, null, null);
+        }
+
+        public RecipeGridInfo(String recipeId, String recipeType, String outputItemId, int outputCount,
+                              List<List<String>> slots3x3, boolean shaped, Boolean editableInputs,
+                              Boolean editableOutput) {
+            this(recipeId, recipeType, outputItemId, outputCount, slots3x3, shaped, editableInputs, editableOutput, null);
+        }
+
+        /** The largest output count Minecraft accepts: the result's max stack size (64 when unknown). */
+        public int outputLimit() {
+            return maxOutput == null || maxOutput <= 0 ? 64 : Math.max(maxOutput, outputCount);
         }
 
         public RecipeGridInfo {
@@ -93,6 +105,8 @@ public final class UiSyncPayload {
         if (plan != null) {
             plan.recipeRewrites().forEach(rewrite -> ids.add(rewrite.recipeId()));
         }
+        Map<String, Integer> stacks = new HashMap<>();
+        snapshot.items().forEach(item -> stacks.put(item.id(), item.maxStackSize()));
         Map<String, RecipeInfo> recipes = new HashMap<>();
         for (RecipeInfo recipe : snapshot.recipes()) {
             if (ids.contains(recipe.id())) {
@@ -103,16 +117,26 @@ public final class UiSyncPayload {
         for (String id : ids) {
             RecipeInfo recipe = recipes.get(id);
             if (recipe != null) {
-                result.add(recipeGrid(recipe));
+                RecipeGridInfo grid = recipeGrid(recipe, stacks.get(recipe.resultItem()));
+                if (!DatapackExporter.outputCountEditable(recipe.type(), snapshot.loader())) {
+                    grid = new RecipeGridInfo(grid.recipeId(), grid.recipeType(), grid.outputItemId(), grid.outputCount(),
+                            grid.slots3x3(), grid.shaped(), grid.editableInputs(), false, grid.maxOutput());
+                }
+                result.add(grid);
             }
         }
         return List.copyOf(result);
     }
 
     public static RecipeGridInfo recipeGrid(RecipeInfo recipe) {
+        return recipeGrid(recipe, null);
+    }
+
+    public static RecipeGridInfo recipeGrid(RecipeInfo recipe, Integer maxOutput) {
         Grid grid = grid(recipe);
         return new RecipeGridInfo(recipe.id(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
-                grid.slots(), grid.shaped(), grid.editableInputs() ? null : false, grid.editableOutput() ? null : false);
+                grid.slots(), grid.shaped(), grid.editableInputs() ? null : false, grid.editableOutput() ? null : false,
+                maxOutput == null || maxOutput == 64 ? null : maxOutput);
     }
 
     private static Grid grid(RecipeInfo recipe) {

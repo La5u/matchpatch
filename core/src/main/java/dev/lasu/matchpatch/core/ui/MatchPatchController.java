@@ -235,6 +235,11 @@ public final class MatchPatchController {
         return stagedTotal;
     }
 
+    /** The recipe shown in the editor, or null. */
+    public String selectedRecipeId() {
+        return selectedRecipe == null ? null : selectedRecipe.id();
+    }
+
     /** For the headless self-test. */
     public String statusMessage() {
         return message;
@@ -561,7 +566,7 @@ public final class MatchPatchController {
             boolean canEdit = canEditOutput(grid);
             int count = grid == null ? 0 : staged.outputCount(grid.recipeId(), grid.outputCount());
             active(decrement, canEdit && count > 1);
-            active(increment, canEdit && count < 64);
+            active(increment, canEdit && count < grid.outputLimit());
         }
         if (resetSlot != null) {
             active(resetSlot, canEditInputs(grid) && staged.slotReplacement(grid.recipeId(), editingSlot) != null);
@@ -973,7 +978,9 @@ public final class MatchPatchController {
             host.allTagIds().forEach(tag -> tags.add(StagedChanges.plainTag(tag)));
             tags.addAll(stagedMembers.keySet());
             var choices = new ArrayList<PickerRow>();
-            tags.stream().sorted().forEach(tag -> choices.add(new PickerRow("#" + tag, "#" + tag)));
+            // An empty tag (one that failed to load, or that only exists as a name) would make the recipe uncraftable.
+            tags.stream().sorted().filter(tag -> !tagMembers(tag).isEmpty())
+                    .forEach(tag -> choices.add(new PickerRow("#" + tag, "#" + tag)));
             host.allItemIds().stream().filter(id -> !id.equals("minecraft:air")).distinct().sorted()
                     .forEach(id -> choices.add(new PickerRow(id, itemName(id))));
             pickerCatalog = List.copyOf(choices);
@@ -998,7 +1005,7 @@ public final class MatchPatchController {
         RecipeGridInfo grid = selectedGrid();
         if (!canEditOutput(grid)) return;
         int current = staged.outputCount(grid.recipeId(), grid.outputCount());
-        int count = Math.max(1, Math.min(64, current + delta));
+        int count = Math.max(1, Math.min(grid.outputLimit(), current + delta));
         if (count != current) {
             edit(() -> staged.setOutputCount(grid.recipeId(), count == grid.outputCount() ? null : count));
         }

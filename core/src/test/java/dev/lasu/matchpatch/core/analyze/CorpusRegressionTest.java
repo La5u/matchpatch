@@ -6,10 +6,12 @@ import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CorpusRegressionTest {
@@ -137,6 +139,10 @@ class CorpusRegressionTest {
                         "pixelmon:syrupy_apple", 1, List.of(new IngredientRef("item", "minecraft:oak_planks", 1),
                         new IngredientRef("item", "minecraft:honey_bottle", 1)),
                         "{\"ingredients\":[{\"item\":\"minecraft:honey_bottle\"}]}"),
+                // Quark computes the mixed chest's planks in code; the file names no item to rewrite.
+                new RecipeInfo("quark:building/crafting/chests/mixed_chest", "quark", "quark:mixed_exclusion",
+                        "minecraft:chest", 1, List.of(new IngredientRef("item", "minecraft:oak_planks", 8)),
+                        "{\"type\":\"quark:mixed_exclusion\",\"subtype\":\"chest\"}"),
                 recipe("mcwfurnitures:black_chaise", "mcwfurnitures:black_chaise", "oak_planks"),
                 recipe("oceansdelight:fish_stew", "oceansdelight:fish_stew", "cod")
         );
@@ -161,6 +167,61 @@ class CorpusRegressionTest {
                 "{\"key\":{\"E\":" + alternatives + ",\"X\":{\"item\":\"minecraft:egg\"}}}");
         var findings = GapAnalyzer.analyze(snapshot(eggs, List.of(flexible, mixed))).hardcodedRecipes();
         assertEquals(List.of(mixed.id()), findings.stream().map(HardcodedRecipeFinding::recipeId).toList());
+    }
+
+    @Test
+    void skipsRewritesThatWouldMergeTwoRecipes() {
+        var items = List.of(
+                item("biomesoplenty:glowshroom", "Glowshroom", true, "forge:mushrooms"),
+                item("doggytalents:soy_beans", "Soy Beans", false),
+                item("doggytalents:koji", "Koji", false));
+        var recipes = List.of(
+                shapeless("doggytalents:miso_paste", "minecraft:red_mushroom"),
+                shapeless("doggytalents:natto", "minecraft:brown_mushroom"),
+                recipe("farmersdelight:mushroom_rice", "farmersdelight:mushroom_rice", "red_mushroom"));
+        var flagged = GapAnalyzer.analyze(snapshot(items, recipes)).hardcodedRecipes().stream()
+                .map(HardcodedRecipeFinding::recipeId).collect(Collectors.toSet());
+        assertEquals(Set.of("farmersdelight:mushroom_rice"), flagged);
+    }
+
+    @Test
+    void keepsItemsOutOfTagsWhenTheirModGivesThemOwnRecipes() {
+        var items = List.of(
+                item("aether:skyroot_planks", "Skyroot Planks", true),
+                item("aether:skyroot_axe", "Skyroot Axe", false),
+                item("aether:skyroot_log", "Skyroot Log", true, "minecraft:logs"),
+                item("biomesoplenty:fir_planks", "Fir Planks", true, "minecraft:planks"),
+                item("minecraft:oak_planks", "Oak Planks", true, "minecraft:planks"),
+                item("alexsmobs:emu_egg", "Emu Egg", false, "forge:eggs"),
+                item("minecraft:egg", "Egg", false, "forge:eggs"),
+                item("biomesoplenty:redwood_planks", "Redwood Planks", true));
+        var recipes = List.of(
+                axe("minecraft:wooden_axe", "tag", "minecraft:planks"),
+                axe("aether:skyroot_axe", "item", "aether:skyroot_planks"),
+                new RecipeInfo("additionaladditions:fried_egg", "additionaladditions", "minecraft:smelting",
+                        "additionaladditions:fried_egg", 1, List.of(new IngredientRef("item", "minecraft:egg", 1)), "{}"),
+                new RecipeInfo("alexsmobs:boiled_emu_egg", "alexsmobs", "minecraft:smelting",
+                        "alexsmobs:boiled_emu_egg", 1, List.of(new IngredientRef("item", "alexsmobs:emu_egg", 1)), "{}"));
+        var report = GapAnalyzer.analyze(snapshot(items, recipes));
+        var untagged = report.untaggedLookalikes().stream().map(UntaggedFinding::itemId).collect(Collectors.toSet());
+        assertFalse(untagged.contains("aether:skyroot_planks"), untagged.toString());
+        var control = GapAnalyzer.analyze(snapshot(items, List.of(recipes.get(0)))).untaggedLookalikes().stream()
+                .map(UntaggedFinding::itemId).collect(Collectors.toSet());
+        assertTrue(control.contains("aether:skyroot_planks"), control.toString());
+        assertTrue(report.hardcodedRecipes().stream().noneMatch(f -> f.recipeId().equals("additionaladditions:fried_egg")));
+    }
+
+    private static RecipeInfo axe(String id, String kind, String planks) {
+        var p = new IngredientRef(kind, planks, 1);
+        var stick = new IngredientRef("item", "minecraft:stick", 1);
+        return new RecipeInfo(id, ItemNames.namespace(id), "minecraft:crafting_shaped", id, 1,
+                List.of(p, p, p, stick, stick), "{}");
+    }
+
+    private static RecipeInfo shapeless(String id, String mushroom) {
+        return new RecipeInfo(id, ItemNames.namespace(id), "minecraft:crafting_shapeless", id, 1, List.of(
+                new IngredientRef("item", "doggytalents:soy_beans", 1), new IngredientRef("item", "doggytalents:koji", 1),
+                new IngredientRef("item", mushroom, 1)), "{}");
     }
 
     @Test

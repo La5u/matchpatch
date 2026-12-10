@@ -8,6 +8,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
+import dev.lasu.matchpatch.core.analyze.BrokenTags;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 
@@ -63,7 +64,7 @@ public final class DatapackExporter {
         metadata.add("pack", pack);
         files.put("pack.mcmeta", json(metadata));
 
-        addTags(plan, modern, files);
+        addTags(snapshot, plan, modern, files);
         Set<String> removals = Set.copyOf(plan.recipeRemovals());
         rewrittenRecipes(snapshot, plan).forEach((id, recipe) ->
                 files.put(resourceFile(id, modern ? "recipe" : "recipes"), json(recipe)));
@@ -101,18 +102,32 @@ public final class DatapackExporter {
         return Collections.unmodifiableMap(files);
     }
 
-    private static void addTags(PatchPlan plan, boolean modern, Map<String, String> files) {
-        Map<String, Set<String>> valuesByPath = new LinkedHashMap<>();
+    private static void addTags(RegistrySnapshot snapshot, PatchPlan plan, boolean modern, Map<String, String> files) {
+        String folder = modern ? "tags/item" : "tags/items";
+        Map<String, Set<String>> valuesByTag = new LinkedHashMap<>();
         for (PatchPlan.TagAddition addition : plan.tagAdditions()) {
-            String path = resourceFile(withoutTagPrefix(addition.tag()), modern ? "tags/item" : "tags/items");
+            String tag = withoutTagPrefix(addition.tag());
+            resourceFile(tag, folder);
             for (String item : addition.items()) {
                 resourceFile(item.startsWith("#") ? withoutTagPrefix(item) : item, "value");
-                valuesByPath.computeIfAbsent(path, key -> new LinkedHashSet<>()).add(item);
+                valuesByTag.computeIfAbsent(tag, key -> new LinkedHashSet<>()).add(item);
             }
         }
-        valuesByPath.forEach((path, values) -> {
-            JsonObject tag = new JsonObject();
-            tag.addProperty("replace", false);
+        // A tag with a dangling required entry fails to load as a whole, taking our additions with it. Replace it
+        // (and the broken tags it includes) with the same entries made optional.
+        Set<String> repairs = new LinkedHashSet<>();
+        valuesByTag.keySet().forEach(tag -> repairs.addAll(BrokenTags.closure(tag, snapshot.brokenTags())));
+        for (String tag : repairs) {
+            var values = new LinkedHashSet<>(snapshot.brokenTags().get(tag));
+            values.addAll(valuesByTag.getOrDefault(tag, Set.of()));
+            valuesByTag.put(tag, values);
+        }
+        valuesByTag.forEach((tag, values) -> {
+            JsonObject json = new JsonObject();
+            json.addProperty("replace", repairs.contains(tag));
+            if (repairs.contains(tag)) {
+                json.addProperty(BrokenTags.MARKER, true);
+            }
             JsonArray entries = new JsonArray();
             for (String value : values) {
                 JsonObject entry = new JsonObject();
@@ -120,9 +135,20 @@ public final class DatapackExporter {
                 entry.addProperty("required", false);
                 entries.add(entry);
             }
-            tag.add("values", entries);
-            files.put(path, json(tag));
+            json.add("values", entries);
+            files.put(resourceFile(tag, folder), json(json));
         });
+    }
+
+    private static final Set<String> COOKING_TYPES = Set.of("minecraft:smelting", "minecraft:blasting",
+            "minecraft:smoking", "minecraft:campfire_cooking");
+
+    /**
+     * Vanilla cooking recipes always make one item: 1.20.1 reads {@code result} as a bare item id and 1.21.1 drops
+     * the count silently. Forge and NeoForge patch the serializer to read one.
+     */
+    public static boolean outputCountEditable(String recipeType, String loader) {
+        return !COOKING_TYPES.contains(recipeType) || "forge".equals(loader) || "neoforge".equals(loader);
     }
 
     public static Map<String, JsonObject> rewrittenRecipes(RegistrySnapshot snapshot, PatchPlan plan) {
@@ -145,6 +171,8 @@ public final class DatapackExporter {
             }
         }
 
+        Map<String, Integer> stacks = new HashMap<>();
+        snapshot.items().forEach(item -> stacks.put(item.id(), item.maxStackSize()));
         Map<String, JsonObject> changedRecipes = new LinkedHashMap<>();
         byRecipe.forEach((id, rewrites) -> {
             RecipeInfo original = recipes.get(id);
@@ -159,6 +187,16 @@ public final class DatapackExporter {
                     }
                     if (rewrite.outputCountOverride() != null) {
                         checkCount(rewrite.outputCountOverride());
+                        if (!outputCountEditable(original.type(), snapshot.loader())
+                                && rewrite.outputCountOverride() != original.resultCount()) {
+                            throw new IllegalArgumentException(original.type() + " recipes always make "
+                                    + original.resultCount() + " on " + snapshot.loader());
+                        }
+                        int limit = stacks.getOrDefault(original.resultItem(), 64);
+                        if (rewrite.outputCountOverride() > Math.max(limit, original.resultCount())) {
+                            throw new IllegalArgumentException(original.resultItem() + " stacks to " + limit
+                                    + ", so the recipe cannot make " + rewrite.outputCountOverride());
+                        }
                         overrideCount(active, original, rewrite.outputCountOverride(), modern);
                     } else if (!rewrite.hasInput()) {
                         throw new IllegalArgumentException("Missing ingredient or output count");

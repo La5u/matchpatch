@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs every niche pack in sequence; progress in ~/packtest/status.txt
 cd ~/packtest
-for spec in "niche-forge-1.20.1 matchpatch-forge-1.20.1-0.1.0.jar" "niche-neoforge-1.21.1 matchpatch-neoforge-1.21.1-0.1.0.jar" "niche-fabric-1.20.1 matchpatch-fabric-1.20.1-0.1.0.jar" "niche-fabric-1.21.1 matchpatch-fabric-1.21.1-0.1.0.jar"; do
+for spec in "niche-forge-1.20.1 matchpatch-forge-1.20.1-0.1.0.jar" "niche-neoforge-1.21.1 matchpatch-neoforge-1.21.1-0.1.0.jar" "niche-fabric-1.21.1 matchpatch-fabric-1.21.1-0.1.0.jar" "niche-fabric-1.20.1 matchpatch-fabric-1.20.1-0.1.0.jar"; do
   set -- $spec
   echo "$(date +%T) start $1" >> status.txt
   HEAP=5G; [ $1 = niche-forge-1.20.1 ] && HEAP=6500M

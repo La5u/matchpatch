@@ -155,7 +155,8 @@ public final class PersistentPackApplier implements PackApplier {
         live.recipes().forEach(recipe -> recipes.put(recipe.id(), recipe));
         recipes.putAll(saved.active().originals());
         return new RegistrySnapshot(live.mcVersion(), live.loader(), live.tagNamespace(), live.generatedAt(),
-                live.mods(), live.items(), live.tags(), List.copyOf(recipes.values()), live.skippedRecipes(), live.warnings());
+                live.mods(), live.items(), live.tags(), List.copyOf(recipes.values()), live.skippedRecipes(), live.warnings(),
+                live.brokenTags());
     }
 
     @Override

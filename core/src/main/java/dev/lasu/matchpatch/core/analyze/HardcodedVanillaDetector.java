@@ -69,10 +69,10 @@ public final class HardcodedVanillaDetector {
                     .map(IngredientRef::value)
                     .distinct()
                     .toList();
-            // Some machine recipes (e.g. Pixelmon infusers) report every fuel as an ingredient. When the recipe
-            // file names its inputs, only those can be rewritten.
-            List<String> literal = reported.stream().filter(item -> inSource(recipe.rawJson(), item)).toList();
-            List<String> fixedItems = literal.isEmpty() ? reported : literal;
+            // Some recipes report inputs their file never names: Pixelmon infusers list every fuel, Quark's mixed
+            // chests compute oak planks in code. Only items the file names can be rewritten, so skip the rest.
+            List<String> fixedItems = noSource(recipe.rawJson()) ? reported
+                    : reported.stream().filter(item -> inSource(recipe.rawJson(), item)).toList();
             List<JsonElement> slots = fixedItems.isEmpty() ? List.of() : inputSlots(recipe.rawJson());
             for (String ingredient : fixedItems) {
                 DuplicateGroup group = duplicateByItem.get(ingredient);
@@ -132,7 +132,19 @@ public final class HardcodedVanillaDetector {
             }
         }
         findings.sort(Comparator.comparing(HardcodedRecipeFinding::id));
-        return List.copyOf(findings);
+        return withoutNewCollisions(snapshot, index, findings);
+    }
+
+    /**
+     * Drops rewrites that would make two different recipes identical. Doggy Talents makes miso from a red mushroom
+     * and natto from a brown one; turning both into #mushrooms would leave one of them uncraftable.
+     */
+    private static List<HardcodedRecipeFinding> withoutNewCollisions(RegistrySnapshot snapshot, TagIndex index,
+                                                                     List<HardcodedRecipeFinding> findings) {
+        var merges = new HashMap<String, String>();
+        findings.forEach(finding -> merges.put(finding.hardcodedItem(), finding.suggestedTag()));
+        Set<String> clashes = TagMergeCollisions.newClashes(snapshot, index, merges);
+        return findings.stream().filter(finding -> !clashes.contains(finding.recipeId())).toList();
     }
 
     private static boolean preservesIngredientIdentity(RecipeInfo recipe, String ingredient,
@@ -347,6 +359,10 @@ public final class HardcodedVanillaDetector {
             return LOG;
         }
         return null;
+    }
+
+    private static boolean noSource(String rawJson) {
+        return rawJson == null || rawJson.replaceAll("\\s", "").length() <= 2;
     }
 
     private static boolean inSource(String rawJson, String item) {

@@ -64,7 +64,7 @@ public final class NeoForgeRegistryExtractor {
                 .toList();
 
         return new RegistrySnapshot("1.21.1", "neoforge", "c", Instant.now().toString(),
-                mods, items, tags, recipes, skippedRecipes, warnings);
+                mods, items, tags, recipes, skippedRecipes, warnings, brokenTags(server, items, warnings));
     }
 
     private static RecipeInfo extractRecipe(RecipeHolder<?> holder, HolderLookup.Provider registries, ResourceManager resources,
@@ -103,7 +103,8 @@ public final class NeoForgeRegistryExtractor {
         List<String> tags = holder.tags().map(tag -> tag.location().toString()).sorted().toList();
         return new ItemInfo(id.toString(), id.getNamespace(), stack.getHoverName().getString(),
                 food != null, food == null ? 0 : food.nutrition(),
-                food == null ? 0 : food.saturation(), item instanceof BlockItem, tags);
+                food == null ? 0 : food.saturation(), item instanceof BlockItem, tags,
+                stack.getMaxStackSize());
     }
 
     private static RecipeInfo recipeInfo(
@@ -159,6 +160,35 @@ public final class NeoForgeRegistryExtractor {
         } catch (IOException e) {
             LOGGER.warn("Could not read the pack resource for recipe {}", id, e);
             return null;
+        }
+    }
+
+    /** Item tags Minecraft refused to load because a required entry is missing, with their entries. */
+    private static Map<String, List<String>> brokenTags(MinecraftServer server, List<ItemInfo> items, List<String> warnings) {
+        try {
+            String folder = "tags/item";
+            Map<String, List<String>> files = new java.util.HashMap<>();
+            server.getResourceManager().listResourceStacks(folder, path -> path.getPath().endsWith(".json"))
+                    .forEach((location, stack) -> {
+                        String path = location.getPath();
+                        String tag = location.getNamespace() + ":"
+                                + path.substring(folder.length() + 1, path.length() - ".json".length());
+                        List<String> raw = new ArrayList<>();
+                        for (var resource : stack) {
+                            try (var reader = resource.openAsReader()) {
+                                raw.add(reader.lines().collect(java.util.stream.Collectors.joining("\n")));
+                            } catch (Exception e) {
+                                // Minecraft skips unreadable files too.
+                            }
+                        }
+                        files.put(tag, raw);
+                    });
+            var itemIds = new java.util.HashSet<String>();
+            items.forEach(item -> itemIds.add(item.id()));
+            return dev.lasu.matchpatch.core.analyze.BrokenTags.find(files, itemIds);
+        } catch (RuntimeException e) {
+            warnings.add("Could not check for broken item tags: " + e);
+            return Map.of();
         }
     }
 }

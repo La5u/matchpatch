@@ -8,7 +8,8 @@ import java.util.Map;
 public record RegistrySnapshot(
         String mcVersion, String loader, String tagNamespace, String generatedAt,
         List<ModInfo> mods, List<ItemInfo> items, Map<String, List<String>> tags,
-        List<RecipeInfo> recipes, List<String> skippedRecipes, List<String> warnings) {
+        List<RecipeInfo> recipes, List<String> skippedRecipes, List<String> warnings,
+        Map<String, List<String>> brokenTags) {
 
     public RegistrySnapshot {
         mods = List.copyOf(mods);
@@ -19,6 +20,18 @@ public record RegistrySnapshot(
         recipes = List.copyOf(recipes);
         skippedRecipes = skippedRecipes == null ? List.of() : List.copyOf(skippedRecipes);
         warnings = warnings == null ? List.of() : List.copyOf(warnings);
+        var brokenCopy = new LinkedHashMap<String, List<String>>();
+        if (brokenTags != null) {
+            brokenTags.forEach((tag, values) -> brokenCopy.put(tag, List.copyOf(values)));
+        }
+        brokenTags = Collections.unmodifiableMap(brokenCopy);
+    }
+
+    /** Without broken tags (item tags Minecraft could not load because of a missing reference). */
+    public RegistrySnapshot(String mcVersion, String loader, String tagNamespace, String generatedAt,
+                            List<ModInfo> mods, List<ItemInfo> items, Map<String, List<String>> tags,
+                            List<RecipeInfo> recipes, List<String> skippedRecipes, List<String> warnings) {
+        this(mcVersion, loader, tagNamespace, generatedAt, mods, items, tags, recipes, skippedRecipes, warnings, Map.of());
     }
 
     public RegistrySnapshot(String mcVersion, String loader, String tagNamespace, String generatedAt,
