@@ -177,12 +177,61 @@ class PersistentPackApplierTest {
     }
 
     @Test
+    void failedVerificationRestoresFilesAndCanRetryTheSamePlan() throws Exception {
+        var before = snapshot(false);
+        var live = new AtomicReference<>(before);
+        var applier = new PersistentPackApplier(game, game.resolve(WORLD), before, pack -> live.get());
+        var plan = plan(List.of(new PatchPlan.TagAddition("forge:fish", List.of("minecraft:salmon"))),
+                List.of(), List.of());
+
+        var failure = assertThrows(IllegalStateException.class, () -> applier.apply("datapack", plan));
+        assertTrue(failure.getMessage().contains("did not gain minecraft:salmon"));
+        assertFalse(Files.exists(game.resolve(PACK + TAG)));
+        assertNull(applier.state(before).plan());
+        assertFalse(applier.state(before).canUndo());
+
+        live.set(snapshot(false, List.of("minecraft:cod", "minecraft:salmon")));
+        assertTrue(applier.apply("datapack", plan).reloaded());
+        assertEquals(plan, applier.state(before).plan());
+    }
+
+    @Test
+    void migratesGlobalManifestAcrossWorldsAndUndoLeavesOtherWorldsUntouched() throws Exception {
+        var live = snapshot(true);
+        var plan = plan(List.of(new PatchPlan.TagAddition("forge:fish", List.of("minecraft:cod"))), List.of(), List.of());
+        Path worldA = game.resolve("saves/A/datapacks");
+        var first = new PersistentPackApplier(game, worldA, live, pack -> live);
+        first.apply("datapack", plan);
+        first.apply("kubejs", plan);
+        Path global = game.resolve(".matchpatch/global-state.json");
+        Path old = worldA.getParent().resolve(".matchpatch/state.json");
+        Files.move(global, old); // Simulate the old world-local ownership of the global script.
+
+        var second = new PersistentPackApplier(game, game.resolve("saves/B/datapacks"), live, pack -> live);
+        assertEquals(plan, second.state(live).plan());
+        assertEquals("kubejs", second.state(live).format());
+        assertTrue(second.apply("kubejs", plan).unchanged());
+        assertTrue(Files.exists(global));
+        assertFalse(Files.exists(old));
+        second.undo();
+        assertNull(second.state(live).plan());
+        assertFalse(Files.exists(game.resolve("kubejs/server_scripts/matchpatch_generated.js")));
+        assertFalse(Files.exists(worldA.resolve("matchpatch_generated")));
+    }
+
+    @Test
     void reapplyingAnUnchangedPlanKeepsTheUndoTargetAndSkipsReload() throws Exception {
         var live = snapshot(false);
         var reloads = new AtomicInteger();
         var applier = new PersistentPackApplier(game, game.resolve(WORLD), live, pack -> {
             reloads.incrementAndGet();
-            return live;
+            try {
+                String text = Files.readString(pack.resolve(TAG));
+                return snapshot(false, text.contains("minecraft:salmon") ? List.of("minecraft:cod", "minecraft:salmon")
+                        : List.of("minecraft:cod"));
+            } catch (java.io.IOException e) {
+                throw new UncheckedIOException(e);
+            }
         });
         var a = plan(List.of(new PatchPlan.TagAddition("forge:fish", List.of("minecraft:cod"))), List.of(), List.of());
         var b = plan(List.of(new PatchPlan.TagAddition("forge:fish", List.of("minecraft:cod", "minecraft:salmon"))),
@@ -209,7 +258,13 @@ class PersistentPackApplierTest {
         var reloads = new AtomicInteger();
         var applier = new PersistentPackApplier(game, game.resolve(WORLD), live, pack -> {
             reloads.incrementAndGet();
-            return live;
+            try {
+                String text = Files.readString(pack.resolve(TAG));
+                return snapshot(false, text.contains("minecraft:salmon") ? List.of("minecraft:cod", "minecraft:salmon")
+                        : List.of("minecraft:cod"));
+            } catch (java.io.IOException e) {
+                throw new UncheckedIOException(e);
+            }
         });
         var a = plan(List.of(new PatchPlan.TagAddition("forge:fish", List.of("minecraft:cod"))), List.of(), List.of());
         var b = plan(List.of(new PatchPlan.TagAddition("forge:fish", List.of("minecraft:cod", "minecraft:salmon"))),
@@ -236,9 +291,13 @@ class PersistentPackApplierTest {
     }
 
     private static RegistrySnapshot snapshot(boolean kubejs, RecipeInfo... recipes) {
+        return snapshot(kubejs, List.of("minecraft:cod"), recipes);
+    }
+
+    private static RegistrySnapshot snapshot(boolean kubejs, List<String> fish, RecipeInfo... recipes) {
         return new RegistrySnapshot("1.20.1", "forge", "forge", "",
                 kubejs ? List.of(new ModInfo("kubejs", "KubeJS", "6")) : List.of(), List.of(),
-                Map.of("forge:fish", List.of("minecraft:cod")), List.of(recipes));
+                Map.of("forge:fish", fish), List.of(recipes));
     }
 
     private static RecipeInfo recipe(String kind, String ingredient, int count) {

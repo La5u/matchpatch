@@ -306,30 +306,33 @@ public final class FabricServerSession {
 
     /** Builds the UI state from the cached scan. A non-null draft replaces the saved one. */
     private OpenUiPayload payload(DraftState draftOverride) throws IOException {
-        ApplyState packState = applier.state(snapshot);
-        // Undo also covers companion configs, so it stays available when only those were changed.
-        ApplyState applyState = new ApplyState(packState.plan(), packState.canUndo() || hasCompanionBackup(),
-                packState.activeTarget(), packState.format(), packState.kubejsInstalled(), packState.availableTargets());
+        ApplyState applyState = applier.state(snapshot);
         DraftState draft = draftOverride != null ? draftOverride : DraftStore.loadDraft(stateDir()).orElse(null);
         EveryCompatState everyCompat = EveryCompatConfig.read(configDir(), loaded("everycomp"));
         AlmostUnifiedState almostUnified = AlmostUnifiedConfig.read(configDir(), loaded("almostunified"), true);
-        String target = applyState.activeTarget() == null ? "This World"
-                : applyState.availableTargets().stream().filter(t -> t.id().equals(applyState.activeTarget()))
-                .map(t -> t.label() + " (" + t.path() + ")").findFirst().orElse(applyState.activeTarget());
+        String targetId = datapackTarget(applyState);
+        String target = applyState.availableTargets().stream().filter(t -> t.id().equals(targetId))
+                .map(t -> t.label() + " (" + t.path() + ")").findFirst().orElse(targetId);
         String format = draft != null && draft.format() != null ? draft.format()
                 : applyState.format() != null ? applyState.format() : "datapack";
         return new OpenUiPayload(report, applyState, draft, everyCompat, almostUnified, loaded("kubejs"), target, format,
-                UiSyncPayload.buildRecipeGrids(applier.exportSnapshot(snapshot), report, packState.plan()));
+                UiSyncPayload.buildRecipeGrids(applier.exportSnapshot(snapshot), report, applyState.plan()), hasCompanionBackup());
+    }
+
+    private static String datapackTarget(ApplyState state) {
+        boolean reuse = "datapack".equals(state.format())
+                && state.availableTargets().stream().anyMatch(target -> target.id().equals(state.activeTarget()));
+        return reuse ? state.activeTarget() : "world";
     }
 
     private ActionResponse process(ActionRequest request) throws Exception {
         switch (request.type()) {
             // These compare against or change live data, so they always start from a fresh scan.
-            case APPLY, UNDO, RESET, IMPORT_PROJECT -> scan();
+            case APPLY, CONFIRM_APPLY, UNDO, RESET, IMPORT_PROJECT -> scan();
             default -> ensureScanned();
         }
         return switch (request.type()) {
-            case APPLY -> apply(request);
+            case APPLY, CONFIRM_APPLY -> apply(request);
             case SAVE_DRAFT -> {
                 DraftStore.saveDraft(stateDir(), draft(request));
                 yield new ActionResponse(true, "Draft saved.", false, payload(null));
@@ -339,16 +342,16 @@ public final class FabricServerSession {
                 yield new ActionResponse(true, "Draft cleared.", false, payload(null));
             }
             case UNDO -> {
-                boolean packUndo = applier.state(snapshot).canUndo();
-                if (!packUndo && !hasCompanionBackup()) {
-                    yield new ActionResponse(false, "Nothing to undo.", false, null);
+                ApplyResult result = applier.undo();
+                use(applier.refreshedSnapshot());
+                yield new ActionResponse(result.ok(), ("Undid the last pack apply. " + describe(result)).strip(),
+                        false, payload(null));
+            }
+            case UNDO_COMPANION_CONFIG -> {
+                if (!hasCompanionBackup()) {
+                    yield new ActionResponse(false, "No companion config changes to undo.", false, null);
                 }
-                ApplyResult result = null;
-                if (packUndo) {
-                    result = applier.undo();
-                    use(applier.refreshedSnapshot());
-                }
-                yield restoreCompanions(packUndo ? "Undid the last apply" : null, result);
+                yield restoreCompanions(null, null);
             }
             case RESET -> {
                 ApplyResult result = applier.reset();
@@ -410,7 +413,13 @@ public final class FabricServerSession {
             // An empty plan while fixes are active means "remove them"; an identical plan is a no-op.
             PatchPlan target = plan;
             List<String> collisions = collisionWarnings(target);
-            ApplyResult result = applier.apply(requested.format(), target);
+            if (!collisions.isEmpty() && request.type() != ActionType.CONFIRM_APPLY) {
+                return new ActionResponse(true, "New recipe collisions: " + limit(collisions)
+                        + ". Review before choosing Apply anyway.", false, null, true);
+            }
+            DraftStore.saveDraft(stateDir(), requested);
+            ApplyResult result = applier.apply(requested.format(),
+                    "datapack".equals(requested.format()) ? datapackTarget(state) : null, target);
             if (result.unchanged()) {
                 message.append(result.message()).append('.');
             } else {
@@ -421,10 +430,6 @@ public final class FabricServerSession {
             ok = result.ok();
             String details = describe(result);
             if (!details.isEmpty()) message.append(' ').append(details);
-            if (result.verification() != null && !result.verification().unconfirmed().isEmpty()) {
-                ok = false;
-                message.insert(0, "Minecraft discarded part of the patch! ");
-            }
             if (!collisions.isEmpty()) {
                 message.append(" Collision warnings: ").append(limit(collisions)).append('.');
             }
@@ -444,7 +449,6 @@ public final class FabricServerSession {
                                 requested.format(), System.currentTimeMillis())));
             }
         }
-        // The draft is what was just applied (even if Minecraft dropped part of it), so it is no longer pending.
         DraftStore.clearDraft(stateDir());
         return new ActionResponse(ok, message.toString().strip(), restart, payload(null));
     }

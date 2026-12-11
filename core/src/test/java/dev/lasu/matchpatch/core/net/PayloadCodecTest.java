@@ -10,6 +10,9 @@ import dev.lasu.matchpatch.core.config.EveryCompatEdits;
 import dev.lasu.matchpatch.core.config.EveryCompatState;
 import dev.lasu.matchpatch.core.draft.DraftState;
 import dev.lasu.matchpatch.core.model.DemoSnapshotFactory;
+import dev.lasu.matchpatch.core.analyze.RecipeConditions;
+import dev.lasu.matchpatch.core.export.DatapackExporter;
+import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
@@ -123,13 +126,25 @@ class PayloadCodecTest {
     }
 
     @Test
-    void unwrapsTheConditionalBranchThatMatchesTheLiveType() {
-        var grid = grid(recipe(SMELTING, """
+    void previewsAndEditsTheFirstEnabledConditionalBranchOfTheSameType() {
+        var recipe = recipe(SMELTING, """
                 {"type":"forge:conditional","recipes":[
-                 {"conditions":[],"recipe":{"type":"minecraft:crafting_shapeless","ingredients":[{"item":"minecraft:dirt"}]}},
+                 {"conditions":[{"type":"forge:false"}],"recipe":{"type":"minecraft:smelting","ingredient":{"item":"minecraft:dirt"}}},
                  {"conditions":[],"recipe":{"type":"minecraft:smelting","ingredient":{"item":"minecraft:sand"}}}]}
-                """));
+                """);
+        var snapshot = new RegistrySnapshot("1.20.1", "forge", "forge", "", List.of(), List.of(), Map.of(), List.of(recipe));
+        var grid = UiSyncPayload.recipeGrid(recipe, null, new RecipeConditions(snapshot));
         assertEquals(slots(Map.of(4, List.of("minecraft:sand"))), grid.slots3x3());
+        assertEquals(Boolean.FALSE, UiSyncPayload.recipeGrid(recipe).editableInputs());
+
+        var plan = new PatchPlan("1.20.1", "forge", "test", List.of(),
+                List.of(new PatchPlan.RecipeRewrite(recipe.id(), "minecraft:sand", "item:minecraft:clay_ball", null, 4)),
+                List.of());
+        var branches = DatapackExporter.rewrittenRecipes(snapshot, plan).get(recipe.id()).getAsJsonArray("recipes");
+        assertEquals("minecraft:dirt", branches.get(0).getAsJsonObject().getAsJsonObject("recipe")
+                .getAsJsonObject("ingredient").get("item").getAsString());
+        assertEquals("minecraft:clay_ball", branches.get(1).getAsJsonObject().getAsJsonObject("recipe")
+                .getAsJsonObject("ingredient").get("item").getAsString());
     }
 
     @Test

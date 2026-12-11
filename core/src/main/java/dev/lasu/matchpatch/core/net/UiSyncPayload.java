@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import dev.lasu.matchpatch.core.analyze.AuditReport;
+import dev.lasu.matchpatch.core.analyze.RecipeConditions;
 import dev.lasu.matchpatch.core.config.AlmostUnifiedEdits;
 import dev.lasu.matchpatch.core.config.AlmostUnifiedState;
 import dev.lasu.matchpatch.core.config.EveryCompatEdits;
@@ -36,7 +37,8 @@ public final class UiSyncPayload {
     private static final List<String> NESTED = List.of("items", "children", "ingredients", "ingredient", "base");
 
     public enum ActionType {
-        APPLY, SAVE_DRAFT, CLEAR_DRAFT, UNDO, RESET, SAVE_COMPANION_CONFIG, EXPORT_PROJECT, IMPORT_PROJECT
+        APPLY, CONFIRM_APPLY, SAVE_DRAFT, CLEAR_DRAFT, UNDO, UNDO_COMPANION_CONFIG, RESET,
+        SAVE_COMPANION_CONFIG, EXPORT_PROJECT, IMPORT_PROJECT
     }
 
     /** Slots run left to right, top to bottom. Each one lists candidate item IDs or #tags, and is empty when blank. */
@@ -70,7 +72,15 @@ public final class UiSyncPayload {
     public record OpenUiPayload(AuditReport report, ApplyState applyState, DraftState draft,
                                 EveryCompatState everyCompat, AlmostUnifiedState almostUnified,
                                 boolean kubeJsInstalled, String targetDescription, String packFormat,
-                                List<RecipeGridInfo> recipeGrids) {
+                                List<RecipeGridInfo> recipeGrids, boolean canUndoCompanionConfig) {
+        public OpenUiPayload(AuditReport report, ApplyState applyState, DraftState draft,
+                             EveryCompatState everyCompat, AlmostUnifiedState almostUnified,
+                             boolean kubeJsInstalled, String targetDescription, String packFormat,
+                             List<RecipeGridInfo> recipeGrids) {
+            this(report, applyState, draft, everyCompat, almostUnified, kubeJsInstalled, targetDescription,
+                    packFormat, recipeGrids, false);
+        }
+
         public OpenUiPayload {
             recipeGrids = recipeGrids == null ? List.of() : List.copyOf(recipeGrids);
         }
@@ -80,7 +90,11 @@ public final class UiSyncPayload {
                                 AlmostUnifiedEdits almostUnifiedEdits, String format, String projectName) {}
 
     public record ActionResponse(boolean ok, String message, boolean restartRequired,
-                                 OpenUiPayload refreshedPayload) {}
+                                 OpenUiPayload refreshedPayload, boolean confirmApply) {
+        public ActionResponse(boolean ok, String message, boolean restartRequired, OpenUiPayload refreshedPayload) {
+            this(ok, message, restartRequired, refreshedPayload, false);
+        }
+    }
 
     private record Grid(List<List<String>> slots, boolean shaped, boolean editableInputs, boolean editableOutput) {}
 
@@ -114,10 +128,11 @@ public final class UiSyncPayload {
             ids.add(recipe.id());
         });
         var result = new ArrayList<RecipeGridInfo>();
+        var conditions = new RecipeConditions(snapshot);
         for (String id : ids) {
             RecipeInfo recipe = recipes.get(id);
             if (recipe != null) {
-                RecipeGridInfo grid = recipeGrid(recipe, stacks.get(recipe.resultItem()));
+                RecipeGridInfo grid = recipeGrid(recipe, stacks.get(recipe.resultItem()), conditions);
                 if (!DatapackExporter.outputCountEditable(recipe.type(), snapshot.loader())) {
                     grid = new RecipeGridInfo(grid.recipeId(), grid.recipeType(), grid.outputItemId(), grid.outputCount(),
                             grid.slots3x3(), grid.shaped(), grid.editableInputs(), false, grid.maxOutput());
@@ -133,17 +148,24 @@ public final class UiSyncPayload {
     }
 
     public static RecipeGridInfo recipeGrid(RecipeInfo recipe, Integer maxOutput) {
-        Grid grid = grid(recipe);
+        return recipeGrid(recipe, maxOutput, null);
+    }
+
+    public static RecipeGridInfo recipeGrid(RecipeInfo recipe, Integer maxOutput, RecipeConditions conditions) {
+        Grid grid = grid(recipe, conditions);
         return new RecipeGridInfo(recipe.id(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
                 grid.slots(), grid.shaped(), grid.editableInputs() ? null : false, grid.editableOutput() ? null : false,
                 maxOutput == null || maxOutput == 64 ? null : maxOutput);
     }
 
-    private static Grid grid(RecipeInfo recipe) {
+    private static Grid grid(RecipeInfo recipe, RecipeConditions conditions) {
         if (recipe.rewritable()) {
             try {
                 JsonElement json = JsonParser.parseString(recipe.rawJson());
-                JsonObject active = json.isJsonObject() ? activeRecipe(json.getAsJsonObject(), recipe.type()) : null;
+                JsonObject active = json.isJsonObject() ? json.getAsJsonObject() : null;
+                if (active != null && "forge:conditional".equals(string(active.get("type")))) {
+                    active = conditions == null ? null : conditions.editableRecipe(active, recipe.type());
+                }
                 Grid grid = active == null ? null : parse(active);
                 if (grid != null && grid.slots().stream().anyMatch(slot -> !slot.isEmpty())) {
                     return grid;
@@ -226,28 +248,6 @@ public final class UiSyncPayload {
             }
         }
         return new Grid(slots, false, false, false);
-    }
-
-    /** Finds the forge:conditional branch that matches the live recipe type, or else the first branch. */
-    private static JsonObject activeRecipe(JsonObject json, String type) {
-        JsonElement branches = json.get("recipes");
-        if (!"forge:conditional".equals(string(json.get("type"))) || branches == null || !branches.isJsonArray()) {
-            return json;
-        }
-        JsonObject first = null;
-        for (JsonElement branch : branches.getAsJsonArray()) {
-            JsonElement nested = branch.isJsonObject() ? branch.getAsJsonObject().get("recipe") : null;
-            if (nested == null || !nested.isJsonObject()) {
-                continue;
-            }
-            JsonObject candidate = activeRecipe(nested.getAsJsonObject(), type);
-            String candidateType = candidate == null ? null : string(candidate.get("type"));
-            if (candidateType != null && resourceId(candidateType).equals(type)) {
-                return candidate;
-            }
-            first = first == null ? candidate : first;
-        }
-        return first;
     }
 
     private static List<String> candidates(JsonElement ingredient) {

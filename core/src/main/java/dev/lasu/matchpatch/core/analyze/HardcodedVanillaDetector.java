@@ -60,7 +60,9 @@ public final class HardcodedVanillaDetector {
             }
         }
         var findings = new ArrayList<HardcodedRecipeFinding>();
-        for (RecipeInfo recipe : snapshot.recipes()) {
+        var conditions = new RecipeConditions(snapshot, index);
+        for (RecipeInfo original : snapshot.recipes()) {
+            RecipeInfo recipe = auditSource(original, conditions);
             if ("minecraft".equals(recipe.modId()) || recipe.id().startsWith("minecraft:")) {
                 continue;
             }
@@ -145,6 +147,20 @@ public final class HardcodedVanillaDetector {
         findings.forEach(finding -> merges.put(finding.hardcodedItem(), finding.suggestedTag()));
         Set<String> clashes = TagMergeCollisions.newClashes(snapshot, index, merges);
         return findings.stream().filter(finding -> !clashes.contains(finding.recipeId())).toList();
+    }
+
+    private static RecipeInfo auditSource(RecipeInfo recipe, RecipeConditions conditions) {
+        String source = recipe.rawJson();
+        if (source == null || !source.contains("forge:conditional")) return recipe;
+        try {
+            var json = JsonParser.parseString(source).getAsJsonObject();
+            var active = conditions.editableRecipe(json, recipe.type());
+            if (active == json) return recipe;
+            return new RecipeInfo(recipe.id(), recipe.modId(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
+                    recipe.ingredients(), active == null ? null : active.toString());
+        } catch (RuntimeException ignored) {
+            return recipe;
+        }
     }
 
     private static boolean preservesIngredientIdentity(RecipeInfo recipe, String ingredient,

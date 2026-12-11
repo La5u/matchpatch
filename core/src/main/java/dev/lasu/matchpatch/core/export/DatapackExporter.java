@@ -9,6 +9,7 @@ import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import dev.lasu.matchpatch.core.analyze.BrokenTags;
+import dev.lasu.matchpatch.core.analyze.RecipeConditions;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 
@@ -103,26 +104,14 @@ public final class DatapackExporter {
     }
 
     private static void addTags(RegistrySnapshot snapshot, PatchPlan plan, boolean modern, Map<String, String> files) {
+        addTags(tagChanges(snapshot, plan), modern, files, false);
+    }
+
+    static void addTags(TagChanges changes, boolean modern, Map<String, String> files, boolean repairsOnly) {
         String folder = modern ? "tags/item" : "tags/items";
-        Map<String, Set<String>> valuesByTag = new LinkedHashMap<>();
-        for (PatchPlan.TagAddition addition : plan.tagAdditions()) {
-            String tag = withoutTagPrefix(addition.tag());
-            resourceFile(tag, folder);
-            for (String item : addition.items()) {
-                resourceFile(item.startsWith("#") ? withoutTagPrefix(item) : item, "value");
-                valuesByTag.computeIfAbsent(tag, key -> new LinkedHashSet<>()).add(item);
-            }
-        }
-        // A tag with a dangling required entry fails to load as a whole, taking our additions with it. Replace it
-        // (and the broken tags it includes) with the same entries made optional.
-        Set<String> repairs = new LinkedHashSet<>();
-        valuesByTag.keySet().forEach(tag -> repairs.addAll(BrokenTags.closure(tag, snapshot.brokenTags())));
-        for (String tag : repairs) {
-            var values = new LinkedHashSet<>(snapshot.brokenTags().get(tag));
-            values.addAll(valuesByTag.getOrDefault(tag, Set.of()));
-            valuesByTag.put(tag, values);
-        }
-        valuesByTag.forEach((tag, values) -> {
+        Set<String> repairs = changes.repairs();
+        changes.values().forEach((tag, values) -> {
+            if (repairsOnly && !repairs.contains(tag)) return;
             JsonObject json = new JsonObject();
             json.addProperty("replace", repairs.contains(tag));
             if (repairs.contains(tag)) {
@@ -138,6 +127,32 @@ public final class DatapackExporter {
             json.add("values", entries);
             files.put(resourceFile(tag, folder), json(json));
         });
+    }
+
+    public record TagChanges(Map<String, Set<String>> values, Set<String> repairs) {}
+
+    /** Exact tag entries written by a datapack, including replacement files for broken tags. */
+    public static TagChanges tagChanges(RegistrySnapshot snapshot, PatchPlan plan) {
+        String folder = "1.21.1".equals(snapshot.mcVersion()) ? "tags/item" : "tags/items";
+        Map<String, Set<String>> valuesByTag = new LinkedHashMap<>();
+        for (PatchPlan.TagAddition addition : plan.tagAdditions()) {
+            String tag = qualify(withoutTagPrefix(addition.tag()));
+            resourceFile(tag, folder);
+            for (String item : addition.items()) {
+                resourceFile(item.startsWith("#") ? withoutTagPrefix(item) : item, "value");
+                valuesByTag.computeIfAbsent(tag, key -> new LinkedHashSet<>()).add(item);
+            }
+        }
+        // A tag with a dangling required entry fails to load as a whole, taking our additions with it. Replace it
+        // (and the broken tags it includes) with the same entries made optional.
+        Set<String> repairs = new LinkedHashSet<>();
+        valuesByTag.keySet().forEach(tag -> repairs.addAll(BrokenTags.closure(tag, snapshot.brokenTags())));
+        for (String tag : repairs) {
+            var values = new LinkedHashSet<>(snapshot.brokenTags().get(tag));
+            values.addAll(valuesByTag.getOrDefault(tag, Set.of()));
+            valuesByTag.put(tag, values);
+        }
+        return new TagChanges(valuesByTag, repairs);
     }
 
     private static final Set<String> COOKING_TYPES = Set.of("minecraft:smelting", "minecraft:blasting",
@@ -174,15 +189,19 @@ public final class DatapackExporter {
         Map<String, Integer> stacks = new HashMap<>();
         snapshot.items().forEach(item -> stacks.put(item.id(), item.maxStackSize()));
         Map<String, JsonObject> changedRecipes = new LinkedHashMap<>();
+        var conditions = new RecipeConditions(snapshot);
         byRecipe.forEach((id, rewrites) -> {
             RecipeInfo original = recipes.get(id);
             try {
                 JsonObject recipe = parseRecipe(original);
-                JsonObject active = activeRecipe(recipe, original.type());
+                JsonObject active = conditions.editableRecipe(recipe, original.type());
+                if (active == null) {
+                    throw new IllegalArgumentException("Cannot determine the active conditional recipe");
+                }
                 JsonObject source = active.deepCopy();
                 for (var rewrite : rewrites) {
                     if (rewrite.slotIndex() == null && rewrite.hasInput()
-                            && rewriteItems(recipe, rewrite.fromItem(), selector(rewrite), false) == 0) {
+                            && rewriteItems(active, rewrite.fromItem(), selector(rewrite), false) == 0) {
                         throw new IllegalArgumentException("No ingredient matching " + rewrite.fromItem() + " in the source JSON");
                     }
                     if (rewrite.outputCountOverride() != null) {
@@ -211,24 +230,6 @@ public final class DatapackExporter {
             }
         });
         return changedRecipes;
-    }
-
-    private static JsonObject activeRecipe(JsonObject json, String type) {
-        if (!"forge:conditional".equals(stringValue(json.get("type"))) || !json.has("recipes")
-                || !json.get("recipes").isJsonArray()) return json;
-        JsonObject first = null;
-        for (JsonElement branch : json.getAsJsonArray("recipes")) {
-            if (!branch.isJsonObject()) continue;
-            JsonElement nested = branch.getAsJsonObject().get("recipe");
-            if (nested == null || !nested.isJsonObject()) continue;
-            JsonObject candidate = activeRecipe(nested.getAsJsonObject(), type);
-            String candidateType = stringValue(candidate.get("type"));
-            if (candidateType != null && (candidateType.equals(type) || ("minecraft:" + candidateType).equals(type))) {
-                return candidate;
-            }
-            if (first == null) first = candidate;
-        }
-        return first == null ? json : first;
     }
 
     private static void rewriteSlot(JsonObject recipe, JsonObject source, PatchPlan.RecipeRewrite rewrite) {

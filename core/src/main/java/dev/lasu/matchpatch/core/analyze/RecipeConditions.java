@@ -11,17 +11,29 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /** Uses snapshot data for built-in conditions and retains unresolved predicates for pairwise checks. */
-final class RecipeConditions {
+public final class RecipeConditions {
     private final String key;
     private final Set<String> mods;
     private final TagIndex index;
     private final Set<String> tags;
+
+    public RecipeConditions(RegistrySnapshot snapshot) {
+        this(snapshot, new TagIndex(snapshot));
+    }
 
     RecipeConditions(RegistrySnapshot snapshot, TagIndex index) {
         key = "neoforge".equals(snapshot.loader()) ? "neoforge:conditions" : "conditions";
         mods = snapshot.mods().stream().map(ModInfo::modId).collect(Collectors.toSet());
         tags = snapshot.tags().keySet();
         this.index = index;
+    }
+
+    /** Resolves a conditional source for editing only when it matches the live serializer. */
+    public JsonObject editableRecipe(JsonObject recipe, String liveType) {
+        if (!"forge:conditional".equals(string(recipe.get("type")))) return recipe;
+        JsonObject active = activeRecipe(recipe);
+        return active != null && java.util.Objects.equals(liveType, resourceId(string(active.get("type"))))
+                ? active : null;
     }
 
     JsonObject activeRecipe(JsonObject recipe) {

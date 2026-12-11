@@ -446,7 +446,7 @@ public final class SelfTest {
         lastMessage = response.message();
         controller.onActionResponse(response);
         render();
-        if (!response.ok()) {
+        if (!response.ok() || response.confirmApply()) {
             throw new Failure(request.type() + " failed: " + response.message(), List.of());
         }
         return request.type() + ": " + response.message();

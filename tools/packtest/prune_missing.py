@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""prune_missing.py <server dir>: move mods whose dependencies are missing (per logs/latest.log) to mods-pruned/.
+"""prune_missing.py <server dir> [attempt dir]: move mods whose dependencies are missing (per logs/latest.log) to mods-pruned/.
 
 Packs on Modrinth often leave out CurseForge-only mods, so a few dependents cannot load. Prints how many jars moved;
 exit 1 when nothing could be pruned. Handles Forge/NeoForge ("Mod X requires Y") and Fabric ("Mod 'X' (x) ... requires").
@@ -13,7 +13,8 @@ import zipfile
 from pathlib import Path
 
 server = Path(sys.argv[1])
-log = (server / "logs" / "latest.log").read_text(errors="replace")
+latest_log = server / "logs" / "latest.log"
+log = latest_log.read_text(errors="replace") if latest_log.is_file() else ""
 log = re.sub(r"(§|\?)[0-9a-fk-or]", "", log)  # strip colour codes, also when mangled to '?'
 
 broken = set()
@@ -61,7 +62,7 @@ if bad_files and not broken:
     sys.exit(0)
 # Fallback: blame the mod jars / mixin owners in the last crash stack.
 if not broken:
-    console = server.parent.parent / "out" / server.name / "console.log"
+    console = Path(sys.argv[2]) / "console.log" if len(sys.argv) > 2 else latest_log
     tail = console.read_text(errors="replace")[-60000:] if console.exists() else log[-60000:]
     jars = {p.name for p in (server / "mods").glob("*.jar")}
     blamed = [j for j in dict.fromkeys(reversed(re.findall(r"~\[([^\]%!]+\.jar)", tail))) if j in jars]

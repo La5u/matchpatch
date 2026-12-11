@@ -1,6 +1,7 @@
 package dev.lasu.matchpatch.core.analyze;
 
 import dev.lasu.matchpatch.core.export.PatchPlan;
+import dev.lasu.matchpatch.core.export.KubeJSExporter;
 import dev.lasu.matchpatch.core.model.ItemInfo;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
@@ -31,6 +32,21 @@ class PlanCollisionCheckerTest {
 
         var direct = plan(List.of(new PatchPlan.TagAddition("test:outer", List.of("test:apple"))), List.of());
         assertEquals(ids(findings), ids(PlanCollisionChecker.check(snapshot, direct)));
+    }
+
+    @Test
+    void checksOriginalMembersRestoredThroughNestedTagRepairs() {
+        var base = snapshot(Map.of(), recipe("a", "tag", "test:fruit"), recipe("b", "item", "test:apple"));
+        var snapshot = new RegistrySnapshot(base.mcVersion(), base.loader(), base.tagNamespace(), "",
+                base.mods(), base.items(), base.tags(), base.recipes(), List.of(), List.of(),
+                Map.of("test:fruit", List.of("#test:broken"), "test:broken", List.of("test:apple", "test:missing")));
+        var plan = plan(List.of(new PatchPlan.TagAddition("test:fruit", List.of("test:pear"))), List.of());
+
+        assertTrue(RecipeCollisionDetector.detect(snapshot).isEmpty());
+        assertEquals(List.of("collision:test:a|test:b"), ids(PlanCollisionChecker.check(snapshot, plan)));
+        var kubejs = KubeJSExporter.export(snapshot, plan);
+        assertTrue(kubejs.containsKey("kubejs/data/test/tags/items/broken.json"));
+        assertTrue(kubejs.containsKey("kubejs/data/test/tags/items/fruit.json"));
     }
 
     @Test

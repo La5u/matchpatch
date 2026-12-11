@@ -27,6 +27,7 @@ public final class PersistentPackApplier implements PackApplier {
     private static final String KUBEJS_DATA = "kubejs/data";
     /** Relative to the world directory (the parent of its datapacks folder), so each world keeps its own history. */
     private static final String STATE_FILE = ".matchpatch/state.json";
+    private static final String GLOBAL_STATE_FILE = ".matchpatch/global-state.json";
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     @FunctionalInterface
@@ -59,15 +60,64 @@ public final class PersistentPackApplier implements PackApplier {
         this.reload = reload;
         Path worldDir = worldDatapacks.toAbsolutePath().normalize().getParent();
         this.stateRoot = worldDir == null ? this.game : worldDir;
+        saved = Saved.of(null, null, false);
         Path stateFile = stateRoot.resolve(STATE_FILE);
         Path legacyFile = checkedPath(STATE_FILE);
+        migrateGlobalState(stateFile, legacyFile);
         if (Files.exists(stateFile, LinkOption.NOFOLLOW_LINKS)) {
-            saved = read(stateFile);
+            Saved local = read(stateFile);
+            if (ownedHere(local.active()) && !global(local.active())) saved = local;
         } else if (!stateFile.equals(legacyFile) && Files.exists(legacyFile, LinkOption.NOFOLLOW_LINKS)) {
             saved = adoptLegacy(read(legacyFile), legacyFile);
-        } else {
-            saved = Saved.of(null, null, false);
         }
+        Path globalFile = checkedPath(GLOBAL_STATE_FILE);
+        if (saved.active() == null && !saved.canUndo() && Files.exists(globalFile, LinkOption.NOFOLLOW_LINKS)) {
+            Saved global = read(globalFile);
+            if (global(global.active())) {
+                saved = global;
+            }
+        }
+    }
+
+    /** Old versions wrote instance-wide output but stored its manifest inside the world that created it. */
+    private void migrateGlobalState(Path stateFile, Path legacyFile) throws IOException {
+        Path globalFile = checkedPath(GLOBAL_STATE_FILE);
+        if (Files.exists(globalFile, LinkOption.NOFOLLOW_LINKS)) return;
+        var candidates = new LinkedHashSet<>(List.of(stateFile, legacyFile));
+        Path saves = game.resolve("saves");
+        if (Files.isDirectory(saves, LinkOption.NOFOLLOW_LINKS)) {
+            try (var worlds = Files.list(saves)) {
+                worlds.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+                        .map(path -> path.resolve(STATE_FILE)).forEach(candidates::add);
+            }
+        }
+        var owners = new LinkedHashMap<Path, Saved>();
+        var matching = new LinkedHashMap<Path, Saved>();
+        for (Path candidate : candidates) {
+            if (Files.isSymbolicLink(candidate.getParent())
+                    || !Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)) continue;
+            Saved old;
+            try {
+                old = read(candidate);
+            } catch (IOException | RuntimeException e) {
+                if (candidate.equals(stateFile) || candidate.equals(legacyFile)) throw e;
+                continue;
+            }
+            if (!global(old.active()) || old.writtenFiles().isEmpty()) continue;
+            owners.put(candidate, old);
+            if (onDisk(old.active().files())) matching.put(candidate, old);
+        }
+        var candidatesToMigrate = matching.isEmpty() ? owners : matching;
+        if (candidatesToMigrate.size() > 1) {
+            throw new IOException("Multiple worlds claim the same Match & Patch global files");
+        }
+        for (var entry : candidatesToMigrate.entrySet()) {
+            moveState(entry.getValue(), game, entry.getKey());
+        }
+    }
+
+    private static boolean global(Revision revision) {
+        return revision != null && !"world".equals(revision.target());
     }
 
     private static Saved read(Path stateFile) throws IOException {
@@ -81,10 +131,10 @@ public final class PersistentPackApplier implements PackApplier {
 
     /**
      * Older builds kept one instance-wide state file, so any world could delete another world's pack.
-     * Only take it over when its revisions belong to this world (or to a global target), then move it here.
+     * Move a legacy world revision only when it belongs to this world.
      */
     private Saved adoptLegacy(Saved legacy, Path legacyFile) throws IOException {
-        if (!ownedHere(legacy.active())) {
+        if (!ownedHere(legacy.active()) || global(legacy.active())) {
             return Saved.of(null, null, false);
         }
         Saved adopted = ownedHere(legacy.previous()) ? legacy : Saved.of(legacy.active(), null, false);
@@ -94,12 +144,46 @@ public final class PersistentPackApplier implements PackApplier {
     }
 
     private boolean ownedHere(Revision revision) {
-        return revision == null || !"world".equals(revision.target())
+        return revision == null || global(revision) || revision.files().isEmpty()
                 || displayPath(worldPack).equals(revision.generatedPack());
     }
 
     private void writeState(Saved state) throws IOException {
-        DatapackExporter.writeToDirectory(stateRoot, Map.of(STATE_FILE, JSON.toJson(state)));
+        boolean wasGlobal = global(saved.active());
+        Path previous = statePath(wasGlobal ? game : stateRoot, wasGlobal);
+        boolean global = global(state.active());
+        Path root = global ? game : stateRoot;
+        Path destination = statePath(root, global);
+        if (previous.equals(destination)) {
+            DatapackExporter.writeToDirectory(root, Map.of(global ? GLOBAL_STATE_FILE : STATE_FILE, JSON.toJson(state)));
+        } else if (state.active() == null && !state.canUndo() && wasGlobal) {
+            DatapackExporter.writeToDirectory(game, Map.of(GLOBAL_STATE_FILE, JSON.toJson(state)));
+        } else {
+            moveState(state, root, previous);
+        }
+    }
+
+    private static Path statePath(Path root, boolean global) {
+        return root.resolve(global ? GLOBAL_STATE_FILE : STATE_FILE);
+    }
+
+    private static void moveState(Saved state, Path root, Path previous) throws IOException {
+        String filename = global(state.active()) ? GLOBAL_STATE_FILE : STATE_FILE;
+        Path destination = root.resolve(filename);
+        boolean existed = Files.exists(destination, LinkOption.NOFOLLOW_LINKS);
+        String original = existed ? Files.readString(destination) : null;
+        DatapackExporter.writeToDirectory(root, Map.of(filename, JSON.toJson(state)));
+        try {
+            Files.deleteIfExists(previous);
+        } catch (IOException failure) {
+            try {
+                if (existed) DatapackExporter.writeToDirectory(root, Map.of(filename, original));
+                else Files.deleteIfExists(destination);
+            } catch (IOException rollback) {
+                failure.addSuppressed(rollback);
+            }
+            throw failure;
+        }
     }
 
     @Override
@@ -213,7 +297,7 @@ public final class PersistentPackApplier implements PackApplier {
         Revision active = saved.active();
         boolean sameOutput = active == null ? files.isEmpty()
                 : files.equals(active.files()) && format.equals(active.format()) && target.equals(active.target());
-        if (sameOutput && !onDisk(files)) {
+        if (sameOutput && (!onDisk(files) || !ApplyVerification.verify(snapshot, plan).failures().isEmpty())) {
             // Someone deleted or edited a managed file: rewrite it, but keep the real undo target.
             return change(Saved.of(revision, saved.previous(), saved.canUndo()), warnings);
         }
@@ -254,7 +338,7 @@ public final class PersistentPackApplier implements PackApplier {
         if (!saved.canUndo()) {
             throw new IllegalArgumentException("There is no apply to undo");
         }
-        Revision previous = saved.previous();
+        Revision previous = ownedHere(saved.previous()) ? saved.previous() : null;
         List<String> warnings = previous == null ? List.of()
                 : DatapackExporter.rewriteWarnings(exportSnapshot(snapshot), previous.plan());
         return change(Saved.of(previous, null, false), warnings);
@@ -266,6 +350,26 @@ public final class PersistentPackApplier implements PackApplier {
     }
 
     private ApplyResult change(Saved next, List<String> warnings) {
+        Saved visible = next;
+        try {
+            if (next.active() != null && global(next.active()) != global(saved.active())) {
+                Path destination = statePath(global(next.active()) ? game : stateRoot, global(next.active()));
+                if (Files.exists(destination, LinkOption.NOFOLLOW_LINKS)) {
+                    Saved existing = read(destination);
+                    if (existing.active() != null || existing.canUndo()) {
+                        throw new IOException("A separate revision already exists for that scope. Undo or reset the current revision first.");
+                    }
+                }
+            } else if (next.active() == null && !next.canUndo() && !global(saved.active())) {
+                Path other = checkedPath(GLOBAL_STATE_FILE);
+                if (Files.exists(other, LinkOption.NOFOLLOW_LINKS)) {
+                    Saved global = read(other);
+                    if (global(global.active())) visible = global;
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e.getMessage(), e);
+        }
         var before = files(saved.active());
         var after = files(next.active());
         var paths = new LinkedHashSet<>(saved.writtenFiles());
@@ -290,8 +394,11 @@ public final class PersistentPackApplier implements PackApplier {
             replaceFiles(Set.copyOf(saved.writtenFiles()), after);
             RegistrySnapshot live = reload.reload(packPath(next.active()));
             var verification = next.plan() == null ? null : ApplyVerification.verify(live, next.plan());
+            if (verification != null && !verification.failures().isEmpty()) {
+                throw new IllegalStateException(String.join("; ", verification.failures()));
+            }
             writeState(next);
-            saved = next;
+            saved = visible;
             snapshot = live;
             return new ApplyResult(true, next.writtenFiles(), true, verification, warnings);
         } catch (IOException | RuntimeException e) {

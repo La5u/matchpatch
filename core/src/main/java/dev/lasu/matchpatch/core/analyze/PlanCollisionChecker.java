@@ -27,14 +27,22 @@ public final class PlanCollisionChecker {
         }
 
         Map<String, List<String>> tags = new LinkedHashMap<>(snapshot.tags());
-        for (var addition : plan.tagAdditions()) {
-            String tag = tagId(addition.tag());
-            var members = new ArrayList<>(tags.getOrDefault(tag, List.of()));
-            for (String item : addition.items()) {
-                members.add(item.startsWith("#") ? "#" + tagId(item) : RecipeConditions.resourceId(item));
+        var changes = DatapackExporter.tagChanges(snapshot, plan);
+        Set<String> knownItems = new TagIndex(snapshot).itemIds();
+        changes.values().forEach((tag, values) -> {
+            String id = tagId(tag);
+            var members = new ArrayList<>(changes.repairs().contains(tag)
+                    ? List.<String>of() : tags.getOrDefault(id, List.of()));
+            for (String value : values) {
+                if (value.startsWith("#")) {
+                    members.add("#" + tagId(value));
+                } else {
+                    String item = RecipeConditions.resourceId(value);
+                    if (knownItems.isEmpty() || knownItems.contains(item)) members.add(item);
+                }
             }
-            tags.put(tag, members);
-        }
+            tags.put(id, members);
+        });
 
         var rewritten = DatapackExporter.rewrittenRecipes(snapshot, plan);
         Set<String> removals = Set.copyOf(plan.recipeRemovals());

@@ -123,6 +123,7 @@ public final class MatchPatchController {
     private final Map<Tab, Widget> tabButtons = new EnumMap<>(Tab.class);
     private Widget selectAll;
     private Widget formatButton;
+    private boolean confirmApply;
     private Widget decrement;
     private Widget increment;
     private Widget resetSlot;
@@ -160,16 +161,17 @@ public final class MatchPatchController {
     public void onActionResponse(ActionResponse response) {
         ActionType action = pending;
         pending = null;
-        if (response.ok() && (action == ActionType.UNDO || action == ActionType.RESET)) {
+        confirmApply = action == ActionType.APPLY && response.confirmApply();
+        if (response.ok() && (action == ActionType.UNDO_COMPANION_CONFIG || action == ActionType.RESET)) {
             // The server compares the companion configs with the ones this game loaded.
             restartRequired = response.restartRequired();
         } else {
             restartRequired |= response.restartRequired();
         }
-        say(response.message(), response.ok() ? GREEN : RED);
+        say(response.message(), confirmApply ? GOLD : response.ok() ? GREEN : RED);
         if (response.refreshedPayload() != null) {
             use(response.refreshedPayload());
-            if (action == ActionType.SAVE_COMPANION_CONFIG) {
+            if (action == ActionType.SAVE_COMPANION_CONFIG || action == ActionType.UNDO_COMPANION_CONFIG) {
                 staged.companionsSaved(payload);
             } else {
                 staged.load(payload);
@@ -190,10 +192,15 @@ public final class MatchPatchController {
         if (pending != null) {
             return;
         }
+        if (type == ActionType.APPLY && confirmApply) {
+            type = ActionType.CONFIRM_APPLY;
+        }
+        confirmApply = false;
         try {
             pending = type;
             say(switch (type) {
-                case APPLY, UNDO, RESET -> "Reloading Minecraft data...";
+                case APPLY -> "Checking the patch...";
+                case CONFIRM_APPLY, UNDO, RESET -> "Reloading Minecraft data...";
                 default -> "Waiting for the server...";
             }, GRAY);
             host.sendAction(staged.request(type, projectName));
@@ -210,6 +217,7 @@ public final class MatchPatchController {
             return;
         }
         say("", GRAY);
+        confirmApply = false;
         change.run();
         dirty = true;
         closeWarned = false;
@@ -303,8 +311,8 @@ public final class MatchPatchController {
         button("close", "Close", x, y, 42, this::onClose);
         x -= 44;
         serverButton(ActionType.UNDO, "Undo", x, y, 42);
-        x -= 44;
-        serverButton(ActionType.APPLY, "Apply", x, y, 42);
+        x -= 82;
+        serverButton(ActionType.APPLY, "Apply", x, y, 80);
         x -= 44;
         serverButton(ActionType.SAVE_DRAFT, "Save", x, y, 42);
         bottomTextWidth = x - left - 6;
@@ -374,6 +382,9 @@ public final class MatchPatchController {
                         say("Click Reset All again to erase all fixes and undo history.", GOLD);
                     }
                 }));
+        if (payload.canUndoCompanionConfig()) {
+            serverButton(ActionType.UNDO_COMPANION_CONFIG, "Undo config changes", sideX, y + 20, sideWidth);
+        }
     }
 
     private int mainWidth() {
@@ -561,6 +572,7 @@ public final class MatchPatchController {
         boolean hasPlan = payload.applyState().plan() != null;
         serverButtons.forEach((type, button) -> active(button, pending == null && switch (type) {
             case UNDO -> payload.applyState().canUndo();
+            case UNDO_COMPANION_CONFIG -> payload.canUndoCompanionConfig();
             case APPLY -> stagedTotal > 0 || hasPlan;
             case RESET -> hasPlan || payload.applyState().canUndo();
             case EXPORT_PROJECT, IMPORT_PROJECT -> !projectName.isEmpty();
@@ -568,6 +580,7 @@ public final class MatchPatchController {
             case CLEAR_DRAFT -> dirty || payload.draft() != null || stagedTotal > 0;
             default -> true;
         }));
+        label(serverButtons.get(ActionType.APPLY), confirmApply ? "Apply anyway" : "Apply");
         if (selectAll != null) {
             boolean any = tab == Tab.ITEMS ? itemList.rows().stream().anyMatch(this::fixable)
                     : recipeList.rows().stream().map(RecipeRow::finding).anyMatch(this::fixable);
@@ -1506,14 +1519,16 @@ public final class MatchPatchController {
             if (!payload.kubeJsInstalled() && formatButton.hovered(mouseX, mouseY)) {
                 hoverText = lines("Install KubeJS to use its format.");
             }
-            String target = staged.format().equals("kubejs") ? "To: kubejs folder" : "To: " + payload.targetDescription();
+            String target = staged.format().equals("kubejs") ? "To: kubejs/" : "To: " + payload.targetDescription();
             int targetY = formatButton.y() + 20;
             text(target, sideX, targetY, sideWidth, GRAY);
             if (inside(mouseX, mouseY, sideX, targetY, sideWidth, LINE)) {
                 hoverText = lines(target);
             }
         }
-        int y = serverButtons.get(ActionType.RESET).y() + 24;
+        Widget lastButton = serverButtons.getOrDefault(ActionType.UNDO_COMPANION_CONFIG,
+                serverButtons.get(ActionType.RESET));
+        int y = lastButton.y() + 24;
         for (String warning : companionWarnings()) {
             if (y + LINE > bottom) break;
             int warningTop = y;
@@ -1537,8 +1552,8 @@ public final class MatchPatchController {
         if (staged.disablesEveryCompat()) {
             result.add(EC_DISABLE_WARNING);
         }
-        if (staged.everyCompatCount() + staged.almostUnifiedCount() > 0 && !host.isLocalServer()) {
-            result.add(DEDICATED_WARNING);
+        if (staged.everyCompatCount() + staged.almostUnifiedCount() > 0) {
+            result.add(host.isLocalServer() ? "Companion config changes require a restart." : DEDICATED_WARNING);
         }
         return result;
     }

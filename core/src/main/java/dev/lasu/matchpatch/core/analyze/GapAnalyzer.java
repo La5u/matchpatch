@@ -65,6 +65,7 @@ public final class GapAnalyzer {
             var rewrites = new ArrayList<PatchPlan.RecipeRewrite>();
             var additions = new LinkedHashMap<String, Set<String>>();
             for (var finding : kept) {
+                if (!finding.rewritable()) continue;
                 String tag = finding.suggestedTag().startsWith("#") ? finding.suggestedTag().substring(1) : finding.suggestedTag();
                 rewrites.add(new PatchPlan.RecipeRewrite(finding.recipeId(), finding.hardcodedItem(), tag, null));
                 var items = finding.duplicateGroupId() == null ? null : groupItems.get(finding.duplicateGroupId());

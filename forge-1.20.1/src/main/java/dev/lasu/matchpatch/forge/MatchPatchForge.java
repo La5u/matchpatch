@@ -46,6 +46,7 @@ public final class MatchPatchForge {
                 .then(Commands.literal("open").executes(context -> open(context.getSource())))
                 .then(Commands.literal("status").executes(context -> status(context.getSource())))
                 .then(Commands.literal("undo").executes(context -> change(context.getSource(), ActionType.UNDO)))
+                .then(Commands.literal("undo-config").executes(context -> change(context.getSource(), ActionType.UNDO_COMPANION_CONFIG)))
                 .then(Commands.literal("reset").executes(context -> change(context.getSource(), ActionType.RESET))));
         dispatcher.register(Commands.literal("mp")
                 .requires(matchpatch.getRequirement())

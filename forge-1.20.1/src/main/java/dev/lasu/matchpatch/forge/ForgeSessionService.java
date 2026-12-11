@@ -323,7 +323,7 @@ final class ForgeSessionService {
                 .map(option -> option.label() + " (" + option.path() + ")").findFirst().orElse(targetId);
         String format = draft != null ? draft.format() : state.format() != null ? state.format() : "datapack";
         return new OpenUiPayload(shown, state, draft, everyCompat, almostUnified, loaded("kubejs"), target, format,
-                UiSyncPayload.buildRecipeGrids(applier.exportSnapshot(snapshot), report, state.plan()));
+                UiSyncPayload.buildRecipeGrids(applier.exportSnapshot(snapshot), report, state.plan()), hasCompanionBackup());
     }
 
     /** Keeps using the place that the last datapack was written to. */
@@ -338,7 +338,7 @@ final class ForgeSessionService {
             throw new IllegalArgumentException("Unknown Match & Patch action");
         }
         return switch (request.type()) {
-            case APPLY -> apply(request);
+            case APPLY, CONFIRM_APPLY -> apply(request);
             case SAVE_DRAFT -> {
                 DraftStore.saveDraft(stateDir(), draft(request));
                 yield new ActionResponse(true, "Draft saved.", false, null);
@@ -351,9 +351,15 @@ final class ForgeSessionService {
                 scan();
                 ApplyResult result = applier.undo();
                 use(applier.refreshedSnapshot());
+                yield refreshed("Undid the last pack apply. " + describe(result), false);
+            }
+            case UNDO_COMPANION_CONFIG -> {
+                scan();
                 boolean restored = restoreCompanions();
-                yield refreshed((restored ? "Undid the last apply and restored companion configs. "
-                        : "Undid the last apply. ") + describe(result), companionsChanged());
+                if (!restored) {
+                    yield new ActionResponse(false, "No companion config changes to undo.", false, null);
+                }
+                yield refreshed("Restored companion configs.", companionsChanged());
             }
             case RESET -> {
                 scan();
@@ -392,6 +398,11 @@ final class ForgeSessionService {
         String message = "";
         if (plan != null && !(state.plan() == null && isEmpty(plan))) {
             List<RecipeCollisionFinding> collisions = PlanCollisionChecker.check(applier.exportSnapshot(snapshot), plan);
+            if (!collisions.isEmpty() && request.type() != ActionType.CONFIRM_APPLY) {
+                return new ActionResponse(true, (describeCollisions(collisions)
+                        + " Review before choosing Apply anyway.").strip(), false, null, true);
+            }
+            DraftStore.saveDraft(stateDir(), requested);
             ApplyResult result = "kubejs".equals(requested.format()) ? applier.apply("kubejs", plan)
                     : applier.apply("datapack", datapackTarget(state), plan);
             if (result.unchanged()) {
@@ -433,6 +444,10 @@ final class ForgeSessionService {
                     old.format(), old.savedAtEpochMs()));
         }
         return refreshed(written.describe(), true);
+    }
+
+    private static boolean hasCompanionBackup() {
+        return Files.isDirectory(stateDir().resolve(CompanionConfigBackup.DIR), java.nio.file.LinkOption.NOFOLLOW_LINKS);
     }
 
     /** Puts back the companion configs saved before the last companion edit, if there are any. */

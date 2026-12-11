@@ -62,7 +62,7 @@ class MatchPatchControllerTest {
         var compat = new EveryCompatState(true, true, null, Map.of("mcfur", Map.of("chair", true)));
         var au = new AlmostUnifiedState(true, true, null, null, null);
         controller = new MatchPatchController(host, new OpenUiPayload(report, apply, null, compat, au,
-                true, "World", "datapack", List.of(grid)));
+                true, "World", "datapack", List.of(grid), true));
         controller.init(432, 270);
     }
 
@@ -74,6 +74,26 @@ class MatchPatchControllerTest {
             host.assertButtonLabelsFit();
         }
         assertFalse(controller.isBusy());
+    }
+
+    @Test
+    void separatesConfigUndoAndRequiresExplicitCollisionConfirmation() {
+        host.press("tab.draft");
+        host.press("action.undo_companion_config");
+        assertEquals(ActionType.UNDO_COMPANION_CONFIG, host.request.type());
+        controller.onActionResponse(new ActionResponse(true, "Restored configs", false, null));
+        host.press("action.undo");
+        assertEquals(ActionType.UNDO, host.request.type());
+        controller.onActionResponse(new ActionResponse(true, "Undid pack apply", false, null));
+
+        host.press("tab.items");
+        host.press("selectShown");
+        host.press("action.apply");
+        assertEquals(ActionType.APPLY, host.request.type());
+        controller.onActionResponse(new ActionResponse(true, "New collision", false, null, true));
+        host.assertButtonLabelsFit();
+        host.press("action.apply");
+        assertEquals(ActionType.CONFIRM_APPLY, host.request.type());
     }
 
     @Test
