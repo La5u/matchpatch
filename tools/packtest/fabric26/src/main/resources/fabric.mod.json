@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "matchpatch_smoketest",
+  "version": "0.1.0",
+  "name": "Match & Patch Fabric 26.2 Smoke Test Harness",
+  "description": "Black-box headless GameTest smoke harness for Match & Patch on Fabric 26.2.",
+  "environment": "server",
+  "entrypoints": {
+    "fabric-gametest": [
+      "dev.lasu.matchpatch.smoketest.MatchPatchSmokeGameTest"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "minecraft": "26.2",
+    "fabric-api": "*"
+  }
+}
