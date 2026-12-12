@@ -16,6 +16,55 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static org.junit.jupiter.api.Assertions.*;
 
 class GapAnalyzerTest {
+    @Test
+    void addingOneNuggetMustNotMakeTwoCopperChainsCraftFromTheSameGrid() {
+        var items = List.of(item("clutter:copper_nugget", "Copper Nugget", false, "c:copper_nuggets"),
+                item("minecraft:copper_nugget", "Copper Nugget", false, "c:nuggets/copper"),
+                item("minecraft:copper_ingot", "Copper Ingot", false, "c:ingots/copper"),
+                item("minecraft:copper_chain", "Copper Chain", true), item("clutter:copper_chain", "Copper Chain", true));
+        var live = snapshot("c", items, Map.of(), List.of(
+                chain("clutter", "c:copper_nuggets", "tag", "c:ingots/copper"),
+                chain("minecraft", "c:nuggets/copper", "item", "minecraft:copper_ingot")));
+        assertTrue(UntaggedLookalikeDetector.detect(live).stream()
+                .anyMatch(f -> f.itemId().equals("clutter:copper_nugget")));
+        assertFalse(GapAnalyzer.analyze(live).untaggedLookalikes().stream()
+                .anyMatch(f -> f.itemId().equals("clutter:copper_nugget")));
+    }
+
+    private static RecipeInfo chain(String mod, String nuggets, String kind, String ingot) {
+        String id = mod + ":copper_chain";
+        return new RecipeInfo(id, mod, "minecraft:crafting_shaped", id, 1,
+                List.of(new IngredientRef("tag", nuggets, 2), new IngredientRef(kind, ingot, 1)), """
+                {"type":"minecraft:crafting_shaped","pattern":["N","I","N"],
+                 "key":{"N":{"tag":"%s"},"I":{"%s":"%s"}},"result":{"id":"%s"}}
+                """.formatted(nuggets, kind, ingot, id));
+    }
+
+    @Test
+    void combinedBulkSelectionKeepsTwoCandyFlavorsDistinct() {
+        var items = List.of(food("bountifulfares:elderberries", "Elderberries", 3),
+                food("minecraft:sweet_berries", "Sweet Berries", 2),
+                item("minecraft:sugar", "Sugar", false),
+                food("bountifulfares:bitter_candy", "Bitter Candy", 2),
+                food("bountifulfares:piquant_candy", "Piquant Candy", 2));
+        var live = new RegistrySnapshot("1.20.1", "fabric", "c", "", List.of(), items, Map.of(),
+                List.of(candy("bitter", "bountifulfares:elderberries"), candy("piquant", "minecraft:sweet_berries")));
+        assertTrue(HardcodedVanillaDetector.detect(live).stream()
+                .anyMatch(f -> f.recipeId().equals("bountifulfares:piquant_candy")));
+        var report = GapAnalyzer.analyze(live);
+        assertTrue(report.untaggedLookalikes().stream().anyMatch(f -> f.itemId().equals("bountifulfares:elderberries")));
+        assertFalse(report.hardcodedRecipes().stream().anyMatch(f -> f.recipeId().equals("bountifulfares:piquant_candy")));
+    }
+
+    private static RecipeInfo candy(String flavor, String berry) {
+        String id = "bountifulfares:" + flavor + "_candy";
+        return new RecipeInfo(id, "bountifulfares", "minecraft:crafting_shapeless", id, 1,
+                List.of(new IngredientRef("item", berry, 1), new IngredientRef("item", "minecraft:sugar", 1)), """
+                {"type":"minecraft:crafting_shapeless","ingredients":[{"item":"%s"},{"item":"minecraft:sugar"}],
+                 "result":{"item":"%s"}}
+                """.formatted(berry, id));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"forge", "c"})
     void detectsAllIngredientCategoriesUsingVersionedTags(String namespace) {

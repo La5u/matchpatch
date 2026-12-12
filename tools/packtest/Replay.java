@@ -78,6 +78,8 @@ public final class Replay {
             if (ui.stagedCount() > 0) {
                 if (!host.press("action.apply") || host.request == null) throw new AssertionError("No apply request");
                 var plan = host.request.plan();
+                var clashes = dev.lasu.matchpatch.core.analyze.PlanCollisionChecker.check(live, plan, report.recipeCollisions());
+                System.out.println("Bulk selection conflicts " + clashes.size() + " " + clashes.stream().limit(3).toList());
                 DraftStore.saveDraft(workspace.directory(), new DraftState(plan, null, null, "datapack", 1));
                 workspace.command("simulate", app);
                 if (app.state(live).plan() != null) throw new AssertionError("Simulation applied the draft");
