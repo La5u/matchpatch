@@ -10,3 +10,7 @@ web/dist/
 run/
 **/run/
 .DS_Store
+
+# Local tooling and generated files
+/.build-*.log
+/gameplay_audit.mp4
