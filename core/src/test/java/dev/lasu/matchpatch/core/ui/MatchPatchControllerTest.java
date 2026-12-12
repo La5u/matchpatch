@@ -113,6 +113,35 @@ class MatchPatchControllerTest {
         assertEquals(1, index.search("clue", DiagnosticIndex.Kind.LOG).size());
     }
 
+    @Test void selectShownSkipsDisabledBridgeWhilePreservingDiagnosticAndSafeBridge() {
+        var unsafe = new dev.lasu.matchpatch.core.analyze.BrokenTagFinding("split_namespace:c:eggs",
+                "c:eggs", "split_namespace", 3, List.of("naturalist:cooked_egg"), null, 0,
+                "The recipe tag uses a different namespace. Bridging #forge:eggs is disabled because it would cause 3 recipe collisions (alexsmobs:boiled_emu_egg vs naturalist:cooked_egg).");
+        var safe = new dev.lasu.matchpatch.core.analyze.BrokenTagFinding("split_namespace:c:cobblestones",
+                "c:cobblestones", "split_namespace", 1, List.of("test:wall"), "#forge:cobblestone", 1,
+                "The recipe tag uses a different namespace. Bridging it adds members from #forge:cobblestone.");
+        var old = payload.report();
+        var report = new AuditReport(old.mcVersion(), old.loader(), old.tagNamespace(), old.summary(),
+                List.of(), List.of(), List.of(), old.woodMatrix(), List.of(), List.of(unsafe, safe), List.of());
+        var next = new OpenUiPayload(report, payload.applyState(), null, payload.everyCompat(), payload.almostUnified(),
+                true, "World", "datapack", payload.recipeGrids(), false);
+        controller = new MatchPatchController(host, next);
+        controller.init(432, 270);
+        host.press("selectShown");
+        assertEquals(1, controller.stagedCount());
+        host.press("tab.diagnose");
+        host.textBoxes.get("search").accept("#c:eggs");
+        controller.render(0, 0);
+        assertTrue(host.text.stream().anyMatch(line -> line.contains("disabled")));
+        assertFalse(host.buttons.get("diagnose.action").active);
+        host.press("tab.draft");
+        host.press("action.apply");
+        var plan = host.request.plan();
+        assertEquals(1, plan.tagAdditions().size());
+        assertEquals("c:cobblestones", plan.tagAdditions().get(0).tag());
+        assertEquals(List.of("#forge:cobblestone"), plan.tagAdditions().get(0).items());
+    }
+
     @Test
     void findingsShowDetectorConfidenceAndReason() {
         controller.render(55, 55);

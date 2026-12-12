@@ -1,6 +1,7 @@
 package dev.lasu.matchpatch.core.analyze;
 
 import dev.lasu.matchpatch.core.export.PatchPlan;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -26,9 +27,10 @@ public final class GapAnalyzer {
         var duplicates = groups.stream().filter(group -> !group.sharedTags().contains(group.suggestedTag())).toList();
         var collisions = RecipeCollisionDetector.detect(snapshot, index);
         var brokenTags = BrokenTagDetector.detect(snapshot, index);
-        var safe = withoutPlanClashes(snapshot, hardcoded, duplicates, collisions, untagged, brokenTags);
+        var safe = withoutPlanClashes(snapshot, index, hardcoded, duplicates, collisions, untagged, brokenTags);
         hardcoded = safe.rewrites();
         untagged = safe.items();
+        brokenTags = safe.brokenTags();
         // Suppression is presentation-only. Never hide conflicts from the safety checks above.
         if (!ignored.isEmpty()) {
             untagged = untagged.stream().filter(f -> !ignored.contains(f.id())).toList();
@@ -63,7 +65,8 @@ public final class GapAnalyzer {
                 summary, untagged, hardcoded, duplicates, wood, collisions, brokenTags, snapshot.warnings());
     }
 
-    private record Suggestions(List<HardcodedRecipeFinding> rewrites, List<UntaggedFinding> items) {}
+    private record Suggestions(List<HardcodedRecipeFinding> rewrites, List<UntaggedFinding> items,
+                               List<BrokenTagFinding> brokenTags) {}
 
     /**
      * The cheap per-ingredient guard in {@link HardcodedVanillaDetector} misses partial overlaps: Mekanism makes a raw
@@ -71,15 +74,17 @@ public final class GapAnalyzer {
      * #raw_materials/lead makes 9 Mekanism raw lead craft two different blocks. Run the full collision check on the
      * rewrites Fix all would stage and drop the ones it blames, until none are left.
      */
-    private static Suggestions withoutPlanClashes(RegistrySnapshot snapshot, List<HardcodedRecipeFinding> findings,
-                                                            List<DuplicateGroup> groups,
-                                                            List<RecipeCollisionFinding> baseline,
-                                                            List<UntaggedFinding> untagged,
-                                                            List<BrokenTagFinding> brokenTags) {
+    private static Suggestions withoutPlanClashes(RegistrySnapshot snapshot, TagIndex index,
+                                                  List<HardcodedRecipeFinding> findings,
+                                                  List<DuplicateGroup> groups,
+                                                  List<RecipeCollisionFinding> baseline,
+                                                  List<UntaggedFinding> untagged,
+                                                  List<BrokenTagFinding> brokenTags) {
         var groupItems = new HashMap<String, List<String>>();
         groups.forEach(group -> groupItems.put(group.id(), group.items().stream().map(DuplicateGroup.Item::id).toList()));
         var kept = findings;
-        for (int pass = 0; pass < 4 && (!kept.isEmpty() || !untagged.isEmpty()); pass++) {
+        var bridges = brokenTags;
+        for (int pass = 0; pass < 4 && (!kept.isEmpty() || !untagged.isEmpty() || hasBridges(bridges)); pass++) {
             // Select shown can combine the Items and Recipes tabs. A rewrite safe in isolation
             // may consume a new item from a tag addition or a bridge and shadow another recipe.
             var rewrites = new ArrayList<PatchPlan.RecipeRewrite>();
@@ -87,7 +92,7 @@ public final class GapAnalyzer {
             for (var item : untagged) {
                 additions.computeIfAbsent(item.suggestedTag(), key -> new LinkedHashSet<>()).add(item.itemId());
             }
-            for (var bridge : brokenTags) {
+            for (var bridge : bridges) {
                 if (bridge.suggestedBridgeTag() != null) {
                     additions.computeIfAbsent(bridge.tag(), key -> new LinkedHashSet<>()).add(bridge.suggestedBridgeTag());
                 }
@@ -106,9 +111,9 @@ public final class GapAnalyzer {
             try {
                 clashes = PlanCollisionChecker.check(snapshot, plan, baseline);
             } catch (RuntimeException e) {
-                return new Suggestions(kept, untagged); // The exporter rejects this plan anyway; nothing to compare.
+                return new Suggestions(kept, untagged, bridges); // The exporter rejects this plan anyway; nothing to compare.
             }
-            if (clashes.isEmpty()) return new Suggestions(kept, untagged);
+            if (clashes.isEmpty()) return new Suggestions(kept, untagged, bridges);
             var rewritten = kept.stream().map(HardcodedRecipeFinding::recipeId).collect(Collectors.toSet());
             var blamedRecipes = new HashSet<String>();
             var blamedInputs = new HashSet<String>();
@@ -117,11 +122,7 @@ public final class GapAnalyzer {
                 if (rewritten.contains(clash.recipeA())) { blamedRecipes.add(clash.recipeA()); direct = true; }
                 if (rewritten.contains(clash.recipeB())) { blamedRecipes.add(clash.recipeB()); direct = true; }
                 // Without a direct edit, an item addition or a duplicate group can cause the overlap.
-                if (!direct && clash.conflictingInput() != null) {
-                    for (String token : clash.conflictingInput().split("[\\s,;]+")) {
-                        if (token.indexOf(':') > 0) blamedInputs.add(token.startsWith("#") ? token.substring(1) : token);
-                    }
-                }
+                if (!direct) blamedInputs.addAll(clashInputs(clash));
             }
             var next = kept.stream().filter(finding -> !blamedRecipes.contains(finding.recipeId()))
                     .filter(finding -> {
@@ -129,25 +130,125 @@ public final class GapAnalyzer {
                         return items == null || items.stream().noneMatch(blamedInputs::contains);
                     }).toList();
             if (next.size() == kept.size()) {
-                // Check the concrete witness against tags consumed by either clashing recipe.
-                // Keep unrelated suggestions for the same item, e.g. its dietary tags.
-                var involved = new HashSet<String>();
-                for (var clash : clashes) {
-                    involved.add(clash.recipeA());
-                    involved.add(clash.recipeB());
+                // Check each clash's concrete witness against tags consumed by its two recipes.
+                // Keep unrelated suggestions for the same item, e.g. its dietary tags, and safe bridges.
+                var recipeTags = recipeTagIngredients(snapshot, clashes);
+                var remainingItems = untagged.stream()
+                        .filter(f -> clashes.stream().noneMatch(clash ->
+                                clashInputs(clash).contains(f.itemId())
+                                        && clashUsesTag(clash, recipeTags, index, normalizeTag(f.suggestedTag()))))
+                        .toList();
+                var nextBridges = new ArrayList<BrokenTagFinding>(bridges.size());
+                boolean disabledBridge = false;
+                for (var bridge : bridges) {
+                    if (bridge.suggestedBridgeTag() == null) {
+                        nextBridges.add(bridge);
+                        continue;
+                    }
+                    String bridgeTag = normalizeTag(bridge.tag());
+                    String targetTag = normalizeTag(bridge.suggestedBridgeTag());
+                    Set<String> targetMembers = planTagMembers(targetTag, index, additions);
+                    var matchingClashes = clashes.stream()
+                            .filter(clash -> clashUsesTag(clash, recipeTags, index, bridgeTag)
+                                    && clashInputs(clash).stream().anyMatch(targetMembers::contains))
+                            .toList();
+                    if (matchingClashes.isEmpty()) {
+                        nextBridges.add(bridge);
+                    } else {
+                        disabledBridge = true;
+                        nextBridges.add(disableBridge(bridge, matchingClashes));
+                    }
                 }
-                var usedTags = snapshot.recipes().stream().filter(r -> involved.contains(r.id()))
-                        .flatMap(r -> r.ingredients().stream()).filter(i -> "tag".equals(i.kind()))
-                        .map(i -> i.value().startsWith("#") ? i.value().substring(1) : i.value())
-                        .collect(Collectors.toSet());
-                var remaining = untagged.stream().filter(f -> !blamedInputs.contains(f.itemId())
-                        || !usedTags.contains(f.suggestedTag())).toList();
-                if (remaining.size() == untagged.size()) break;
-                untagged = remaining;
+                if (remainingItems.size() == untagged.size() && !disabledBridge) break;
+                untagged = remainingItems;
+                bridges = List.copyOf(nextBridges);
             }
             kept = next;
         }
-        return new Suggestions(kept, untagged);
+        return new Suggestions(kept, untagged, bridges);
+    }
+
+    private static boolean hasBridges(List<BrokenTagFinding> bridges) {
+        return bridges.stream().anyMatch(bridge -> bridge.suggestedBridgeTag() != null);
+    }
+
+    private static String normalizeTag(String raw) {
+        String tag = raw.startsWith("#") ? raw.substring(1) : raw;
+        return tag.contains(":") ? tag : "minecraft:" + tag;
+    }
+
+    private static Set<String> clashInputs(RecipeCollisionFinding clash) {
+        if (clash.conflictingInput() == null) return Set.of();
+        var inputs = new HashSet<String>();
+        for (String token : clash.conflictingInput().split("[\\s,;]+")) {
+            if (token.indexOf(':') > 0) inputs.add(token.startsWith("#") ? token.substring(1) : token);
+        }
+        return inputs;
+    }
+
+    private static Map<String, Set<String>> recipeTagIngredients(RegistrySnapshot snapshot,
+                                                                 List<RecipeCollisionFinding> clashes) {
+        var involved = new HashSet<String>();
+        for (var clash : clashes) {
+            involved.add(clash.recipeA());
+            involved.add(clash.recipeB());
+        }
+        var tagsByRecipe = new HashMap<String, Set<String>>();
+        for (var recipe : snapshot.recipes()) {
+            if (!involved.contains(recipe.id())) continue;
+            var tags = new HashSet<String>();
+            for (var ingredient : recipe.ingredients()) {
+                if ("tag".equals(ingredient.kind()) && ingredient.value() != null && !ingredient.value().isBlank()) {
+                    tags.add(normalizeTag(ingredient.value()));
+                }
+            }
+            tagsByRecipe.put(recipe.id(), tags);
+        }
+        return tagsByRecipe;
+    }
+
+    private static boolean clashUsesTag(RecipeCollisionFinding clash, Map<String, Set<String>> recipeTags,
+                                        TagIndex index, String tag) {
+        for (String recipeId : List.of(clash.recipeA(), clash.recipeB())) {
+            for (String used : recipeTags.getOrDefault(recipeId, Set.of())) {
+                if (used.equals(tag) || index.dependsOn(used, tag)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static Set<String> planTagMembers(String targetTag, TagIndex index, Map<String, Set<String>> additions) {
+        var members = new HashSet<String>();
+        var pending = new ArrayDeque<String>();
+        var visited = new HashSet<String>();
+        pending.add(targetTag);
+        while (!pending.isEmpty()) {
+            String tag = pending.removeFirst();
+            if (!visited.add(tag)) continue;
+            members.addAll(index.members(tag));
+            for (var entry : additions.entrySet()) {
+                String addedTag = normalizeTag(entry.getKey());
+                if (!addedTag.equals(tag) && !index.dependsOn(tag, addedTag)) continue;
+                for (String value : entry.getValue()) {
+                    if (value.startsWith("#")) {
+                        pending.addLast(normalizeTag(value));
+                    } else {
+                        members.add(value);
+                    }
+                }
+            }
+        }
+        return members;
+    }
+
+    private static BrokenTagFinding disableBridge(BrokenTagFinding bridge, List<RecipeCollisionFinding> clashes) {
+        var sample = clashes.get(0);
+        String reason = "The recipe tag uses a different namespace. Bridging " + bridge.suggestedBridgeTag()
+                + " is disabled because it would cause "
+                + (clashes.size() == 1 ? "a recipe collision" : clashes.size() + " recipe collisions")
+                + " (" + sample.recipeA() + " vs " + sample.recipeB() + ").";
+        return new BrokenTagFinding(bridge.id(), bridge.tag(), bridge.issueKind(), bridge.recipeCount(),
+                bridge.sampleRecipes(), null, 0, reason);
     }
 
     private static double proportion(long affected, long total) {

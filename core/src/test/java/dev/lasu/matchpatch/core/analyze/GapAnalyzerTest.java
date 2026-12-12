@@ -1,5 +1,6 @@
 package dev.lasu.matchpatch.core.analyze;
 
+import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.ItemInfo;
 import dev.lasu.matchpatch.core.model.ModInfo;
@@ -294,6 +295,109 @@ class GapAnalyzerTest {
         assertEquals(1, summary.woodGapCount());
         assertTrue(summary.healthScore() >= 0 && summary.healthScore() < 100);
         assertEquals(100, GapAnalyzer.analyze(snapshot("c", List.of(), Map.of(), List.of())).summary().healthScore());
+    }
+
+    @Test
+    void bridgeOnlyPlanDisablesUnsafeBridgePreservesDiagnosticAndKeepsSafeBridges() {
+        var items = List.of(
+                item("alexsmobs:emu_egg", "Emu Egg", false, "forge:eggs"),
+                food("alexsmobs:boiled_emu_egg", "Boiled Emu Egg", 4),
+                item("minecraft:egg", "Egg", false, "forge:eggs"),
+                food("naturalist:cooked_egg", "Cooked Egg", 4),
+                item("minecraft:cobblestone", "Cobblestone", true, "forge:cobblestone"),
+                item("test:wall", "Wall", true));
+        var recipes = List.of(
+                cooking("alexsmobs:boiled_emu_egg", "minecraft:smelting", "item", "alexsmobs:emu_egg", "alexsmobs:boiled_emu_egg"),
+                cooking("alexsmobs:boiled_emu_egg_campfire", "minecraft:campfire_cooking", "item", "alexsmobs:emu_egg", "alexsmobs:boiled_emu_egg"),
+                cooking("alexsmobs:boiled_emu_egg_smoking", "minecraft:smoking", "item", "alexsmobs:emu_egg", "alexsmobs:boiled_emu_egg"),
+                cooking("naturalist:cooked_egg", "minecraft:smelting", "tag", "c:eggs", "naturalist:cooked_egg"),
+                cooking("naturalist:cooked_egg_campfire", "minecraft:campfire_cooking", "tag", "c:eggs", "naturalist:cooked_egg"),
+                cooking("naturalist:cooked_egg_smoking", "minecraft:smoking", "tag", "c:eggs", "naturalist:cooked_egg"),
+                new RecipeInfo("test:wall", "test", "minecraft:crafting_shapeless", "test:wall", 1,
+                        List.of(new IngredientRef("tag", "c:cobblestones", 1)), """
+                        {"type":"minecraft:crafting_shapeless","ingredients":[{"tag":"c:cobblestones"}],
+                         "result":{"item":"test:wall"}}
+                        """));
+        var live = snapshot("forge", items, Map.of(), recipes);
+
+        var raw = by(BrokenTagDetector.detect(live), BrokenTagFinding::tag);
+        assertEquals("#forge:eggs", raw.get("c:eggs").suggestedBridgeTag());
+        assertEquals("#forge:cobblestone", raw.get("c:cobblestones").suggestedBridgeTag());
+
+        var report = GapAnalyzer.analyze(live);
+        assertTrue(report.untaggedLookalikes().isEmpty(), "Expected bridge-only plan without untagged suggestions");
+        assertTrue(report.hardcodedRecipes().isEmpty(), "Expected bridge-only plan without hardcoded suggestions");
+        assertEquals(2, report.brokenTags().size());
+        assertEquals(2, report.summary().brokenTagCount());
+
+        var broken = by(report.brokenTags(), BrokenTagFinding::tag);
+        var eggs = broken.get("c:eggs");
+        assertEquals("split_namespace:c:eggs", eggs.id());
+        assertEquals("split_namespace", eggs.issueKind());
+        assertEquals(3, eggs.recipeCount());
+        assertNull(eggs.suggestedBridgeTag());
+        assertEquals(0, eggs.bridgeMemberCount());
+        assertTrue(eggs.reason().contains("#forge:eggs"), eggs.reason());
+        assertTrue(eggs.reason().contains("disabled"), eggs.reason());
+        assertTrue(eggs.reason().contains("collision"), eggs.reason());
+
+        var cobble = broken.get("c:cobblestones");
+        assertEquals("#forge:cobblestone", cobble.suggestedBridgeTag());
+        assertEquals(1, cobble.bridgeMemberCount());
+
+        var safePlan = new PatchPlan("1.20.1", "forge", "safe",
+                report.brokenTags().stream().filter(f -> f.suggestedBridgeTag() != null)
+                        .map(f -> new PatchPlan.TagAddition(f.tag(), List.of(f.suggestedBridgeTag()))).toList(),
+                List.of(), List.of());
+        assertEquals(List.of(), PlanCollisionChecker.check(live, safePlan, report.recipeCollisions()));
+
+        // The final Apply guard must still catch the collision if the unsafe bridge is forced manually.
+        var forcedUnsafe = new PatchPlan("1.20.1", "forge", "unsafe",
+                List.of(new PatchPlan.TagAddition("c:eggs", List.of("#forge:eggs"))), List.of(), List.of());
+        assertEquals(3, PlanCollisionChecker.check(live, forcedUnsafe, report.recipeCollisions()).size());
+    }
+
+    @Test
+    void disablingUnsafeBridgeKeepsUnrelatedUntaggedHardcodedAndSafeBridgeSuggestions() {
+        var items = List.of(
+                item("alexsmobs:emu_egg", "Emu Egg", false, "forge:eggs"),
+                food("alexsmobs:boiled_emu_egg", "Boiled Emu Egg", 4),
+                item("minecraft:egg", "Egg", false, "forge:eggs"),
+                food("naturalist:cooked_egg", "Cooked Egg", 4),
+                item("minecraft:cobblestone", "Cobblestone", true, "forge:cobblestone"),
+                item("test:wall", "Wall", true),
+                food("farm:blueberries", "Blueberries", 2),
+                food("fish:trout", "Trout", 2, "forge:raw_fishes"),
+                food("minecraft:cod", "Cod", 2, "minecraft:fishes", "forge:raw_fishes"),
+                food("kitchen:fish_soup", "Fish Soup", 6));
+        var recipes = List.of(
+                cooking("alexsmobs:boiled_emu_egg", "minecraft:smelting", "item", "alexsmobs:emu_egg", "alexsmobs:boiled_emu_egg"),
+                cooking("naturalist:cooked_egg", "minecraft:smelting", "tag", "c:eggs", "naturalist:cooked_egg"),
+                new RecipeInfo("test:wall", "test", "minecraft:crafting_shapeless", "test:wall", 1,
+                        List.of(new IngredientRef("tag", "c:cobblestones", 1)), """
+                        {"type":"minecraft:crafting_shapeless","ingredients":[{"tag":"c:cobblestones"}],
+                         "result":{"item":"test:wall"}}
+                        """),
+                new RecipeInfo("kitchen:fish_soup", "kitchen", "minecraft:crafting_shapeless", "kitchen:fish_soup", 1,
+                        List.of(new IngredientRef("item", "minecraft:cod", 1)), """
+                        {"type":"minecraft:crafting_shapeless","ingredients":[{"item":"minecraft:cod"}],
+                         "result":{"item":"kitchen:fish_soup"}}
+                        """));
+        var live = snapshot("forge", items, Map.of(), recipes);
+
+        var report = GapAnalyzer.analyze(live);
+        var broken = by(report.brokenTags(), BrokenTagFinding::tag);
+        assertNull(broken.get("c:eggs").suggestedBridgeTag());
+        assertEquals("#forge:cobblestone", broken.get("c:cobblestones").suggestedBridgeTag());
+        assertTrue(report.untaggedLookalikes().stream().anyMatch(f -> f.itemId().equals("farm:blueberries")));
+        assertTrue(report.hardcodedRecipes().stream().anyMatch(f -> f.recipeId().equals("kitchen:fish_soup")));
+    }
+
+    private static RecipeInfo cooking(String id, String type, String kind, String input, String result) {
+        return new RecipeInfo(id, id.split(":", 2)[0], type, result, 1,
+                List.of(new IngredientRef(kind, input, 1)), """
+                {"type":"%s","ingredient":{"%s":"%s"},"result":"%s"}
+                """.formatted(type, kind, input, result));
     }
 
     private static RegistrySnapshot snapshot(String namespace, List<ItemInfo> items,
