@@ -1,0 +1,193 @@
+import groovy.json.JsonSlurper
+import groovy.xml.XmlSlurper
+import java.util.zip.ZipFile
+
+plugins {
+    id 'java'
+}
+
+group = 'dev.lasu.matchpatch.smoketest'
+version = '0.1.0'
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+base {
+    archivesName = 'matchpatch-fabric26-smoketest'
+}
+
+def gradleHome = gradle.gradleUserHomeDir
+def filesCache = new File(gradleHome, 'caches/modules-2/files-2.1')
+def loomMcDir = new File(gradleHome, 'caches/fabric-loom/26.2')
+
+def findCachedArtifact = { String groupId, String artifactId, String ver, String ext = 'jar' ->
+    File dir = new File(filesCache, "${groupId}/${artifactId}/${ver}")
+    if (!dir.isDirectory()) {
+        throw new GradleException("Missing locally cached artifact ${groupId}:${artifactId}:${ver} (${ext}) under ${dir}")
+    }
+    File found = null
+    dir.eachFileRecurse { File f ->
+        if (found == null && f.isFile() && f.name == "${artifactId}-${ver}.${ext}") {
+            found = f
+        }
+    }
+    if (found == null) {
+        throw new GradleException("Could not find ${artifactId}-${ver}.${ext} under ${dir}")
+    }
+    return found
+}
+
+def runtimeDir = layout.buildDirectory.dir('runtime')
+def cpDir = layout.buildDirectory.dir('runtime/cp')
+def modsDir = layout.buildDirectory.dir('runtime/mods')
+
+/**
+ * Extracts and stages the exact minimal offline server runtime dependencies from the local Gradle cache:
+ *   build/runtime/cp/   - Minecraft 26.2 server JAR, bundled server libraries, Fabric Loader 0.20.1, ASM, Sponge Mixin
+ *   build/runtime/mods/ - Fabric API 0.161.1+26.2 and all of its module JARs (including fabric-gametest-api-v1)
+ */
+tasks.register('prepareRuntimeDeps') {
+    outputs.dirs(cpDir, modsDir)
+
+    doLast {
+        File cpOut = cpDir.get().asFile
+        File modsOut = modsDir.get().asFile
+        project.delete(cpOut, modsOut)
+        cpOut.mkdirs()
+        modsOut.mkdirs()
+
+        // 1. Minecraft 26.2 server JAR + bundled server libraries from minecraft-server.jar
+        File mcBundler = new File(loomMcDir, 'minecraft-server.jar')
+        File mcServer = new File(loomMcDir, 'minecraft-extracted_server.jar')
+        if (!mcBundler.isFile() || !mcServer.isFile()) {
+            throw new GradleException("Missing cached Minecraft 26.2 server JARs in ${loomMcDir}")
+        }
+        project.copy {
+            from mcServer
+            into cpOut
+            rename { 'minecraft-extracted_server.jar' }
+        }
+        try (ZipFile zip = new ZipFile(mcBundler)) {
+            zip.entries().toList().each { entry ->
+                if (!entry.isDirectory() && entry.name.startsWith('META-INF/libraries/') && entry.name.endsWith('.jar')) {
+                    String baseName = new File(entry.name).name
+                    if (baseName.contains('-osx-') || baseName.contains('-windows-')) {
+                        return
+                    }
+                    File target = new File(cpOut, baseName)
+                    zip.getInputStream(entry).withCloseable { input ->
+                        target.bytes = input.readAllBytes()
+                    }
+                }
+            }
+        }
+
+        // 2. Fabric Loader 0.20.1 + its libraries from fabric-installer.json
+        File loaderJar = findCachedArtifact('net.fabricmc', 'fabric-loader', '0.20.1', 'jar')
+        project.copy {
+            from loaderJar
+            into cpOut
+        }
+        try (ZipFile zip = new ZipFile(loaderJar)) {
+            def installerEntry = zip.getEntry('fabric-installer.json')
+            if (installerEntry == null) {
+                throw new GradleException("fabric-installer.json not found in ${loaderJar}")
+            }
+            def json = new JsonSlurper().parse(zip.getInputStream(installerEntry))
+            def libs = []
+            libs.addAll(json.libraries.common ?: [])
+            libs.addAll(json.libraries.server ?: [])
+            libs.each { lib ->
+                String[] coords = lib.name.toString().split(':')
+                File jarFile = findCachedArtifact(coords[0], coords[1], coords[2], 'jar')
+                project.copy {
+                    from jarFile
+                    into cpOut
+                }
+            }
+        }
+
+        // 3. Fabric API 0.161.1+26.2 + all module JARs declared in its POM (recursing into packaging=pom modules)
+        Set<String> visited = new HashSet<>()
+        def collectPomDeps
+        collectPomDeps = { String g, String a, String v ->
+            String key = "${g}:${a}:${v}"
+            if (!visited.add(key)) {
+                return
+            }
+            File pomFile = findCachedArtifact(g, a, v, 'pom')
+            def pomXml = new XmlSlurper().parse(pomFile)
+            String packaging = pomXml.packaging.text() ?: 'jar'
+            if (packaging != 'pom') {
+                File modJar = findCachedArtifact(g, a, v, 'jar')
+                project.copy {
+                    from modJar
+                    into modsOut
+                }
+            }
+            pomXml.dependencies.dependency.each { dep ->
+                String dg = dep.groupId.text()
+                String da = dep.artifactId.text()
+                String dv = dep.version.text()
+                String opt = dep.optional.text()
+                if (dg && da && dv && opt != 'true' && dg.startsWith('net.fabricmc.fabric-api')) {
+                    collectPomDeps(dg, da, dv)
+                }
+            }
+        }
+        collectPomDeps('net.fabricmc.fabric-api', 'fabric-api', '0.161.1+26.2')
+    }
+}
+
+dependencies {
+    compileOnly files(cpDir.map { it.asFileTree.matching { include '*.jar' } }) {
+        builtBy 'prepareRuntimeDeps'
+    }
+    compileOnly files(modsDir.map { it.asFileTree.matching { include '*.jar' } }) {
+        builtBy 'prepareRuntimeDeps'
+    }
+}
+
+tasks.named('compileJava') {
+    dependsOn 'prepareRuntimeDeps'
+    options.encoding = 'UTF-8'
+    options.release = 25
+}
+
+/**
+ * Builds the smoke test mod JAR and completes build/runtime/ for offline bwrap execution.
+ */
+tasks.register('stageRuntime') {
+    dependsOn 'prepareRuntimeDeps', 'jar'
+    inputs.file(tasks.named('jar').flatMap { it.archiveFile })
+    outputs.dir(runtimeDir)
+
+    doLast {
+        File outDir = runtimeDir.get().asFile
+        File cpOut = cpDir.get().asFile
+        File modsOut = modsDir.get().asFile
+        File smokeJar = tasks.named('jar').get().archiveFile.get().asFile
+
+        // Remove any previous version of our smoke test JAR before copying the new one
+        modsOut.listFiles()?.each { File f ->
+            if (f.name.startsWith('matchpatch-fabric26-smoketest-')) {
+                f.delete()
+            }
+        }
+        project.copy {
+            from smokeJar
+            into modsOut
+        }
+
+        def manifest = new StringBuilder()
+        manifest.append('# Staged offline runtime for Match & Patch Fabric 26.2 smoke test\n')
+        manifest.append('[cp]\n')
+        cpOut.listFiles()?.sort { it.name }?.each { manifest.append(it.name).append('\n') }
+        manifest.append('\n[mods]\n')
+        modsOut.listFiles()?.sort { it.name }?.each { manifest.append(it.name).append('\n') }
+        new File(outDir, 'manifest.txt').text = manifest.toString()
+    }
+}
