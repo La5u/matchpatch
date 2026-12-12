@@ -1,8 +1,11 @@
 package dev.lasu.matchpatch.core.server;
 
-import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.analyze.RecipeConditions;
+import dev.lasu.matchpatch.core.export.DatapackExporter;
+import dev.lasu.matchpatch.core.export.PatchPlan;
+import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.model.RecipeJsonIngredients;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import dev.lasu.matchpatch.core.net.UiSyncPayload;
 
@@ -11,13 +14,22 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 public record ApplyVerification(Count tagAdditions, Count recipeRemovals, Count recipeRewrites,
                                 Count conversions, List<String> unconfirmed, List<String> failures) {
     public record Count(int requested, int confirmed) {}
 
+    private static final String SHAPELESS = "minecraft:crafting_shapeless";
+
     static ApplyVerification verify(RegistrySnapshot snapshot, PatchPlan plan) {
+        return verify(snapshot, plan, Map.of(), "datapack");
+    }
+
+    static ApplyVerification verify(RegistrySnapshot snapshot, PatchPlan plan, Map<String, RecipeInfo> originals,
+                                    String format) {
         var recipes = new HashMap<String, RecipeInfo>();
         snapshot.recipes().forEach(recipe -> recipes.put(recipe.id(), recipe));
         var skipped = new HashSet<>(snapshot.skippedRecipes());
@@ -57,17 +69,14 @@ public record ApplyVerification(Count tagAdditions, Count recipeRemovals, Count 
         var rewrites = plan.recipeRewrites().stream().distinct()
                 .filter(rewrite -> !removals.contains(rewrite.recipeId())).toList();
         var conditions = new RecipeConditions(snapshot);
+        var exactInputs = checkIngredientLists(snapshot, originals, recipes, rewrites, conditions, format);
         int confirmedRewrites = 0;
         for (var rewrite : rewrites) {
             RecipeInfo live = recipes.get(rewrite.recipeId());
             boolean countMatches = live != null && (rewrite.outputCountOverride() == null
                     || rewrite.outputCountOverride() == live.resultCount());
-            if (countMatches && supersededBySlot(rewrite, rewrites)
-                    && (!hasSelector(live, rewrite.fromItem()) || hasSelector(live, rewrite.replacement()))) {
-                confirmedRewrites++;
-                continue;
-            }
-            if (countMatches && live.rewritable() && confirmsInput(live, rewrite, conditions)) {
+            Boolean exact = exactInputs.get(rewrite.recipeId());
+            if (countMatches && (exact != null ? exact : confirmsRewrite(live, rewrite, rewrites, conditions))) {
                 confirmedRewrites++;
             } else {
                 String subject = rewrite.slotIndex() != null ? "slot " + (rewrite.slotIndex() + 1)
@@ -84,10 +93,10 @@ public record ApplyVerification(Count tagAdditions, Count recipeRemovals, Count 
         int confirmedConversions = 0;
         for (var conversion : plan.customConversions()) {
             RecipeInfo recipe = recipes.get(conversion.id());
-            if (recipe != null && "minecraft:crafting_shapeless".equals(recipe.type())
+            if (recipe != null && SHAPELESS.equals(recipe.type())
                     && conversion.outputItem().equals(recipe.resultItem())
                     && conversion.outputCount() == recipe.resultCount()
-                    && hasIngredient(recipe, "item", conversion.inputItem())) {
+                    && recipe.ingredients().equals(List.of(new IngredientRef("item", canonicalId(conversion.inputItem()), 1)))) {
                 confirmedConversions++;
             } else {
                 String issue = "Could not confirm conversion " + conversion.id();
@@ -102,6 +111,78 @@ public record ApplyVerification(Count tagAdditions, Count recipeRemovals, Count 
         return new ApplyVerification(new Count(additions.size(), confirmedTags), new Count(removals.size(), confirmedRemovals),
                 new Count(rewrites.size(), confirmedRewrites), new Count(plan.customConversions().size(), confirmedConversions),
                 List.copyOf(issues), List.copyOf(failures));
+    }
+
+    /**
+     * Rebuild the intended ingredients from this revision's originals, including on undo and no-op checks.
+     * A blank preview slot appends an ingredient. Its screen index cannot identify it after reload.
+     */
+    private static Map<String, Boolean> checkIngredientLists(
+            RegistrySnapshot snapshot, Map<String, RecipeInfo> originals, Map<String, RecipeInfo> live,
+            List<PatchPlan.RecipeRewrite> rewrites, RecipeConditions conditions, String format) {
+        var check = new HashSet<String>();
+        var jsonEdits = new HashSet<String>();
+        var outputEdits = new HashSet<String>();
+        for (var edit : rewrites) {
+            String id = edit.recipeId();
+            RecipeInfo original = originals.get(id);
+            if (original == null) continue;
+            if (edit.outputCountOverride() != null) outputEdits.add(id);
+            if (edit.slotIndex() != null || edit.outputCountOverride() != null) jsonEdits.add(id);
+            // Modded recipes can also expose an ingredients array in the slot editor.
+            if (SHAPELESS.equals(original.type()) || (edit.slotIndex() != null && blankSource(edit)
+                    && !UiSyncPayload.recipeGrid(original, null, conditions).shaped())) {
+                check.add(id);
+            }
+        }
+        if (check.isEmpty()) return Map.of();
+
+        var edits = rewrites.stream().filter(edit -> check.contains(edit.recipeId())).toList();
+        var source = new RegistrySnapshot(snapshot.mcVersion(), snapshot.loader(), snapshot.tagNamespace(),
+                snapshot.generatedAt(), snapshot.mods(), snapshot.items(), snapshot.tags(), List.copyOf(originals.values()));
+        var plan = new PatchPlan(snapshot.mcVersion(), snapshot.loader(), "", List.of(), edits, List.of());
+        var matches = new HashMap<String, Boolean>();
+        DatapackExporter.rewrittenRecipes(source, plan).forEach((id, json) -> {
+            RecipeInfo original = originals.get(id);
+            RecipeInfo actual = live.get(id);
+            var active = conditions.editableRecipe(json, original.type());
+            if (actual == null || !original.type().equals(actual.type()) || !original.resultItem().equals(actual.resultItem())
+                    || (!outputEdits.contains(id) && original.resultCount() != actual.resultCount())
+                    || active == null || !active.has("ingredients")) {
+                matches.put(id, false);
+                return;
+            }
+            String raw = active.toString();
+            var expected = RecipeJsonIngredients.fallback(List.of(), raw);
+            boolean same = !expected.isEmpty() && quantities(expected).equals(quantities(actual.ingredients()));
+            // Script-only KubeJS replaceInput changes live ingredients but leaves the source resource untouched.
+            if (same && (!"kubejs".equals(format) || jsonEdits.contains(id))) {
+                var wanted = new RecipeInfo(id, original.modId(), original.type(), original.resultItem(),
+                        original.resultCount(), expected, raw);
+                same = actual.rewritable() && slots(wanted, conditions).equals(slots(actual, conditions));
+            }
+            matches.put(id, same);
+        });
+        return matches;
+    }
+
+    /** 1.20 groups duplicate inputs into one count. 1.21 reports them separately. */
+    private static Map<String, Long> quantities(List<IngredientRef> ingredients) {
+        return ingredients.stream().collect(Collectors.groupingBy(i -> i.kind() + ":" + canonicalId(i.value()),
+                Collectors.summingLong(IngredientRef::count)));
+    }
+
+    /** Keep alternatives together so [A or B] cannot be mistaken for [A] plus [B]. */
+    private static Map<Set<String>, Long> slots(RecipeInfo recipe, RecipeConditions conditions) {
+        return UiSyncPayload.recipeGrid(recipe, null, conditions).slots3x3().stream()
+                .filter(slot -> !slot.isEmpty()).collect(Collectors.groupingBy(Set::copyOf, Collectors.counting()));
+    }
+
+    private static boolean confirmsRewrite(RecipeInfo live, PatchPlan.RecipeRewrite rewrite,
+                                           List<PatchPlan.RecipeRewrite> rewrites, RecipeConditions conditions) {
+        return (supersededBySlot(rewrite, rewrites)
+                && (!hasSelector(live, rewrite.fromItem()) || hasSelector(live, rewrite.replacement())))
+                || (live.rewritable() && confirmsInput(live, rewrite, conditions));
     }
 
     /** A slot override on the same item takes over from a recipe-wide swap, so the tag may legitimately be absent. */
@@ -119,12 +200,16 @@ public record ApplyVerification(Count tagAdditions, Count recipeRemovals, Count 
             return target.equals(rewrite.fromItem()) || !hasSelector(recipe, rewrite.fromItem());
         }
         var grid = UiSyncPayload.recipeGrid(recipe, null, conditions);
-        if (!grid.shaped() && (rewrite.fromItem() == null || rewrite.fromItem().isBlank())) {
-            // A shapeless recipe packs new ingredients into the end of its ingredient list.
-            return true;
+        if (!grid.shaped() && blankSource(rewrite)) {
+            // Without the original recipe, presence alone cannot prove that a new slot was added.
+            return false;
         }
         String canonical = (target.startsWith("#") ? "#" : "") + canonicalId(tagId(target));
         return grid.slots3x3().get(rewrite.slotIndex()).contains(canonical);
+    }
+
+    private static boolean blankSource(PatchPlan.RecipeRewrite rewrite) {
+        return rewrite.fromItem() == null || rewrite.fromItem().isBlank();
     }
 
     private static boolean hasSelector(RecipeInfo recipe, String selector) {

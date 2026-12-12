@@ -297,7 +297,7 @@ public final class PersistentPackApplier implements PackApplier {
         Revision active = saved.active();
         boolean sameOutput = active == null ? files.isEmpty()
                 : files.equals(active.files()) && format.equals(active.format()) && target.equals(active.target());
-        if (sameOutput && (!onDisk(files) || !ApplyVerification.verify(snapshot, plan).failures().isEmpty())) {
+        if (sameOutput && (!onDisk(files) || !verify(snapshot, revision).failures().isEmpty())) {
             // Someone deleted or edited a managed file: rewrite it, but keep the real undo target.
             return change(Saved.of(revision, saved.previous(), saved.canUndo()), warnings);
         }
@@ -349,6 +349,10 @@ public final class PersistentPackApplier implements PackApplier {
         return change(Saved.of(null, null, false), List.of());
     }
 
+    private static ApplyVerification verify(RegistrySnapshot live, Revision revision) {
+        return ApplyVerification.verify(live, revision.plan(), revision.originals(), revision.format());
+    }
+
     private ApplyResult change(Saved next, List<String> warnings) {
         Saved visible = next;
         try {
@@ -393,7 +397,7 @@ public final class PersistentPackApplier implements PackApplier {
         try {
             replaceFiles(Set.copyOf(saved.writtenFiles()), after);
             RegistrySnapshot live = reload.reload(packPath(next.active()));
-            var verification = next.plan() == null ? null : ApplyVerification.verify(live, next.plan());
+            var verification = next.plan() == null ? null : verify(live, next.active());
             if (verification != null && !verification.failures().isEmpty()) {
                 throw new IllegalStateException(String.join("; ", verification.failures()));
             }

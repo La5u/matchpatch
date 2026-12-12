@@ -27,6 +27,47 @@ class PersistentPackApplierTest {
     private static final String TAG = "data/forge/tags/items/fish.json";
 
     @Test
+    void verifiesAddedDuplicateAgainstOriginalOnApplyReopenRetryAndUndo() throws Exception {
+        var cod = new IngredientRef("item", "minecraft:cod", 1);
+        var source = new RecipeInfo("example:stew", "example", "minecraft:crafting_shapeless", "example:stew", 1,
+                List.of(cod), """
+                {"type":"minecraft:crafting_shapeless","ingredients":[{"item":"minecraft:cod"}],"result":{"item":"example:stew"}}
+                """);
+        var before = snapshot(false, source);
+        var live = new AtomicReference<>(before);
+        var applier = new PersistentPackApplier(game, game.resolve(WORLD), before, pack -> live.get());
+        var append = new PatchPlan.RecipeRewrite(source.id(), null, "item:minecraft:cod", null, 8);
+        var plan = plan(List.of(), List.of(append), List.of());
+        var failure = assertThrows(IllegalStateException.class, () -> applier.apply("datapack", plan));
+        assertTrue(failure.getMessage().contains("slot 9"));
+        assertFalse(Files.exists(game.resolve(PACK + RECIPE)));
+        assertNull(applier.state(before).plan());
+
+        String json = source.rawJson().replace("}]", "},{\"item\":\"minecraft:cod\"}]");
+        var changed = snapshot(false, new RecipeInfo(source.id(), source.modId(), source.type(), source.resultItem(), 1,
+                List.of(new IngredientRef("item", "minecraft:cod", 2)), json));
+        live.set(changed);
+        assertEquals(1, applier.apply("datapack", plan).verification().recipeRewrites().confirmed());
+        var reopened = new PersistentPackApplier(game, game.resolve(WORLD), changed, pack -> live.get());
+        assertTrue(reopened.apply("datapack", plan).unchanged());
+
+        // A script can change the live list without changing the generated JSON on disk.
+        var stale = snapshot(false, new RecipeInfo(source.id(), source.modId(), source.type(), source.resultItem(), 1,
+                List.of(cod), json));
+        reopened.refreshSnapshot(stale);
+        assertTrue(reopened.apply("datapack", plan).reloaded());
+        var empty = plan(List.of(), List.of(), List.of());
+        live.set(before);
+        reopened.apply("datapack", empty);
+        assertThrows(IllegalStateException.class, reopened::undo);
+        assertFalse(Files.exists(game.resolve(PACK + RECIPE)));
+        assertTrue(reopened.state(before).canUndo());
+        live.set(changed);
+        assertEquals(1, reopened.undo().verification().recipeRewrites().confirmed());
+        assertTrue(Files.exists(game.resolve(PACK + RECIPE)));
+    }
+
+    @Test
     void persistsAdditivePlansAndOriginalRecipesAcrossReopenAndDeletesOnlyStaleFiles() throws Exception {
         var source = recipe("item", "minecraft:cod", 1);
         var fixed = recipe("tag", "forge:fish", 2);
