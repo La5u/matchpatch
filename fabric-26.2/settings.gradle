@@ -1,0 +1,10 @@
+pluginManagement {
+    repositories {
+        maven { url = 'https://maven.fabricmc.net/' }
+        gradlePluginPortal()
+    }
+}
+
+rootProject.name = 'matchpatch-fabric-26.2'
+include ':core'
+project(':core').projectDir = file('../core')

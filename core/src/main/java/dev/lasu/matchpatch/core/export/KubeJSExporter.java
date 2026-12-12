@@ -2,6 +2,7 @@ package dev.lasu.matchpatch.core.export;
 
 import com.google.gson.Gson;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
+import dev.lasu.matchpatch.core.model.MinecraftVersion;
 
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -22,11 +23,15 @@ public final class KubeJSExporter {
 
     public static Map<String, String> export(RegistrySnapshot snapshot, PatchPlan plan) {
         Map<String, String> files = new LinkedHashMap<>();
-        boolean modern = "1.21.1".equals(plan.mcVersion());
-        String directory = modern ? "recipe" : "recipes";
+        if (!snapshot.mcVersion().equals(plan.mcVersion())) {
+            throw new IllegalArgumentException("The patch plan targets a different Minecraft version");
+        }
+        var version = MinecraftVersion.of(plan.mcVersion());
+        if (version == MinecraftVersion.V26_2) throw new IllegalArgumentException("KubeJS export is unavailable for 26.2");
+        String directory = version.recipes;
         var changes = DatapackExporter.tagChanges(snapshot, plan);
         Map<String, String> repairs = new LinkedHashMap<>();
-        DatapackExporter.addTags(changes, modern, repairs, true);
+        DatapackExporter.addTags(changes, version, repairs, true);
         repairs.forEach((path, json) -> files.put("kubejs/" + path, json));
         var scriptTags = changes.values().entrySet().stream().filter(entry -> !changes.repairs().contains(entry.getKey()))
                 .map(entry -> new PatchPlan.TagAddition(entry.getKey(), List.copyOf(entry.getValue()))).toList();

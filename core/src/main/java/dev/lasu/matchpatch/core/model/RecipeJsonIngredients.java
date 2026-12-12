@@ -22,13 +22,26 @@ public final class RecipeJsonIngredients {
         JsonElement recipe = JsonParser.parseString(rawJson);
         List<IngredientRef> ingredients = new ArrayList<>();
         if (recipe.isJsonObject()) {
-            recipe.getAsJsonObject().entrySet().stream().filter(entry -> INPUTS.contains(entry.getKey()))
-                    .forEach(entry -> collect(entry.getValue(), ingredients));
+            JsonObject object = recipe.getAsJsonObject();
+            if (object.has("pattern") && object.get("pattern").isJsonArray()
+                    && object.has("key") && object.get("key").isJsonObject()) {
+                var keys = object.getAsJsonObject("key");
+                for (var row : object.getAsJsonArray("pattern")) {
+                    if (!row.isJsonPrimitive() || !row.getAsJsonPrimitive().isString()) continue;
+                    for (char symbol : row.getAsString().toCharArray()) {
+                        if (symbol != ' ') collect(keys.get(String.valueOf(symbol)), ingredients);
+                    }
+                }
+            } else {
+                for (String field : List.of("ingredients", "ingredient", "inputs", "input", "material",
+                        "template", "base", "addition")) collect(object.get(field), ingredients);
+            }
         }
         return ingredients;
     }
 
     private static void collect(JsonElement json, List<IngredientRef> ingredients) {
+        if (json == null) return;
         if (json.isJsonArray()) {
             json.getAsJsonArray().forEach(value -> collect(value, ingredients));
         } else if (json.isJsonObject()) {

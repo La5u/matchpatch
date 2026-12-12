@@ -4,6 +4,7 @@ import dev.lasu.matchpatch.core.export.DatapackExporter;
 import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
+import dev.lasu.matchpatch.core.model.MinecraftVersion;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -56,7 +57,7 @@ public final class PlanCollisionChecker {
                     recipe.resultItem(), recipe.resultCount(), recipe.ingredients(), json.toString()));
         }
 
-        boolean modern = "1.21.1".equals(snapshot.mcVersion());
+        var version = MinecraftVersion.of(snapshot.mcVersion());
         var conversionIds = new HashSet<String>();
         for (var conversion : plan.customConversions()) {
             String id = RecipeConditions.resourceId(conversion.id());
@@ -66,7 +67,7 @@ public final class PlanCollisionChecker {
             if (rewritten.containsKey(id) || removals.contains(id) || !conversionIds.add(id)) {
                 throw new IllegalArgumentException("Multiple recipes target " + id);
             }
-            var json = DatapackExporter.conversionRecipe(conversion, modern);
+            var json = DatapackExporter.conversionRecipe(conversion, version);
             String modId = id.substring(0, id.indexOf(':'));
             recipes.put(id, new RecipeInfo(id, modId, json.get("type").getAsString(),
                     conversion.outputItem(), conversion.outputCount(), List.of(), json.toString()));

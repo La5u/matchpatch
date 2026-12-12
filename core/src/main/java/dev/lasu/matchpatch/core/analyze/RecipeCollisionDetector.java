@@ -188,6 +188,12 @@ public final class RecipeCollisionDetector {
             }
             return alternatives;
         }
+        if (element.isJsonPrimitive() && element.getAsJsonPrimitive().isString()) {
+            String id = element.getAsString();
+            if (id.startsWith("#")) return id.length() == 1 ? Set.of() : index.members(resourceId(id.substring(1)));
+            if (id.isBlank() || "minecraft:air".equals(resourceId(id)) || !knownItem(id, index)) return Set.of();
+            return Set.of(resourceId(id));
+        }
         if (!element.isJsonObject()) {
             return Set.of();
         }

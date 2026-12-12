@@ -7,6 +7,7 @@ import dev.lasu.matchpatch.core.export.KubeJSExporter;
 import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
+import dev.lasu.matchpatch.core.model.MinecraftVersion;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -198,7 +199,7 @@ public final class PersistentPackApplier implements PackApplier {
         targets.put("world", new ApplyState.Target("world", "This World", displayPath(worldPack)));
         addGlobalTarget(targets, "config/paxi/datapacks");
         // OpenLoader 1.21.1 uses packs/ by default. Some installations configure data/ as an extra source.
-        if ("1.21.1".equals(snapshot.mcVersion())) {
+        if (MinecraftVersion.of(snapshot.mcVersion()) == MinecraftVersion.V1_21_1) {
             addGlobalTarget(targets, "config/openloader/packs");
         }
         addGlobalTarget(targets, "config/openloader/data");

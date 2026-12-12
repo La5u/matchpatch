@@ -12,6 +12,7 @@ import dev.lasu.matchpatch.core.analyze.BrokenTags;
 import dev.lasu.matchpatch.core.analyze.RecipeConditions;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
+import dev.lasu.matchpatch.core.model.MinecraftVersion;
 
 import java.io.IOException;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -51,24 +52,21 @@ public final class DatapackExporter {
         if (!snapshot.mcVersion().equals(plan.mcVersion())) {
             throw new IllegalArgumentException("The patch plan targets a different Minecraft version");
         }
-        boolean modern = switch (plan.mcVersion()) {
-            case "1.20.1" -> false;
-            case "1.21.1" -> true;
-            default -> throw new IllegalArgumentException("Unsupported Minecraft version " + plan.mcVersion());
-        };
+        var version = MinecraftVersion.of(plan.mcVersion());
+        boolean neoForge = version == MinecraftVersion.V1_21_1;
 
         Map<String, String> files = new LinkedHashMap<>();
         JsonObject metadata = new JsonObject();
         JsonObject pack = new JsonObject();
-        pack.addProperty("pack_format", modern ? 48 : 15);
+        version.packFormat(pack);
         pack.addProperty("description", plan.packName() == null ? "Match & Patch generated pack" : plan.packName());
         metadata.add("pack", pack);
         files.put("pack.mcmeta", json(metadata));
 
-        addTags(snapshot, plan, modern, files);
+        addTags(snapshot, plan, version, files);
         Set<String> removals = Set.copyOf(plan.recipeRemovals());
         rewrittenRecipes(snapshot, plan).forEach((id, recipe) ->
-                files.put(resourceFile(id, modern ? "recipe" : "recipes"), json(recipe)));
+                files.put(resourceFile(id, version.recipes), json(recipe)));
         if (!removals.isEmpty()) {
             String loader = snapshot.loader();
             JsonObject disabled = new JsonObject();
@@ -81,34 +79,34 @@ public final class DatapackExporter {
                 JsonArray conditions = new JsonArray();
                 conditions.add(condition);
                 disabled.add("fabric:load_conditions", conditions);
-            } else if ((modern ? "neoforge" : "forge").equalsIgnoreCase(loader)) {
+            } else if (version != MinecraftVersion.V26_2 && (neoForge ? "neoforge" : "forge").equalsIgnoreCase(loader)) {
                 JsonObject condition = new JsonObject();
-                condition.addProperty("type", modern ? "neoforge:false" : "forge:false");
+                condition.addProperty("type", neoForge ? "neoforge:false" : "forge:false");
                 JsonArray conditions = new JsonArray();
                 conditions.add(condition);
-                disabled.add(modern ? "neoforge:conditions" : "conditions", conditions);
+                disabled.add(neoForge ? "neoforge:conditions" : "conditions", conditions);
             } else {
                 throw new IllegalArgumentException("Recipe removal is unsupported on " + loader);
             }
             for (String id : new LinkedHashSet<>(plan.recipeRemovals())) {
-                files.put(resourceFile(id, modern ? "recipe" : "recipes"), json(disabled));
+                files.put(resourceFile(id, version.recipes), json(disabled));
             }
         }
         for (PatchPlan.CustomConversion conversion : plan.customConversions()) {
-            String path = resourceFile(conversion.id(), modern ? "recipe" : "recipes");
-            if (files.putIfAbsent(path, json(conversionRecipe(conversion, modern))) != null) {
+            String path = resourceFile(conversion.id(), version.recipes);
+            if (files.putIfAbsent(path, json(conversionRecipe(conversion, version))) != null) {
                 throw new IllegalArgumentException("Multiple recipes target " + conversion.id());
             }
         }
         return Collections.unmodifiableMap(files);
     }
 
-    private static void addTags(RegistrySnapshot snapshot, PatchPlan plan, boolean modern, Map<String, String> files) {
-        addTags(tagChanges(snapshot, plan), modern, files, false);
+    private static void addTags(RegistrySnapshot snapshot, PatchPlan plan, MinecraftVersion version, Map<String, String> files) {
+        addTags(tagChanges(snapshot, plan), version, files, false);
     }
 
-    static void addTags(TagChanges changes, boolean modern, Map<String, String> files, boolean repairsOnly) {
-        String folder = modern ? "tags/item" : "tags/items";
+    static void addTags(TagChanges changes, MinecraftVersion version, Map<String, String> files, boolean repairsOnly) {
+        String folder = version.itemTags;
         Set<String> repairs = changes.repairs();
         changes.values().forEach((tag, values) -> {
             if (repairsOnly && !repairs.contains(tag)) return;
@@ -133,7 +131,7 @@ public final class DatapackExporter {
 
     /** Exact tag entries written by a datapack, including replacement files for broken tags. */
     public static TagChanges tagChanges(RegistrySnapshot snapshot, PatchPlan plan) {
-        String folder = "1.21.1".equals(snapshot.mcVersion()) ? "tags/item" : "tags/items";
+        String folder = MinecraftVersion.of(snapshot.mcVersion()).itemTags;
         Map<String, Set<String>> valuesByTag = new LinkedHashMap<>();
         for (PatchPlan.TagAddition addition : plan.tagAdditions()) {
             String tag = qualify(withoutTagPrefix(addition.tag()));
@@ -170,7 +168,7 @@ public final class DatapackExporter {
         if (plan.recipeRewrites().isEmpty()) {
             return Map.of();
         }
-        boolean modern = "1.21.1".equals(snapshot.mcVersion());
+        var version = MinecraftVersion.of(snapshot.mcVersion());
         Set<String> removals = Set.copyOf(plan.recipeRemovals());
         Map<String, RecipeInfo> recipes = new HashMap<>();
         for (RecipeInfo recipe : snapshot.recipes()) {
@@ -201,7 +199,7 @@ public final class DatapackExporter {
                 JsonObject source = active.deepCopy();
                 for (var rewrite : rewrites) {
                     if (rewrite.slotIndex() == null && rewrite.hasInput()
-                            && rewriteItems(active, rewrite.fromItem(), selector(rewrite), false) == 0) {
+                            && rewriteItems(active, rewrite.fromItem(), selector(rewrite, version), false) == 0) {
                         throw new IllegalArgumentException("No ingredient matching " + rewrite.fromItem() + " in the source JSON");
                     }
                     if (rewrite.outputCountOverride() != null) {
@@ -216,14 +214,14 @@ public final class DatapackExporter {
                             throw new IllegalArgumentException(original.resultItem() + " stacks to " + limit
                                     + ", so the recipe cannot make " + rewrite.outputCountOverride());
                         }
-                        overrideCount(active, original, rewrite.outputCountOverride(), modern);
+                        overrideCount(active, original, rewrite.outputCountOverride(), version);
                     } else if (!rewrite.hasInput()) {
                         throw new IllegalArgumentException("Missing ingredient or output count");
                     }
                 }
                 rewrites.stream().filter(rewrite -> rewrite.slotIndex() != null)
                         .sorted(Comparator.comparingInt(PatchPlan.RecipeRewrite::slotIndex))
-                        .forEach(rewrite -> rewriteSlot(active, source, rewrite));
+                        .forEach(rewrite -> rewriteSlot(active, source, rewrite, version));
                 changedRecipes.put(id, recipe);
             } catch (IllegalArgumentException ex) {
                 throw new IllegalArgumentException("Cannot rewrite recipe " + id + ": " + ex.getMessage(), ex);
@@ -232,10 +230,10 @@ public final class DatapackExporter {
         return changedRecipes;
     }
 
-    private static void rewriteSlot(JsonObject recipe, JsonObject source, PatchPlan.RecipeRewrite rewrite) {
+    private static void rewriteSlot(JsonObject recipe, JsonObject source, PatchPlan.RecipeRewrite rewrite, MinecraftVersion version) {
         int slot = rewrite.slotIndex();
         if (slot < 0 || slot >= 9) throw new IllegalArgumentException("Invalid input slot " + slot);
-        JsonObject replacement = selector(rewrite);
+        JsonElement replacement = selector(rewrite, version);
         if (source.has("pattern") && source.has("key")) {
             rewriteShapedSlot(recipe, source, rewrite, replacement);
         } else if (source.has("ingredients") && source.get("ingredients").isJsonArray()) {
@@ -254,7 +252,7 @@ public final class DatapackExporter {
     }
 
     private static void rewriteShapedSlot(JsonObject recipe, JsonObject source, PatchPlan.RecipeRewrite rewrite,
-                                          JsonObject replacement) {
+                                          JsonElement replacement) {
         int x = rewrite.slotIndex() % 3;
         int y = rewrite.slotIndex() / 3;
         JsonArray original = source.getAsJsonArray("pattern");
@@ -313,7 +311,7 @@ public final class DatapackExporter {
         throw new IllegalArgumentException("Missing recipe JSON object for " + recipe.id());
     }
 
-    private static int rewriteItems(JsonElement element, String from, JsonObject replacement, boolean input) {
+    private static int rewriteItems(JsonElement element, String from, JsonElement replacement, boolean input) {
         int count = 0;
         if (element.isJsonArray()) {
             JsonArray array = element.getAsJsonArray();
@@ -329,9 +327,9 @@ public final class DatapackExporter {
         } else if (element.isJsonObject()) {
             JsonObject object = element.getAsJsonObject();
             String key = from.startsWith("#") ? "tag" : "item";
-            if (matchesId(object.get(key), from.startsWith("#") ? from.substring(1) : from)) {
+            if (replacement.isJsonObject() && matchesId(object.get(key), from.startsWith("#") ? from.substring(1) : from)) {
                 object.remove(key);
-                replacement.entrySet().forEach(entry -> object.add(entry.getKey(), entry.getValue()));
+                replacement.getAsJsonObject().entrySet().forEach(entry -> object.add(entry.getKey(), entry.getValue()));
                 count++;
             }
             for (var entry : object.entrySet()) {
@@ -368,11 +366,12 @@ public final class DatapackExporter {
         return id.indexOf(':') < 0 ? "minecraft:" + id : id;
     }
 
-    private static JsonObject selector(PatchPlan.RecipeRewrite rewrite) {
+    private static JsonElement selector(PatchPlan.RecipeRewrite rewrite, MinecraftVersion version) {
         String target = rewrite.replacement();
         boolean tag = target.startsWith("#");
         String id = tag ? target.substring(1) : target;
         resourceFile(id, tag ? "tag" : "item");
+        if (version.stringIngredients) return new JsonPrimitive(target);
         JsonObject selector = new JsonObject();
         selector.addProperty(tag ? "tag" : "item", id);
         return selector;
@@ -388,7 +387,7 @@ public final class DatapackExporter {
                 .toList();
     }
 
-    private static void overrideCount(JsonObject recipe, RecipeInfo original, int count, boolean modern) {
+    private static void overrideCount(JsonObject recipe, RecipeInfo original, int count, MinecraftVersion version) {
         for (var entry : recipe.entrySet()) {
             if (!OUTPUT_KEYS.contains(entry.getKey())) {
                 continue;
@@ -407,10 +406,10 @@ public final class DatapackExporter {
             }
             String item = stringValue(value);
             if (item != null) {
-                if (!modern && "minecraft:stonecutting".equals(original.type())) {
+                if (version == MinecraftVersion.V1_20_1 && "minecraft:stonecutting".equals(original.type())) {
                     recipe.addProperty("count", count);
                 } else {
-                    recipe.add(entry.getKey(), stack(item, count, modern));
+                    recipe.add(entry.getKey(), stack(item, count, version));
                 }
                 return;
             }
@@ -451,22 +450,22 @@ public final class DatapackExporter {
                 : stringValue(item);
     }
 
-    public static JsonObject conversionRecipe(PatchPlan.CustomConversion conversion, boolean modern) {
+    public static JsonObject conversionRecipe(PatchPlan.CustomConversion conversion, MinecraftVersion version) {
         checkCount(conversion.outputCount());
         JsonObject ingredient = new JsonObject();
         ingredient.addProperty("item", conversion.inputItem());
         JsonArray ingredients = new JsonArray();
-        ingredients.add(ingredient);
+        ingredients.add(version.stringIngredients ? new JsonPrimitive(conversion.inputItem()) : ingredient);
         JsonObject recipe = new JsonObject();
         recipe.addProperty("type", "minecraft:crafting_shapeless");
         recipe.add("ingredients", ingredients);
-        recipe.add("result", stack(conversion.outputItem(), conversion.outputCount(), modern));
+        recipe.add("result", stack(conversion.outputItem(), conversion.outputCount(), version));
         return recipe;
     }
 
-    private static JsonObject stack(String item, int count, boolean modern) {
+    private static JsonObject stack(String item, int count, MinecraftVersion version) {
         JsonObject stack = new JsonObject();
-        stack.addProperty(modern ? "id" : "item", item);
+        stack.addProperty(version.stackId, item);
         stack.addProperty("count", count);
         return stack;
     }
