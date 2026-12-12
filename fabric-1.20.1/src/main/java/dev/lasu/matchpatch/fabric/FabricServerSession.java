@@ -454,7 +454,7 @@ final class FabricServerSession {
     }
 
     private static boolean hasCompanionBackup() {
-        return Files.isDirectory(stateDir().resolve(CompanionConfigBackup.DIR), java.nio.file.LinkOption.NOFOLLOW_LINKS);
+        return CompanionConfigBackup.available(stateDir());
     }
 
     /** Puts back the companion configs saved before the last companion edit, if there are any. */
@@ -500,34 +500,25 @@ final class FabricServerSession {
         Path config = FabricLoader.getInstance().getConfigDir();
         EveryCompatEdits everyCompat = requested.everyCompatEdits();
         AlmostUnifiedEdits almostUnified = requested.almostUnifiedEdits();
-        boolean writes = (!everyCompat.isEmpty() && loaded("everycomp"))
-                || (!almostUnified.isEmpty() && loaded("almostunified"));
-        if (writes) {
-            // Undo and Reset restore these exact bytes.
+        if (!everyCompat.isEmpty() && !loaded("everycomp")) {
+            result.skipped().add("Every Compat");
+            everyCompat = EveryCompatEdits.empty();
+        }
+        if (!almostUnified.isEmpty() && !loaded("almostunified")) {
+            result.skipped().add("Almost Unified");
+            almostUnified = AlmostUnifiedEdits.empty();
+        }
+        if (everyCompat.isEmpty() && almostUnified.isEmpty()) return result;
+        try {
             rememberLoadedCompanions();
-            CompanionConfigBackup.snapshotBeforeEdit(stateDir(), config, false);
-        }
-        if (!everyCompat.isEmpty()) {
-            write("Every Compat", "everycomp", result, () -> EveryCompatConfig.applyEdits(config, everyCompat));
-        }
-        if (!almostUnified.isEmpty()) {
-            write("Almost Unified", "almostunified", result, () -> AlmostUnifiedConfig.applyEdits(config, almostUnified, false));
+            CompanionConfigBackup.apply(stateDir(), config, false, everyCompat, almostUnified);
+            if (!everyCompat.isEmpty()) result.saved().add("Every Compat");
+            if (!almostUnified.isEmpty()) result.saved().add("Almost Unified");
+        } catch (IOException | RuntimeException e) {
+            LOGGER.error("Could not save companion settings", e);
+            result.failed().add("Could not save companion settings: " + e.getMessage());
         }
         return result;
-    }
-
-    private static void write(String name, String mod, CompanionResult result, Task task) {
-        if (!loaded(mod)) {
-            result.skipped().add(name);
-            return;
-        }
-        try {
-            task.run();
-            result.saved().add(name);
-        } catch (IOException | RuntimeException e) {
-            LOGGER.error("Could not save {} settings", name, e);
-            result.failed().add("Could not save " + name + " settings: " + e.getMessage());
-        }
     }
 
     private ActionResponse importProject(String requestedName) throws IOException {
