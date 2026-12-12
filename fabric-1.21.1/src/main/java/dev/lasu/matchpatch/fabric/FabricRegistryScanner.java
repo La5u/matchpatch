@@ -8,6 +8,7 @@ import dev.lasu.matchpatch.core.model.ItemInfo;
 import dev.lasu.matchpatch.core.model.ModInfo;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RecipeJsonIngredients;
+import dev.lasu.matchpatch.core.model.RecipeSources;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -39,6 +40,18 @@ public final class FabricRegistryScanner {
 
     private FabricRegistryScanner() {}
 
+    /** Call on the server thread while the resource manager belongs to this scan. */
+    public static Map<String, List<String>> overrides(MinecraftServer server) {
+        String directory = "recipe";
+        try {
+            var stacks = server.getResourceManager().listResourceStacks(directory, path -> path.getPath().endsWith(".json"));
+            return RecipeSources.overrides(directory, stacks, resource -> resource.sourcePackId());
+        } catch (RuntimeException e) {
+            LOGGER.warn("Could not inspect recipe pack overrides", e);
+            return Map.of();
+        }
+    }
+
     public static RegistrySnapshot extract(MinecraftServer server) {
         List<ModInfo> mods = FabricLoader.getInstance().getAllMods().stream()
                 .map(mod -> mod.getMetadata())
@@ -65,8 +78,10 @@ public final class FabricRegistryScanner {
                 .sorted(Comparator.comparing(RecipeInfo::id))
                 .toList();
 
+        Map<String, List<String>> nestedTags = new java.util.TreeMap<>();
+        var broken = brokenTags(server, items, warnings, nestedTags);
         return new RegistrySnapshot("1.21.1", "fabric", "c", Instant.now().toString(),
-                mods, items, tags, recipes, skippedRecipes, warnings, brokenTags(server, items, warnings));
+                mods, items, tags, recipes, skippedRecipes, warnings, broken, nestedTags);
     }
 
     private static RecipeInfo extractRecipe(RecipeHolder<?> holder, RegistryAccess registries, ResourceManager resources,
@@ -168,7 +183,8 @@ public final class FabricRegistryScanner {
     }
 
     /** Item tags Minecraft refused to load because a required entry is missing, with their entries. */
-    private static Map<String, List<String>> brokenTags(MinecraftServer server, List<ItemInfo> items, List<String> warnings) {
+    private static Map<String, List<String>> brokenTags(MinecraftServer server, List<ItemInfo> items,
+                                                        List<String> warnings, Map<String, List<String>> nestedTags) {
         try {
             String folder = "tags/item";
             Map<String, List<String>> files = new java.util.HashMap<>();
@@ -189,8 +205,9 @@ public final class FabricRegistryScanner {
                     });
             var itemIds = new java.util.HashSet<String>();
             items.forEach(item -> itemIds.add(item.id()));
-            return dev.lasu.matchpatch.core.analyze.BrokenTags.find(files, itemIds);
+            return dev.lasu.matchpatch.core.analyze.BrokenTags.find(files, itemIds, nestedTags);
         } catch (RuntimeException e) {
+            nestedTags.clear();
             warnings.add("Could not check for broken item tags: " + e);
             return Map.of();
         }
