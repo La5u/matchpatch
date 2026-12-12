@@ -97,6 +97,14 @@ gradle -p fabric-1.21.1 build --no-daemon
 
 After building core, run `tools/packtest/replay.sh before/snapshot.json after/snapshot.json` with JDK 17. Pass snapshots from the loader self-test in chronological order. The runner exercises the scanner, network codec, headless workbench, both exporters when edits are available, reports, comparisons and ignore rules in an isolated temporary world. Actual reload and restart checks require Minecraft.
 
+## Proposed 26.2 support
+
+**26.2 is a porting target. The current JARs do not support it.** Start with Fabric and a real modpack, then use the same test cases on NeoForge.
+
+1. Build a separate Fabric adapter using the [26.2 migration notes](https://fabricmc.net/2026/06/15/262.html). Test server scans, client sync and Diagnose in read-only mode. Check item icons and recipe grids on the default renderer and, where available, Vulkan.
+2. Share a version profile across recipe decoding, preview, simulation and export. [Minecraft 26.2 uses data pack version 107.1](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-2). Capture actual recipe and tag files from the test pack and compare simulated changes with what Minecraft loads.
+3. Enable datapack writes after a pack passes bulk selection, manual editing, reload, restart, undo and reset. Run a control reload without edits to identify recipes the pack drops on its own. Verify KubeJS and companion config formats separately before offering those actions.
+
 ## AI Disclosure
 
 Most of this mod's code and documentation was written with generative AI coding assistants (Claude, GPT/Codex) under the author's direction. The author reviewed, tested, and tuned it in-game. The project contains no AI-generated images. The mod icon is Minecraft's iron and gold ingot textures, each cut in half and joined. Item and block icons shown in-game are rendered at runtime from Minecraft's textures and the installed mods' own textures.
