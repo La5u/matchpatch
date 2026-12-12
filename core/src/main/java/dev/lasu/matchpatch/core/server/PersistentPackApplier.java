@@ -349,6 +349,16 @@ public final class PersistentPackApplier implements PackApplier {
         return change(Saved.of(null, null, false), List.of());
     }
 
+    /** Recheck a saved revision against the latest scan without writing files or triggering a reload. */
+    public synchronized List<String> activeIssues() {
+        if (saved.active() == null) return List.of();
+        try {
+            return verify(snapshot, saved.active()).unconfirmed();
+        } catch (IllegalArgumentException ex) {
+            return List.of("Cannot reconstruct the active recipe changes: " + ex.getMessage());
+        }
+    }
+
     private static ApplyVerification verify(RegistrySnapshot live, Revision revision) {
         return ApplyVerification.verify(live, revision.plan(), revision.originals(), revision.format());
     }

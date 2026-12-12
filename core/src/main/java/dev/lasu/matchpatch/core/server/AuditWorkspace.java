@@ -2,7 +2,9 @@ package dev.lasu.matchpatch.core.server;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
-import dev.lasu.matchpatch.core.analyze.*;
+import dev.lasu.matchpatch.core.analyze.AuditReport;
+import dev.lasu.matchpatch.core.analyze.DuplicateGroup;
+import dev.lasu.matchpatch.core.analyze.GapAnalyzer;
 import dev.lasu.matchpatch.core.export.DatapackExporter;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 
@@ -13,7 +15,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.*;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 
 /** World-local operator settings and portable, text-only audit output. */
 public final class AuditWorkspace {
@@ -22,8 +29,8 @@ public final class AuditWorkspace {
     private static final String IGNORED = "ignored.txt";
     private final Path directory;
     private String selected;
-    private RegistrySnapshot lastScan;
-    private AuditReport lastReport;
+    private record Scan(RegistrySnapshot live, AuditReport report) {}
+    private volatile Scan lastScan;
 
     public AuditWorkspace(Path world) {
         directory = world.toAbsolutePath().normalize().resolve(".matchpatch");
@@ -57,8 +64,7 @@ public final class AuditWorkspace {
     public AuditReport analyze(RegistrySnapshot live) {
         var rules = ignored();
         var report = GapAnalyzer.analyze(live, rules);
-        lastScan = live;
-        lastReport = rules.isEmpty() ? report : null;
+        lastScan = rules.isEmpty() ? new Scan(live, report) : null;
         return report;
     }
 
@@ -83,7 +89,8 @@ public final class AuditWorkspace {
             if (!rules.remove(arg)) throw new IllegalArgumentException("No such ignore rule. See /mp report.");
             return saveRules(rules);
         }
-        var report = live == lastScan && lastReport != null ? lastReport : GapAnalyzer.analyze(live);
+        var scan = lastScan;
+        var report = scan != null && scan.live() == live ? scan.report() : GapAnalyzer.analyze(live);
         var findings = findings(report);
         if ("ignore".equals(parts[0])) {
             if (!findings.containsKey(arg)) throw new IllegalArgumentException("Use an exact finding ID from /mp report.");
@@ -102,7 +109,14 @@ public final class AuditWorkspace {
             });
             out.append("\n## Ignored IDs\n\n");
             rules.forEach(id -> row(out, id, findings.getOrDefault(id, "No longer detected")));
+            out.append("\n## Wood coverage gaps by wood set\n\n");
+            report.woodMatrix().coverage().forEach((wood, coverage) -> {
+                var missing = coverage.entrySet().stream().filter(e -> e.getValue() == 0)
+                        .map(Map.Entry::getKey).sorted().toList();
+                if (!missing.isEmpty()) row(out, wood, String.join(", ", missing));
+            });
             out.append("\n## Scan limits\n\n");
+            live.brokenTags().forEach((tag, missing) -> row(out, tag, "Missing references " + missing));
             live.skippedRecipes().forEach(id -> row(out, id, "Skipped recipe"));
             report.warnings().forEach(w -> row(out, "Warning", w));
             out.append("\n## Mods\n\n");
@@ -118,6 +132,7 @@ public final class AuditWorkspace {
         if (before == null || before.entries() == null) throw new IOException("Invalid baseline file");
         var diff = new StringBuilder("# Match & Patch update comparison\n\n")
                 .append(before.description()).append(" → ").append(current.description()).append("\n\n");
+        diff.append("Includes ignored findings. Recipe changes include source JSON and live inputs and outputs.\n\n");
         var keys = new TreeSet<>(before.entries().keySet());
         keys.addAll(current.entries().keySet());
         int changes = 0;
@@ -132,7 +147,7 @@ public final class AuditWorkspace {
         diff.append("\n## Active patch checks\n\n");
         if (state.plan() == null) diff.append("No active patch.\n");
         else {
-            var issues = ApplyVerification.verify(live, state.plan()).unconfirmed();
+            var issues = applier.activeIssues();
             if (issues.isEmpty()) diff.append("All requested effects confirmed.\n");
             issues.forEach(issue -> row(diff, "Review", issue));
         }
@@ -160,8 +175,8 @@ public final class AuditWorkspace {
 
     private static Map<String, String> findings(AuditReport report) {
         var lines = new TreeMap<String, String>();
-        report.untaggedLookalikes().forEach(f -> lines.put(f.id(), f.reason()));
-        report.hardcodedRecipes().forEach(f -> lines.put(f.id(), f.reason() + " → " + f.suggestedTag()));
+        report.untaggedLookalikes().forEach(f -> lines.put(f.id(), Math.round(100 * f.confidence()) + "% · " + f.reason()));
+        report.hardcodedRecipes().forEach(f -> lines.put(f.id(), Math.round(100 * f.confidence()) + "% · " + f.reason() + " → " + f.suggestedTag()));
         report.duplicateGroups().forEach(f -> lines.put(f.id(), f.items().stream().map(DuplicateGroup.Item::id).toList().toString()));
         report.recipeCollisions().forEach(f -> lines.put(f.id(), f.reason() + " · " + f.conflictingInput()));
         report.brokenTags().forEach(f -> lines.put(f.id(), f.reason() + " · " + f.recipeCount() + " recipes"));
@@ -179,7 +194,7 @@ public final class AuditWorkspace {
         }
         var entries = new TreeMap<String, String>();
         live.mods().forEach(m -> entries.put("mod " + m.modId(), Objects.toString(m.version(), "?")));
-        live.recipes().forEach(r -> entries.put("recipe " + r.id(), digest(hash, r.rawJson() == null ? r.toString() : r.rawJson())));
+        live.recipes().forEach(r -> entries.put("recipe " + r.id(), digest(hash, JSON.toJson(r))));
         live.tags().forEach((tag, items) -> entries.put("tag " + tag, digest(hash, new TreeSet<>(items).toString())));
         live.brokenTags().forEach((tag, missing) -> entries.put("broken tag " + tag, new TreeSet<>(missing).toString()));
         live.skippedRecipes().forEach(id -> entries.put("skipped recipe " + id, "skipped"));

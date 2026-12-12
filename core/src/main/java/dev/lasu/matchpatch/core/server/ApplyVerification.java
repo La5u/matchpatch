@@ -146,7 +146,7 @@ public record ApplyVerification(Count tagAdditions, Count recipeRemovals, Count 
             RecipeInfo original = originals.get(id);
             RecipeInfo actual = live.get(id);
             var active = conditions.editableRecipe(json, original.type());
-            if (actual == null || !original.type().equals(actual.type()) || !original.resultItem().equals(actual.resultItem())
+            if (actual == null || !original.type().equals(actual.type()) || !java.util.Objects.equals(original.resultItem(), actual.resultItem())
                     || (!outputEdits.contains(id) && original.resultCount() != actual.resultCount())
                     || active == null || !active.has("ingredients")) {
                 matches.put(id, false);

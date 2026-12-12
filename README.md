@@ -26,6 +26,28 @@ Drop the JAR for your loader and Minecraft version into `mods/`:
 
 Run `/matchpatch` (or `/mp`, requires operator level 2) in singleplayer or multiplayer to open the native in-game workbench.
 
+## Reviewing fixes
+
+Open **Draft → Review** to compare the applied plan with staged changes. The count separates directly edited recipes from other visible recipe grids using changed tags. Hidden inputs and indirect tag links can affect additional recipes. Hover an item or recipe suggestion to see the detector's reasoning. Confidence is a heuristic score, not a measured probability.
+
+## Checking a pack update
+
+1. Run `/mp baseline` before updating. This replaces the previous baseline for the current world.
+2. After updating, load the same world and run `/mp compare`. Read `.matchpatch/comparison.md` in the world folder. It lists changed mods, recipes, tags and findings, including ignored ones. The final section checks the active patch against the live registry. A recipe's source JSON changing can trigger a difference even when gameplay is unchanged.
+3. Run `/mp report` to generate `.matchpatch/report.md` in that world. It lists findings, ignored IDs, wood coverage gaps, scan warnings and mod versions. Review it before sharing. All files stay on the server.
+
+| Operator command | Effect |
+| --- | --- |
+| `/mp ignore <id>` | Hide one exact finding using the full ID from the tooltip or report, including punctuation. Ignoring a duplicate group also hides suggestions requiring it. |
+| `/mp unignore <id>` | Restore a hidden finding. Use the report's ignored ID list. |
+| `/mp target` | List available datapack destinations. |
+| `/mp target world` | Select the current world for the next datapack apply. |
+| `/mp target <id>` | Select a listed destination. Every destination except `world` affects the whole instance. |
+
+Reopen the workbench after changing settings. Ignore rules persist in the world and leave staged changes and collision checks intact. The datapack selection is shared by operators for the server session. After restart the last applied datapack destination is reused when available. KubeJS scripts always apply instance-wide.
+
+Drafts now live in each world's `.matchpatch/draft.json`. To recover an old instance-wide draft, copy the original `.matchpatch/draft.json` into `matchpatch-projects/` as `legacy.matchpatch.json` and import it in the intended world. Companion configs still belong to the instance. Undo checks the last applied content before restoring changed files. Old `.matchpatch/companion-undo/` backups remain on disk for manual recovery because they do not identify which files changed.
+
 ## Repository Layout
 
 - `core/` — Pure Java 17 analyzer, exporters (`DatapackExporter`, `KubeJSExporter`), companion config editors (`EveryCompatConfig`, `AlmostUnifiedConfig`), draft/project persistence, chunked payload codec, loader-agnostic UI engine (`core/ui/`), and JUnit 5 tests.
@@ -46,6 +68,10 @@ gradle -p neoforge-1.21.1 build --no-daemon
 gradle -p fabric-1.20.1 build --no-daemon
 gradle -p fabric-1.21.1 build --no-daemon
 ```
+
+## Offline replay
+
+After building core, run `tools/packtest/replay.sh before/snapshot.json after/snapshot.json` with JDK 17. Pass snapshots from the loader self-test in chronological order. The runner exercises the scanner, network codec, headless workbench, both exporters when edits are available, reports, comparisons and ignore rules in an isolated temporary world. Actual reload and restart checks require Minecraft.
 
 ## AI Disclosure
 

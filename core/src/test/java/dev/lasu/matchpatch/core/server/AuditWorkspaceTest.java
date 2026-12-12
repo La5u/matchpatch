@@ -67,6 +67,21 @@ class AuditWorkspaceTest {
         assertArrayEquals(before, Files.readAllBytes(a.directory().resolve("baseline.json")));
     }
 
+    @Test void comparisonChecksTheActivePatchEvenWhenRegistryMatchesTheBaseline() throws Exception {
+        var a = new AuditWorkspace(game.resolve("A"));
+        var live = pack("1", List.of(), true);
+        var app = applier(a, live);
+        a.command("baseline", app);
+        app.refreshSnapshot(pack("1", List.of(), false));
+        var empty = app.refreshedSnapshot();
+        var applying = new PersistentPackApplier(game, game.resolve("A/datapacks"), live, path -> empty);
+        applying.apply("datapack", new dev.lasu.matchpatch.core.export.PatchPlan("1.20.1", "forge", "test",
+                List.of(), List.of(), List.of(), List.of("a:soup")));
+        applying.refreshSnapshot(live);
+        assertTrue(a.command("compare", applying).startsWith("0 differences"));
+        assertTrue(Files.readString(a.directory().resolve("comparison.md")).contains("a:soup is still loaded"));
+    }
+
     @Test void selectionMustBeAvailableAndDoesNotApplyAnything() throws Exception {
         var a = new AuditWorkspace(game.resolve("A"));
         var live = pack("1", List.of(), false);

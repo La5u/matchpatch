@@ -40,7 +40,7 @@ final class TagMergeCollisions {
             if (group.size() < 2) continue;
             for (RecipeInfo recipe : group) {
                 String original = signature(recipe, Map.of());
-                if (group.stream().anyMatch(other -> !other.resultItem().equals(recipe.resultItem())
+                if (group.stream().anyMatch(other -> !Objects.equals(other.resultItem(), recipe.resultItem())
                         && !Objects.equals(signature(other, Map.of()), original))) {
                     clashes.add(recipe.id());
                 }
