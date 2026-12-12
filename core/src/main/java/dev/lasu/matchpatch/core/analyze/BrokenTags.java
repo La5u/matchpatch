@@ -30,11 +30,21 @@ public final class BrokenTags {
      * @return each broken tag mapped to its entries ("#ns:tag" for nested tags)
      */
     public static Map<String, List<String>> find(Map<String, List<String>> rawFiles, Set<String> itemIds) {
+        return find(rawFiles, itemIds, null);
+    }
+
+    /** Keep declared nested tag edges separately from flattened live membership. */
+    public static Map<String, List<String>> find(Map<String, List<String>> rawFiles, Set<String> itemIds,
+                                                  Map<String, List<String>> nestedTags) {
         Map<String, List<Entry>> entries = new HashMap<>();
         rawFiles.forEach((tag, files) -> {
             List<Entry> merged = merge(files);
             if (merged != null) {
                 entries.put(tag, merged);
+                if (nestedTags != null) {
+                    var children = merged.stream().map(Entry::id).filter(id -> id.startsWith("#")).distinct().toList();
+                    if (!children.isEmpty()) nestedTags.put(tag, children);
+                }
             }
         });
         Map<String, Boolean> broken = new HashMap<>();
