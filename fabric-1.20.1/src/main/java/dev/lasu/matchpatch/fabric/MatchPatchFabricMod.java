@@ -62,6 +62,18 @@ public final class MatchPatchFabricMod implements ModInitializer {
                 .executes(context -> open(context.getSource()))
                 .then(Commands.literal("open").executes(context -> open(context.getSource())))
                 .then(Commands.literal("status").executes(context -> status(context.getSource())))
+                .then(Commands.literal("report").executes(context -> audit(context.getSource(), "report")))
+                .then(Commands.literal("baseline").executes(context -> audit(context.getSource(), "baseline")))
+                .then(Commands.literal("compare").executes(context -> audit(context.getSource(), "compare")))
+                .then(Commands.literal("ignore")
+                        .then(Commands.argument("value", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+                                .executes(context -> audit(context.getSource(), "ignore " + context.getArgument("value", String.class)))))
+                .then(Commands.literal("unignore")
+                        .then(Commands.argument("value", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+                                .executes(context -> audit(context.getSource(), "unignore " + context.getArgument("value", String.class)))))
+                .then(Commands.literal("target").executes(context -> audit(context.getSource(), "target"))
+                        .then(Commands.argument("value", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+                                .executes(context -> audit(context.getSource(), "target " + context.getArgument("value", String.class)))))
                 .then(Commands.literal("undo").executes(context -> change(context.getSource(), ActionType.UNDO)))
                 .then(Commands.literal("undo-config").executes(context -> change(context.getSource(), ActionType.UNDO_COMPANION_CONFIG)))
                 .then(Commands.literal("reset").executes(context -> change(context.getSource(), ActionType.RESET))));
@@ -85,6 +97,15 @@ public final class MatchPatchFabricMod implements ModInitializer {
             return unavailable(source);
         }
         session.open(player);
+        return 1;
+    }
+
+    private static int audit(CommandSourceStack source, String input) {
+        var session = FabricServerSession.current(source.getServer());
+        if (session == null) {
+            return unavailable(source);
+        }
+        session.audit(source, input);
         return 1;
     }
 

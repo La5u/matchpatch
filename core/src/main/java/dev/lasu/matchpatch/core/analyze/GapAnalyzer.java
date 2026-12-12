@@ -15,6 +15,10 @@ import java.util.Map;
 
 public final class GapAnalyzer {
     public static AuditReport analyze(RegistrySnapshot snapshot) {
+        return analyze(snapshot, Set.of());
+    }
+
+    public static AuditReport analyze(RegistrySnapshot snapshot, Set<String> ignored) {
         TagIndex index = new TagIndex(snapshot);
         var untagged = UntaggedLookalikeDetector.detect(snapshot, index);
         var groups = DuplicateNameDetector.detect(snapshot, index, true);
@@ -23,6 +27,15 @@ public final class GapAnalyzer {
         var collisions = RecipeCollisionDetector.detect(snapshot, index);
         hardcoded = withoutPlanClashes(snapshot, hardcoded, groups, collisions);
         var brokenTags = BrokenTagDetector.detect(snapshot, index);
+        // Suppression is presentation-only. Never hide conflicts from the safety checks above.
+        if (!ignored.isEmpty()) {
+            untagged = untagged.stream().filter(f -> !ignored.contains(f.id())).toList();
+            duplicates = duplicates.stream().filter(f -> !ignored.contains(f.id())).toList();
+            hardcoded = hardcoded.stream().filter(f -> !ignored.contains(f.id())
+                    && (f.duplicateGroupId() == null || !ignored.contains(f.duplicateGroupId()))).toList();
+            collisions = collisions.stream().filter(f -> !ignored.contains(f.id())).toList();
+            brokenTags = brokenTags.stream().filter(f -> !ignored.contains(f.id())).toList();
+        }
         var wood = WoodMatrixDetector.detect(snapshot, index);
 
         int woodGaps = 0;

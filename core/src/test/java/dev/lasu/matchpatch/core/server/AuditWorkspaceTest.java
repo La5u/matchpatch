@@ -1,0 +1,83 @@
+package dev.lasu.matchpatch.core.server;
+
+import dev.lasu.matchpatch.core.draft.DraftState;
+import dev.lasu.matchpatch.core.draft.DraftStore;
+import dev.lasu.matchpatch.core.model.*;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class AuditWorkspaceTest {
+    @TempDir Path game;
+
+    private RegistrySnapshot pack(String version, List<String> members, boolean recipe) {
+        var soup = new RecipeInfo("a:soup", "a", "a:custom", "a:soup", 1,
+                List.of(new IngredientRef("tag", "a:missing", 1)), null);
+        return new RegistrySnapshot("1.20.1", "forge", "forge", "today",
+                List.of(new ModInfo("a", "A", version)), List.of(), Map.of("a:fruit", members),
+                recipe ? List.of(soup) : List.of());
+    }
+
+    private PersistentPackApplier applier(AuditWorkspace workspace, RegistrySnapshot snapshot) throws Exception {
+        return new PersistentPackApplier(game, workspace.directory().getParent().resolve("datapacks"),
+                snapshot, ignored -> snapshot);
+    }
+
+    @Test void worldLocalDraftAndExactSuppressionSurviveReopen() throws Exception {
+        var a = new AuditWorkspace(game.resolve("A"));
+        var b = new AuditWorkspace(game.resolve("B"));
+        var live = pack("1", List.of(), true);
+        var app = applier(a, live);
+        DraftStore.saveDraft(a.directory(), new DraftState(null, null, null, "datapack", 3));
+        assertTrue(DraftStore.loadDraft(b.directory()).isEmpty());
+        String id = "empty_tag:a:missing";
+        a.command("report", app);
+        assertTrue(Files.readString(a.directory().resolve("report.md")).contains(id));
+        assertThrows(IllegalArgumentException.class, () -> a.command("ignore a:missing", app));
+        a.command("ignore " + id, app);
+        var reopened = new AuditWorkspace(game.resolve("A"));
+        assertTrue(DraftStore.loadDraft(reopened.directory()).isPresent());
+        assertEquals(0, reopened.analyze(live).summary().brokenTagCount());
+        assertEquals(1, b.analyze(live).summary().brokenTagCount());
+        reopened.command("unignore " + id, app);
+        assertEquals(1, reopened.analyze(live).summary().brokenTagCount());
+    }
+
+    @Test void compareKeepsBaselineAndIgnoresTagOrder() throws Exception {
+        var a = new AuditWorkspace(game.resolve("A"));
+        var app = applier(a, pack("1", List.of("a:a", "a:b"), true));
+        assertThrows(IllegalArgumentException.class, () -> a.command("compare", app));
+        a.command("baseline", app);
+        byte[] before = Files.readAllBytes(a.directory().resolve("baseline.json"));
+        app.refreshSnapshot(pack("1", List.of("a:b", "a:a"), true));
+        assertTrue(a.command("compare", app).startsWith("0 differences"));
+        app.refreshSnapshot(pack("2", List.of("a:b"), false));
+        a.command("compare", app);
+        String diff = Files.readString(a.directory().resolve("comparison.md"));
+        assertTrue(diff.contains("1 → 2"));
+        assertTrue(diff.contains("recipe a:soup` — Removed"));
+        assertTrue(diff.contains("tag a:fruit` — Changed"));
+        assertTrue(diff.contains("finding empty_tag:a:missing` — Removed"));
+        assertArrayEquals(before, Files.readAllBytes(a.directory().resolve("baseline.json")));
+    }
+
+    @Test void selectionMustBeAvailableAndDoesNotApplyAnything() throws Exception {
+        var a = new AuditWorkspace(game.resolve("A"));
+        var live = pack("1", List.of(), false);
+        var app = applier(a, live);
+        assertThrows(IllegalArgumentException.class, () -> a.command("target config/paxi/datapacks", app));
+        Files.createDirectories(game.resolve("config/paxi/datapacks"));
+        a.command("target config/paxi/datapacks", app);
+        assertEquals("config/paxi/datapacks", a.target(app.state(live)));
+        assertNull(app.state(live).plan());
+        assertEquals("world", new AuditWorkspace(game.resolve("A")).target(app.state(live)));
+        a.command("target world", app);
+        assertEquals("world", a.target(app.state(live)));
+    }
+}

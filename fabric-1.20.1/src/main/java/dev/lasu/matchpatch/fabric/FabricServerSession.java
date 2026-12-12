@@ -1,8 +1,9 @@
 package dev.lasu.matchpatch.fabric;
 
+import dev.lasu.matchpatch.core.server.AuditWorkspace;
+import net.minecraft.world.level.storage.LevelResource;
 import com.mojang.logging.LogUtils;
 import dev.lasu.matchpatch.core.analyze.AuditReport;
-import dev.lasu.matchpatch.core.analyze.GapAnalyzer;
 import dev.lasu.matchpatch.core.analyze.PlanCollisionChecker;
 import dev.lasu.matchpatch.core.analyze.RecipeCollisionFinding;
 import dev.lasu.matchpatch.core.analyze.Summary;
@@ -64,6 +65,7 @@ final class FabricServerSession {
     private static Map<String, Optional<byte[]>> loadedCompanions;
 
     private final MinecraftServer server;
+    private final AuditWorkspace workspace;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "Match & Patch");
         thread.setDaemon(true);
@@ -87,6 +89,7 @@ final class FabricServerSession {
 
     private FabricServerSession(MinecraftServer server) {
         this.server = server;
+        this.workspace = new AuditWorkspace(server.getWorldPath(LevelResource.ROOT));
     }
 
     static void start(MinecraftServer server) {
@@ -146,12 +149,20 @@ final class FabricServerSession {
     void status(CommandSourceStack source) {
         if (source.getEntity() == null) {
             // RCON only returns output that is sent before the command ends.
-            source.sendSuccess(() -> summary(GapAnalyzer.analyze(FabricRegistryScanner.extract(server)).summary()), false);
+            source.sendSuccess(() -> summary(workspace.analyze(FabricRegistryScanner.extract(server)).summary()), false);
             return;
         }
         run(source, () -> {
             scan();
             Component text = summary(report.summary());
+            server.execute(() -> source.sendSuccess(() -> text, false));
+        });
+    }
+
+    void audit(CommandSourceStack source, String input) {
+        run(source, () -> {
+            scan();
+            Component text = Component.literal(workspace.command(input, applier));
             server.execute(() -> source.sendSuccess(() -> text, false));
         });
     }
@@ -265,7 +276,7 @@ final class FabricServerSession {
 
     private void use(RegistrySnapshot live) {
         snapshot = live;
-        report = GapAnalyzer.analyze(live);
+        report = workspace.analyze(live);
     }
 
     private static Path stateDir() {
@@ -284,7 +295,7 @@ final class FabricServerSession {
         DraftState draft = null;
         String warning = null;
         try {
-            draft = DraftStore.loadDraft(stateDir()).orElse(null);
+            draft = DraftStore.loadDraft(workspace.directory()).orElse(null);
             if (draft != null) {
                 validate(draft.plan());
             }
@@ -321,19 +332,12 @@ final class FabricServerSession {
                 report.untaggedLookalikes(), report.hardcodedRecipes(), report.duplicateGroups(), report.woodMatrix(),
                 report.recipeCollisions(), report.brokenTags(), List.copyOf(warnings));
         ApplyState state = applier.state(snapshot);
-        String targetId = datapackTarget(state);
+        String targetId = workspace.target(state);
         String target = state.availableTargets().stream().filter(option -> option.id().equals(targetId))
                 .map(option -> option.label() + " (" + option.path() + ")").findFirst().orElse(targetId);
         String format = draft != null ? draft.format() : state.format() != null ? state.format() : "datapack";
         return new OpenUiPayload(shown, state, draft, everyCompat, almostUnified, loaded("kubejs"), target, format,
                 UiSyncPayload.buildRecipeGrids(applier.exportSnapshot(snapshot), report, state.plan()), hasCompanionBackup());
-    }
-
-    /** Keeps using the place that the last datapack was written to. */
-    private static String datapackTarget(ApplyState state) {
-        boolean reuse = "datapack".equals(state.format())
-                && state.availableTargets().stream().anyMatch(target -> target.id().equals(state.activeTarget()));
-        return reuse ? state.activeTarget() : "world";
     }
 
     private ActionResponse process(ActionRequest request) throws IOException {
@@ -343,11 +347,11 @@ final class FabricServerSession {
         return switch (request.type()) {
             case APPLY, CONFIRM_APPLY -> apply(request);
             case SAVE_DRAFT -> {
-                DraftStore.saveDraft(stateDir(), draft(request));
+                DraftStore.saveDraft(workspace.directory(), draft(request));
                 yield new ActionResponse(true, "Draft saved.", false, null);
             }
             case CLEAR_DRAFT -> {
-                DraftStore.clearDraft(stateDir());
+                DraftStore.clearDraft(workspace.directory());
                 yield refreshed("Draft cleared.", false);
             }
             case UNDO -> {
@@ -405,9 +409,9 @@ final class FabricServerSession {
                 return new ActionResponse(true, (describeCollisions(collisions)
                         + " Review before choosing Apply anyway.").strip(), false, null, true);
             }
-            DraftStore.saveDraft(stateDir(), requested);
+            DraftStore.saveDraft(workspace.directory(), requested);
             ApplyResult result = "kubejs".equals(requested.format()) ? applier.apply("kubejs", plan)
-                    : applier.apply("datapack", datapackTarget(state), plan);
+                    : applier.apply("datapack", workspace.target(state), plan);
             if (result.unchanged()) {
                 // The applier skipped the write and the reload, so the undo step still points at the real previous fix.
                 message = companions ? "" : result.message() + " ";
@@ -426,7 +430,7 @@ final class FabricServerSession {
             // Return the request as the draft so that the unsaved companion edits stay staged.
             return new ActionResponse(false, message, restart, payload(requested, null));
         }
-        DraftStore.clearDraft(stateDir());
+        DraftStore.clearDraft(workspace.directory());
         return refreshed(message, restart);
     }
 
@@ -438,10 +442,10 @@ final class FabricServerSession {
             return new ActionResponse(false, message.isEmpty() ? "No companion settings are staged." : message,
                     !written.saved().isEmpty(), null);
         }
-        var saved = DraftStore.loadDraft(stateDir());
+        var saved = DraftStore.loadDraft(workspace.directory());
         if (saved.isPresent()) {
             DraftState old = saved.get();
-            DraftStore.saveDraft(stateDir(), new DraftState(old.plan(),
+            DraftStore.saveDraft(workspace.directory(), new DraftState(old.plan(),
                     requested.everyCompatEdits().isEmpty() ? old.everyCompatEdits() : null,
                     requested.almostUnifiedEdits().isEmpty() ? old.almostUnifiedEdits() : null,
                     old.format(), old.savedAtEpochMs()));
@@ -536,7 +540,7 @@ final class FabricServerSession {
         }
         DraftState project = DraftStore.importProject(file);
         validate(project.plan());
-        DraftStore.saveDraft(stateDir(), project);
+        DraftStore.saveDraft(workspace.directory(), project);
         return refreshed("Imported " + name + " as the current draft.", false);
     }
 
