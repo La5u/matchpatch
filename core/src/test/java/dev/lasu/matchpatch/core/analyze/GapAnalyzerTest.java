@@ -17,6 +17,26 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class GapAnalyzerTest {
     @Test
+    void fabricConditionsKeepDuplicateAndVanillaSuggestionsReviewOnly() {
+        var items = List.of(item("radio:copper_wire", "Copper Wire", false),
+                item("other:copper_wire", "Copper Wire", false),
+                food("bountifulfares:elderberries", "Elderberries", 3),
+                food("minecraft:sweet_berries", "Sweet Berries", 2),
+                item("radio:snack", "Snack", false));
+        var recipe = new RecipeInfo("radio:snack", "radio", "minecraft:crafting_shapeless", "radio:snack", 1,
+                List.of(new IngredientRef("item", "radio:copper_wire", 1),
+                        new IngredientRef("item", "minecraft:sweet_berries", 1)), """
+                {"fabric:load_conditions":[{"condition":"radio:items_enabled"}],
+                 "type":"minecraft:crafting_shapeless","ingredients":[{"item":"radio:copper_wire"},
+                 {"item":"minecraft:sweet_berries"}],"result":{"item":"radio:snack"}}
+                """);
+        var live = new RegistrySnapshot("1.20.1", "fabric", "c", "", List.of(), items, Map.of(), List.of(recipe));
+        var findings = GapAnalyzer.analyze(live).hardcodedRecipes();
+        assertEquals(2, findings.size());
+        assertTrue(findings.stream().allMatch(f -> !f.rewritable() && f.reason().contains("load conditions")));
+    }
+
+    @Test
     void addingOneNuggetMustNotMakeTwoCopperChainsCraftFromTheSameGrid() {
         var items = List.of(item("clutter:copper_nugget", "Copper Nugget", false, "c:copper_nuggets"),
                 item("minecraft:copper_nugget", "Copper Nugget", false, "c:nuggets/copper"),

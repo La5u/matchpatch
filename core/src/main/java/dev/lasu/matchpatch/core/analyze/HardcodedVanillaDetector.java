@@ -76,6 +76,10 @@ public final class HardcodedVanillaDetector {
             List<String> fixedItems = noSource(recipe.rawJson()) ? reported
                     : reported.stream().filter(item -> inSource(recipe.rawJson(), item)).toList();
             List<JsonElement> slots = fixedItems.isEmpty() ? List.of() : inputSlots(recipe.rawJson());
+            // Fabric may reevaluate pack conditions differently on /reload (e.g. Simple Radio).
+            // Preserve the finding and source for inspection, but don't promise a stable rewrite.
+            boolean conditional = "fabric".equals(snapshot.loader()) && recipe.rawJson() != null
+                    && recipe.rawJson().contains("\"fabric:load_conditions\"");
             for (String ingredient : fixedItems) {
                 DuplicateGroup group = duplicateByItem.get(ingredient);
                 if (group != null) {
@@ -85,8 +89,9 @@ public final class HardcodedVanillaDetector {
                         findings.add(new HardcodedRecipeFinding("hardcoded:" + recipe.id() + ":" + ingredient,
                                 recipe.id(), recipe.modId(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
                                 ingredient, group.suggestedTag(), group.normalizedName(), 0.92,
-                                "Recipe hardcodes " + ingredient + " from a cross-mod duplicate group",
-                                recipe.rewritable(), group.id()));
+                                "Recipe hardcodes " + ingredient + " from a cross-mod duplicate group"
+                                        + conditionNote(conditional),
+                                recipe.rewritable() && !conditional, group.id()));
                     }
                     continue;
                 }
@@ -129,7 +134,7 @@ public final class HardcodedVanillaDetector {
                 if (!alternatives.isEmpty() && !unsafeTags.contains(tag)
                         && !alreadyAcceptsAlternatives(slots, ingredient, tag,
                                 alternatives, index)) {
-                    findings.add(finding(tag, recipe, ingredient, category, alternatives.size()));
+                    findings.add(finding(tag, recipe, ingredient, category, alternatives.size(), conditional));
                 }
             }
         }
@@ -387,14 +392,18 @@ public final class HardcodedVanillaDetector {
         return item.startsWith("minecraft:") && rawJson.contains('"' + item.substring("minecraft:".length()) + '"');
     }
 
+    private static String conditionNote(boolean conditional) {
+        return conditional ? ". Review only because Fabric load conditions may change on reload." : "";
+    }
+
     private static HardcodedRecipeFinding finding(String tag, RecipeInfo recipe,
-            String ingredient, IngredientCategory category, int alternatives) {
+            String ingredient, IngredientCategory category, int alternatives, boolean conditional) {
         return new HardcodedRecipeFinding("hardcoded:" + recipe.id() + ":" + ingredient,
                 recipe.id(), recipe.modId(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
                 ingredient, tag, category.id(), 0.92,
                 "Recipe hardcodes vanilla item " + ingredient + " while " + alternatives + " modded "
                         + (alternatives == 1 ? "item belongs" : "items belong")
-                        + " to " + category.id(), recipe.rewritable(), null);
+                        + " to " + category.id() + conditionNote(conditional), recipe.rewritable() && !conditional, null);
     }
 
     private static Map<String, IngredientCategory> vanillaIngredients() {
