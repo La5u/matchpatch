@@ -29,6 +29,30 @@ class AuditWorkspaceTest {
                 snapshot, ignored -> snapshot);
     }
 
+    @Test void diagnosticsUseTheSavedDraftWithoutApplyingOrReloading() throws Exception {
+        var ws = new AuditWorkspace(game.resolve("A"));
+        var live = pack("1", List.of(), true);
+        var app = new PersistentPackApplier(game, game.resolve("A/datapacks"), live, path -> {
+            throw new AssertionError("Unexpected reload");
+        });
+        assertThrows(IllegalArgumentException.class, () -> ws.command("simulate", app));
+        var plan = new dev.lasu.matchpatch.core.export.PatchPlan("1.20.1", "forge", "test",
+                List.of(), List.of(), List.of(), List.of("a:soup"));
+        DraftStore.saveDraft(ws.directory(), new DraftState(plan, null, null, "datapack", 5));
+        ws.command("simulate", app);
+        assertTrue(Files.readString(ws.directory().resolve("simulation.md")).contains("a:soup"));
+        ws.command("trace a:soup", app);
+        ws.command("matrix", app);
+        ws.command("sources", app);
+        assertThrows(IllegalArgumentException.class, () -> ws.command("matrix a", app));
+        for (String file : List.of("trace.md", "matrix.md", "sources.md")) {
+            assertTrue(Files.size(ws.directory().resolve(file)) > 0);
+        }
+        assertEquals(plan, DraftStore.loadDraft(ws.directory()).orElseThrow().plan());
+        assertNull(app.state(live).plan());
+        assertFalse(Files.exists(game.resolve("A/datapacks")));
+    }
+
     @Test void worldLocalDraftAndExactSuppressionSurviveReopen() throws Exception {
         var a = new AuditWorkspace(game.resolve("A"));
         var b = new AuditWorkspace(game.resolve("B"));

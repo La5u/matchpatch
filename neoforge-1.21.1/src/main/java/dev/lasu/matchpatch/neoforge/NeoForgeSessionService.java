@@ -320,7 +320,9 @@ public final class NeoForgeSessionService {
         String format = draft != null && draft.format() != null ? draft.format()
                 : applyState.format() != null ? applyState.format() : "datapack";
         return new OpenUiPayload(report, applyState, draft, everyCompat, almostUnified, loaded("kubejs"), target, format,
-                UiSyncPayload.buildRecipeGrids(applier.exportSnapshot(snapshot), report, applyState.plan()), hasCompanionBackup());
+                UiSyncPayload.buildRecipeGrids(applier.exportSnapshot(snapshot), report, applyState.plan()), hasCompanionBackup(),
+                UiSyncPayload.Diagnostics.gather(snapshot, applyState, stateDir().getParent(),
+                        server.submit(() -> NeoForgeRegistryExtractor.overrides(server)).join()));
     }
 
     private ActionResponse process(ActionRequest request) throws Exception {

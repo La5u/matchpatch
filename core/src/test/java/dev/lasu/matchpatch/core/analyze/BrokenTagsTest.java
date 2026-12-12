@@ -23,6 +23,14 @@ class BrokenTagsTest {
             "c:ours", List.of("{\"values\":[\"missing:thing\"]}",
                     "{\"replace\":true,\"" + BrokenTags.MARKER + "\":true,\"values\":[]}"));
 
+    @Test void inspectNestedTagDeclarationsRespectsReplacement() {
+        var nested = new java.util.HashMap<String, java.util.List<String>>();
+        BrokenTags.find(java.util.Map.of("a:wood", java.util.List.of(
+                "{\"values\":[\"#a:removed\"]}",
+                "{\"replace\":true,\"values\":[\"#b:planks\",\"b:oak\"]}")), java.util.Set.of("b:oak"), nested);
+        assertEquals(java.util.List.of("#b:planks"), nested.get("a:wood"));
+    }
+
     @Test
     void findsTagsBrokenDirectlyOrThroughNestedTags() {
         var broken = BrokenTags.find(FILES, Set.of("minecraft:egg", "butchery:salt"));

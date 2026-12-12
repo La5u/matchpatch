@@ -337,7 +337,9 @@ final class FabricServerSession {
                 .map(option -> option.label() + " (" + option.path() + ")").findFirst().orElse(targetId);
         String format = draft != null ? draft.format() : state.format() != null ? state.format() : "datapack";
         return new OpenUiPayload(shown, state, draft, everyCompat, almostUnified, loaded("kubejs"), target, format,
-                UiSyncPayload.buildRecipeGrids(applier.exportSnapshot(snapshot), report, state.plan()), hasCompanionBackup());
+                UiSyncPayload.buildRecipeGrids(applier.exportSnapshot(snapshot), report, state.plan()), hasCompanionBackup(),
+                UiSyncPayload.Diagnostics.gather(snapshot, state, stateDir().getParent(),
+                        server.submit(() -> FabricRegistryScanner.overrides(server)).join()));
     }
 
     private ActionResponse process(ActionRequest request) throws IOException {

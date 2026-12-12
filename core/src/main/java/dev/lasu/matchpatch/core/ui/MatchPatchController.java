@@ -53,7 +53,7 @@ public final class MatchPatchController {
     private static final Set<String> COOKING_TYPES =
             Set.of("smelting", "smoking", "blasting", "campfire_cooking");
 
-    private enum Tab { ITEMS, RECIPES, CONFLICTS, WOOD, DRAFT }
+    private enum Tab { ITEMS, RECIPES, CONFLICTS, WOOD, DIAGNOSE, DRAFT }
 
     /** An untagged item or a broken tag. The values are empty when there is no known fix. */
     private record TagRow(String id, String icon, String title, String confidence, String reason,
@@ -90,6 +90,12 @@ public final class MatchPatchController {
     private final ScrollList<DuplicateGroup.Item> groupList = new ScrollList<>(ROW);
     private final ScrollList<WoodMatrix.WoodSet> woodList = new ScrollList<>(18);
     private final ScrollList<EntryRow> entryList = new ScrollList<>(14);
+    private DiagnosticIndex diagnostics;
+    private DiagnosticIndex.Row inspected;
+    private DiagnosticIndex.Kind diagnosticKind;
+    private final ScrollList<DiagnosticIndex.Row> diagnosticsList = new ScrollList<>(ROW);
+    private final ScrollList<String> evidenceList = new ScrollList<>(12);
+    private Widget inspectAction;
     private boolean reviewing;
     private StagedChanges.Review review;
     private final ScrollList<StagedChanges.Change> reviewList = new ScrollList<>(34);
@@ -152,6 +158,8 @@ public final class MatchPatchController {
 
     private void use(OpenUiPayload next) {
         payload = next;
+        diagnostics = null;
+        inspected = null;
         loadEntries();
         grids.clear();
         next.recipeGrids().forEach(grid -> grids.put(grid.recipeId(), grid));
@@ -286,6 +294,7 @@ public final class MatchPatchController {
         serverButtons.clear();
         tabButtons.clear();
         selectAll = null;
+        inspectAction = null;
         formatButton = null;
         decrement = null;
         increment = null;
@@ -308,6 +317,18 @@ public final class MatchPatchController {
             initDraft();
         } else if (editingSlot == null) {
             initSearch();
+        }
+        if (tab == Tab.DIAGNOSE) {
+            if (diagnostics == null) diagnostics = new DiagnosticIndex(payload, host);
+            button("diagnose.kind", diagnosticKind == null ? "All" : titleCase(diagnosticKind.name().toLowerCase(Locale.ROOT)),
+                    left + mainWidth() - 64, top - 1, 64, () -> {
+                var kinds = DiagnosticIndex.Kind.values();
+                int index = diagnosticKind == null ? 0 : diagnosticKind.ordinal() + 1;
+                diagnosticKind = index == kinds.length ? null : kinds[index];
+                diagnosticsList.scrollTo(0);
+                rebuildWidgets();
+            });
+            inspectAction = button("diagnose.action", "", sideX, top - 1, sideWidth, this::diagnosticAction);
         }
         if (tab == Tab.RECIPES) initRecipeControls();
         if (tab == Tab.CONFLICTS) initConflictControls();
@@ -349,7 +370,7 @@ public final class MatchPatchController {
     }
 
     private void initSearch() {
-        int searchWidth = tab == Tab.WOOD ? mainWidth() : Math.min(220, contentWidth - 90);
+        int searchWidth = tab == Tab.DIAGNOSE ? mainWidth() - 68 : tab == Tab.WOOD ? mainWidth() : Math.min(220, contentWidth - 90);
         host.addTextBox("search", left + 1, top + 1, searchWidth - 2, 14, "Search...",
                 searches.getOrDefault(tab, ""), text -> {
                     searches.put(tab, text);
@@ -408,6 +429,8 @@ public final class MatchPatchController {
         int listTop = top + 19;
         int listHeight = bottom - listTop;
         int mainWidth = mainWidth();
+        diagnosticsList.bounds(left, listTop, mainWidth, listHeight);
+        evidenceList.bounds(sideX, listTop, sideWidth, listHeight);
         itemList.bounds(left, listTop, contentWidth, listHeight);
         recipeList.bounds(left, listTop, mainWidth, listHeight);
         pickerList.bounds(sideX, listTop + 59, sideWidth, listHeight - 59);
@@ -423,6 +446,7 @@ public final class MatchPatchController {
 
     private List<ScrollList<?>> activeLists() {
         return switch (tab) {
+            case DIAGNOSE -> List.of(diagnosticsList, evidenceList);
             case ITEMS -> List.of(itemList);
             case RECIPES -> editingSlot == null ? List.of(recipeList) : List.of(recipeList, pickerList);
             case CONFLICTS -> selectedConflict instanceof GroupRow ? List.of(conflictList, groupList) : List.of(conflictList);
@@ -510,7 +534,56 @@ public final class MatchPatchController {
                         .filter(wood -> matches(wood.name(), wood.woodId()))
                         .sorted(Comparator.comparing(WoodMatrix.WoodSet::name, String.CASE_INSENSITIVE_ORDER)).toList());
             }
+            case DIAGNOSE -> {
+                var rows = diagnostics.search(searches.getOrDefault(tab, ""), diagnosticKind);
+                diagnosticsList.rows(rows);
+                inspect(rows.contains(inspected) ? inspected : rows.isEmpty() ? null : rows.get(0));
+            }
             case DRAFT -> { }
+        }
+    }
+
+    private void inspect(DiagnosticIndex.Row row) {
+        inspected = row;
+        var lines = row == null ? List.of("Search a recipe ID, item or #tag.", "Cycle All to filter by category.",
+                "Use /mp matrix or /mp sources for pack reports.") : diagnostics.details(row);
+        evidenceList.rows(lines.stream().flatMap(line -> wrap(line, evidenceList.rowWidth() - 8).stream()).toList());
+        evidenceList.scrollTo(0);
+    }
+
+    private boolean canOpenRecipe() {
+        return inspected != null && (inspected.kind() == DiagnosticIndex.Kind.RECIPE
+                || inspected.kind() == DiagnosticIndex.Kind.PACK) && grids.containsKey(inspected.id());
+    }
+
+    private void diagnosticAction() {
+        if (pending != null) return;
+        var bridge = diagnostics.bridge(inspected);
+        if (bridge != null) {
+            var values = List.of(bridge.suggestedBridgeTag());
+            edit(() -> staged.setTag(bridge.tag(), values, !staged.hasTag(bridge.tag(), values)));
+        } else if (canOpenRecipe()) {
+            searches.put(Tab.RECIPES, inspected.id());
+            tab = Tab.RECIPES;
+            selectedRecipe = null;
+            recipeList.scrollTo(0);
+            rebuildWidgets();
+        }
+    }
+
+    private void renderDiagnostics(int mouseX, int mouseY) {
+        diagnosticsList.render(host, mouseX, mouseY, (row, x, y, w, hovered) -> {
+            if (row.equals(inspected)) host.fill(x, y, x + w, y + ROW, 0x503B8391);
+            text(row.id(), x + 4, y + 2, w - 8, WHITE);
+            text(row.kind() + "  " + row.hint(), x + 4, y + 12, w - 8, AQUA);
+            if (hovered) hoverText = tooltipLines(row.id(), row.hint());
+        });
+        empty(diagnosticsList, diagnosticKind == DiagnosticIndex.Kind.LOG ? "No recognized clues." : "No entries.");
+        evidenceList.render(host, mouseX, mouseY, (line, x, y, w, hovered) ->
+                text(line, x + 4, y + 2, w - 8, line.startsWith("No registered") ? AMBER : WHITE));
+        if (inside(mouseX, mouseY, left + mainWidth() - 64, top - 1, 64, 18)) {
+            hoverText = tooltipLines("Cycle recipes, tags, items, pack layers and loading clues.",
+                    "Save a draft and run /mp simulate to check its effects.");
         }
     }
 
@@ -596,6 +669,13 @@ public final class MatchPatchController {
             default -> true;
         }));
         label(serverButtons.get(ActionType.APPLY), confirmApply ? "Apply anyway" : "Apply");
+        if (inspectAction != null) {
+            var bridge = diagnostics.bridge(inspected);
+            boolean added = bridge != null && staged.hasTag(bridge.tag(), List.of(bridge.suggestedBridgeTag()));
+            label(inspectAction, bridge != null ? (added ? "Unstage bridge" : "Stage bridge")
+                    : canOpenRecipe() ? "Open recipe" : "Evidence");
+            active(inspectAction, pending == null && (bridge != null || canOpenRecipe()));
+        }
         if (selectAll != null) {
             boolean any = tab == Tab.ITEMS ? itemList.rows().stream().anyMatch(this::fixable)
                     : recipeList.rows().stream().map(RecipeRow::finding).anyMatch(this::fixable);
@@ -664,6 +744,13 @@ public final class MatchPatchController {
             case RECIPES -> clickRecipes(mouseX, mouseY);
             case CONFLICTS -> clickConflicts(mouseX, mouseY);
             case WOOD -> clickWood(mouseX, mouseY);
+            case DIAGNOSE -> {
+                var row = diagnosticsList.rowAt(mouseX, mouseY);
+                if (row != null) {
+                    inspect(row);
+                    updateButtons();
+                }
+            }
             case DRAFT -> {
                 if (reviewing) return true;
                 var entry = stagedList.rowAt(mouseX, mouseY);
@@ -778,9 +865,15 @@ public final class MatchPatchController {
             case RECIPES -> renderRecipes(mouseX, mouseY);
             case CONFLICTS -> renderConflicts(mouseX, mouseY);
             case WOOD -> renderWood(mouseX, mouseY);
+            case DIAGNOSE -> renderDiagnostics(mouseX, mouseY);
             case DRAFT -> renderDraft(mouseX, mouseY);
         }
         renderStatus(mouseX, mouseY);
+        if (tabButtons.get(Tab.DIAGNOSE).hovered(mouseX, mouseY)) {
+            hoverText = tooltipLines("Inspect live ingredients, pack layers and load errors.",
+                    "/mp trace <item> follows dependencies. /mp matrix compares mods.",
+                    "Save your draft and run /mp simulate to check recipe impacts.");
+        }
         if (tabButtons.get(Tab.DRAFT).hovered(mouseX, mouseY)) {
             hoverText = tooltipLines("Review staged changes before applying.", "/mp report saves a compatibility report.",
                     "Run /mp baseline before updating a pack and /mp compare afterward.");

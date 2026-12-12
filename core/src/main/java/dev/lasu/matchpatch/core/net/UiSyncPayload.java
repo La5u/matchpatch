@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 import dev.lasu.matchpatch.core.analyze.AuditReport;
+import dev.lasu.matchpatch.core.analyze.LoadDiagnostics;
 import dev.lasu.matchpatch.core.analyze.RecipeConditions;
 import dev.lasu.matchpatch.core.config.AlmostUnifiedEdits;
 import dev.lasu.matchpatch.core.config.AlmostUnifiedState;
@@ -69,10 +70,39 @@ public final class UiSyncPayload {
         }
     }
 
+    /** Supplemental evidence only. Ordinary grids may show the original recipe for editing. */
+    public record Diagnostics(Map<String, List<String>> overrides, Map<String, List<String>> nestedTags,
+                              Map<String, List<String>> brokenTags, List<String> skippedRecipes,
+                              List<String> messages, Map<String, RecipeGridInfo> liveEdits) {
+        public static final Diagnostics EMPTY = new Diagnostics(Map.of(), Map.of(), Map.of(), List.of(), List.of(), Map.of());
+
+        public static Diagnostics gather(RegistrySnapshot live, ApplyState state, java.nio.file.Path game,
+                                         Map<String, List<String>> overrides) {
+            var changed = new LinkedHashSet<String>();
+            var grids = new HashMap<String, RecipeGridInfo>();
+            if (state.plan() != null) {
+                state.plan().recipeRewrites().forEach(r -> changed.add(r.recipeId()));
+                var conditions = new RecipeConditions(live);
+                live.recipes().stream().filter(r -> changed.contains(r.id()))
+                        .forEach(r -> grids.put(r.id(), recipeGrid(r, null, conditions)));
+            }
+            return new Diagnostics(overrides, live.nestedTags(), live.brokenTags(), live.skippedRecipes(),
+                    LoadDiagnostics.inspect(game), grids);
+        }
+    }
+
     public record OpenUiPayload(AuditReport report, ApplyState applyState, DraftState draft,
                                 EveryCompatState everyCompat, AlmostUnifiedState almostUnified,
                                 boolean kubeJsInstalled, String targetDescription, String packFormat,
-                                List<RecipeGridInfo> recipeGrids, boolean canUndoCompanionConfig) {
+                                List<RecipeGridInfo> recipeGrids, boolean canUndoCompanionConfig, Diagnostics diagnostics) {
+        public OpenUiPayload(AuditReport report, ApplyState applyState, DraftState draft,
+                             EveryCompatState everyCompat, AlmostUnifiedState almostUnified,
+                             boolean kubeJsInstalled, String targetDescription, String packFormat,
+                             List<RecipeGridInfo> recipeGrids, boolean canUndoCompanionConfig) {
+            this(report, applyState, draft, everyCompat, almostUnified, kubeJsInstalled, targetDescription,
+                    packFormat, recipeGrids, canUndoCompanionConfig, Diagnostics.EMPTY);
+        }
+
         public OpenUiPayload(AuditReport report, ApplyState applyState, DraftState draft,
                              EveryCompatState everyCompat, AlmostUnifiedState almostUnified,
                              boolean kubeJsInstalled, String targetDescription, String packFormat,
@@ -82,6 +112,7 @@ public final class UiSyncPayload {
         }
 
         public OpenUiPayload {
+            if (diagnostics == null) diagnostics = Diagnostics.EMPTY;
             recipeGrids = recipeGrids == null ? List.of() : List.copyOf(recipeGrids);
         }
     }

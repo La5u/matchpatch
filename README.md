@@ -26,6 +26,30 @@ Drop the JAR for your loader and Minecraft version into `mods/`:
 
 Run `/matchpatch` (or `/mp`, requires operator level 2) in singleplayer or multiplayer to open the native in-game workbench.
 
+## Diagnosing compatibility issues
+
+Open **Diagnose** in `/mp`. Type an item ID, recipe ID or `#tag`. Click **All** to cycle between recipes, tags, items, pack layers and loading clues. Scroll the right panel for the evidence behind the selected entry.
+
+- **Recipe** shows the result, overlapping recipes and visible slot alternatives. An empty tag only blocks a slot when no other displayed alternative resolves. **Open recipe** takes you to the editor.
+- **Tag** lists resolved members, declared child tags and grids using the tag. Where an equivalent tag is available, **Stage bridge** adds it to the draft for review. Click again to unstage.
+- **Item** lists fixed recipes producing the item and grids consuming it directly. Loot, trades, machines and scripts may provide other sources.
+- **Pack** shows recipe JSON layers in ascending priority. The final layer has the highest file priority. Conditions and scripts can still change the live result.
+- **Log** shows skipped recipes and recognized errors from the server's latest log and most recent crash report. The scanner reads up to 256 KiB from the end of the log and the beginning of the crash report. It sends operators short summaries and recognized identifiers. A historical clue can be stale. Missing clues do not guarantee a healthy pack.
+
+### Operator reports
+
+Commands write Markdown in the world's `.matchpatch/` directory on the server. Each command replaces its previous report. They do not change game data.
+
+| Example | Report | What to look for |
+| --- | --- | --- |
+| `/mp trace minecraft:crafting_table` | `trace.md` | Routes to an item, alternate inputs and dependency cycles. Also accepts a tag such as `#minecraft:planks`. |
+| `/mp sources` | `sources.md` | Consumed inputs without a visible recipe source, and empty tags. Check non-recipe sources before adding a fix. |
+| `/mp matrix` | `matrix.md` | Direct item references, duplicate candidates and recipe collisions grouped by namespace pair. |
+| `/mp matrix minecraft create` | `matrix.md` | Evidence for one pair. This replaces the full matrix report. |
+| `/mp simulate` | `simulation.md` | Predicted recipe collisions, tag size changes, missing inputs, downstream recipes and possible loss of the last fixed recipe for an item. |
+
+For a dry run, stage changes and press **Save** before using `/mp simulate`. It reads the saved recipe and tag plan, excluding unsaved edits and companion configs. The simulation starts with scanned tags and original recipes where available. It cannot fully predict tag removals from a previous patch, runtime scripts or custom machine rules. Check the post-apply verification before distributing a pack.
+
 ## Reviewing fixes
 
 Open **Draft → Review** to compare the applied plan with staged changes. The count separates directly edited recipes from other visible recipe grids using changed tags. Hidden inputs and indirect tag links can affect additional recipes. Hover an item or recipe suggestion to see the detector's reasoning. Confidence is a heuristic score, not a measured probability.

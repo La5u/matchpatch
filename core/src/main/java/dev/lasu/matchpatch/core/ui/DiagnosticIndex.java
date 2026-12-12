@@ -1,0 +1,176 @@
+package dev.lasu.matchpatch.core.ui;
+
+import dev.lasu.matchpatch.core.analyze.BrokenTagFinding;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.OpenUiPayload;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.RecipeGridInfo;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+
+/** Index live evidence once per screen payload. No issue here authorizes changing a recipe. */
+final class DiagnosticIndex {
+    enum Kind { RECIPE, TAG, ITEM, PACK, LOG }
+    record Row(Kind kind, String id, String hint) {}
+    private final OpenUiPayload payload;
+    private final UiHost host;
+    private final Map<String, RecipeGridInfo> recipes = new LinkedHashMap<>();
+    private final Map<String, List<String>> uses = new HashMap<>();
+    private final Map<String, List<String>> makers = new HashMap<>();
+    private final Map<String, BrokenTagFinding> findings = new HashMap<>();
+    private final Map<String, List<String>> collisions = new HashMap<>();
+    private final Set<String> tags = new TreeSet<>();
+    private final Set<String> items;
+    private final List<Row> rows = new ArrayList<>();
+
+    DiagnosticIndex(OpenUiPayload payload, UiHost host) {
+        this.payload = payload;
+        this.host = host;
+        items = new HashSet<>(host.allItemIds());
+        var evidence = payload.diagnostics();
+        tags.addAll(host.allTagIds());
+        tags.addAll(evidence.nestedTags().keySet());
+        tags.addAll(evidence.brokenTags().keySet());
+        payload.report().brokenTags().forEach(f -> {
+            String tag = StagedChanges.plainTag(f.tag());
+            findings.put(tag, f);
+            tags.add(tag);
+        });
+        payload.report().recipeCollisions().forEach(c -> {
+            collisions.computeIfAbsent(c.recipeA(), k -> new ArrayList<>()).add(c.recipeB());
+            collisions.computeIfAbsent(c.recipeB(), k -> new ArrayList<>()).add(c.recipeA());
+        });
+        Set<String> removed = payload.applyState().plan() == null ? Set.of()
+                : new HashSet<>(payload.applyState().plan().recipeRemovals());
+        for (var original : payload.recipeGrids()) {
+            String id = original.recipeId();
+            if (removed.contains(id)) continue;
+            var grid = evidence.liveEdits().getOrDefault(id, original);
+            recipes.put(id, grid);
+            String output = grid.outputItemId();
+            if (output != null) makers.computeIfAbsent(output, k -> new ArrayList<>()).add(id);
+            var seen = new HashSet<String>();
+            for (var slot : grid.slots3x3()) for (String value : slot) {
+                if (value.startsWith("#")) tags.add(value.substring(1));
+                if (seen.add(value)) uses.computeIfAbsent(value, k -> new ArrayList<>()).add(id);
+            }
+        }
+        for (String tag : tags) {
+            var finding = findings.get(tag);
+            if (finding != null || evidence.brokenTags().containsKey(tag)) {
+                rows.add(new Row(Kind.TAG, "#" + tag, finding == null ? "Broken references" : finding.issueKind()));
+            }
+        }
+        for (String line : evidence.messages()) rows.add(new Row(Kind.LOG, line, "Load evidence"));
+        for (String id : evidence.skippedRecipes()) rows.add(new Row(Kind.LOG, id, "Scanner skipped recipe"));
+        evidence.overrides().forEach((id, stack) -> rows.add(new Row(Kind.PACK, id, stack.size() + " pack layers")));
+        recipes.forEach((id, grid) -> rows.add(new Row(Kind.RECIPE, id,
+                grid.outputItemId() == null ? "Dynamic output" : grid.outputItemId())));
+        for (String tag : tags) {
+            if (!findings.containsKey(tag) && !evidence.brokenTags().containsKey(tag)) {
+                rows.add(new Row(Kind.TAG, "#" + tag, "Item tag"));
+            }
+        }
+        for (String id : new TreeSet<>(items)) rows.add(new Row(Kind.ITEM, id,
+                makers.getOrDefault(id, List.of()).size() + " producing recipes"));
+    }
+
+    List<Row> search(String query, Kind filter) {
+        String q = query.strip().toLowerCase(Locale.ROOT);
+        if (filter == null && q.isEmpty()) return rows;
+        var matches = new ArrayList<Row>();
+        for (Row row : rows) {
+            if (filter != null && row.kind() != filter) continue;
+            if (q.isEmpty() || row.id().toLowerCase(Locale.ROOT).contains(q)
+                    || row.hint().toLowerCase(Locale.ROOT).contains(q)) matches.add(row);
+        }
+        if (!q.isEmpty()) matches.sort(Comparator.comparingInt(r -> r.id().equals(q) || r.id().equals("#" + q) ? 0 : 1));
+        return matches;
+    }
+
+    BrokenTagFinding bridge(Row row) {
+        if (row == null || row.kind() != Kind.TAG) return null;
+        var f = findings.get(row.id().substring(1));
+        return f == null || f.suggestedBridgeTag() == null ? null : f;
+    }
+
+    List<String> details(Row row) {
+        var lines = new ArrayList<String>();
+        String id = row.id();
+        lines.add(id);
+        switch (row.kind()) {
+            case RECIPE, PACK -> {
+                var stack = payload.diagnostics().overrides().get(id);
+                if (stack != null) {
+                    lines.add("Resource order, low to high");
+                    for (int i = 0; i < stack.size(); i++) lines.add((i + 1) + ". " + stack.get(i));
+                    lines.add("Scripts and conditions can change the live result.");
+                }
+                var grid = recipes.get(id);
+                if (grid == null) {
+                    lines.add("No live grid. Check conditions, removals and logs.");
+                    break;
+                }
+                lines.add(grid.recipeType());
+                lines.add(grid.outputItemId() == null ? "Dynamic or unknown result"
+                        : "Makes " + grid.outputCount() + " x " + grid.outputItemId());
+                for (String other : collisions.getOrDefault(id, List.of())) lines.add("Overlaps " + other);
+                int inputs = 0;
+                for (int i = 0; i < grid.slots3x3().size(); i++) {
+                    var slot = grid.slots3x3().get(i);
+                    if (slot.isEmpty()) continue;
+                    inputs++;
+                    boolean available = false;
+                    var alternatives = new ArrayList<String>();
+                    for (String entry : slot) {
+                        if (entry.startsWith("#")) {
+                            int count = host.tagItemIds(entry.substring(1)).size();
+                            alternatives.add(entry + " (" + count + " items)");
+                            available |= count > 0;
+                        } else {
+                            alternatives.add(entry);
+                            available |= items.contains(entry);
+                        }
+                    }
+                    lines.add("Slot " + (i + 1) + " • " + String.join(" or ", alternatives));
+                    if (!available) lines.add("No registered match for slot " + (i + 1) + ". Inspect its inputs.");
+                }
+                if (inputs == 0) lines.add("No visible inputs. This may be a special recipe.");
+                lines.add("Grid evidence only. Machine rules and hidden inputs may differ.");
+            }
+            case TAG -> {
+                String tag = id.substring(1);
+                var members = host.tagItemIds(tag);
+                lines.add(members.size() + " resolved items");
+                var f = findings.get(tag);
+                if (f != null) lines.add(f.reason());
+                if (bridge(row) != null) lines.add("Suggested bridge " + f.suggestedBridgeTag() + " (" + f.bridgeMemberCount() + " items)");
+                for (String child : payload.diagnostics().nestedTags().getOrDefault(tag, List.of())) lines.add("Declared " + child);
+                for (String ref : payload.diagnostics().brokenTags().getOrDefault(tag, List.of())) {
+                    if (ref.startsWith("#") ? !tags.contains(ref.substring(1)) : !items.contains(ref)) lines.add("Check reference " + ref);
+                }
+                lines.add(uses.getOrDefault(id, List.of()).size() + " grids refer to this tag");
+                lines.addAll(members);
+                lines.addAll(uses.getOrDefault(id, List.of()));
+            }
+            case ITEM -> {
+                lines.add("/mp trace " + id);
+                if (!makers.containsKey(id)) lines.add("No fixed recipe output. Check loot, mining, trades and machines.");
+                for (String producer : makers.getOrDefault(id, List.of())) lines.add("Made by " + producer);
+                for (String consumer : uses.getOrDefault(id, List.of())) lines.add("Direct input of " + consumer);
+            }
+            case LOG -> {
+                lines.add(row.hint());
+                lines.add("Check the original server log. A past error may already be resolved.");
+            }
+        }
+        return lines;
+    }
+}

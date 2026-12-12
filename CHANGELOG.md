@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added a searchable Diagnose tab for ingredient checks, nested tags, recipe pack order, scanner gaps and local loader errors.
+- Added dependency traces, missing source reports, namespace comparisons and saved-draft simulation.
+
 - Added Draft review, recipe impact counts, confidence explanations, world-specific drafts and persistent ignore rules.
 - Added operator commands for Markdown reports, pack update comparisons and datapack destination selection.
 - Verified shapeless rewrites against original ingredients and rejected conversions with extra inputs.

@@ -5,6 +5,8 @@ import com.google.gson.GsonBuilder;
 import dev.lasu.matchpatch.core.analyze.AuditReport;
 import dev.lasu.matchpatch.core.analyze.DuplicateGroup;
 import dev.lasu.matchpatch.core.analyze.GapAnalyzer;
+import dev.lasu.matchpatch.core.analyze.PackDiagnostics;
+import dev.lasu.matchpatch.core.draft.DraftStore;
 import dev.lasu.matchpatch.core.export.DatapackExporter;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 
@@ -73,6 +75,26 @@ public final class AuditWorkspace {
         var state = applier.state(live);
         String[] parts = input.strip().split("\\s+", 2);
         String arg = parts.length == 2 ? parts[1] : "";
+        switch (parts[0]) {
+            case "trace" -> { return write("trace.md", PackDiagnostics.trace(live, arg)); }
+            case "matrix" -> {
+                if (arg.isBlank()) return write("matrix.md", PackDiagnostics.matrix(live));
+                var mods = arg.split("\\s+");
+                if (mods.length != 2) throw new IllegalArgumentException("Expected /mp matrix <mod> <mod>");
+                return write("matrix.md", PackDiagnostics.matrix(live, mods[0], mods[1]));
+            }
+            case "sources" -> { return write("sources.md", PackDiagnostics.sources(live)); }
+            case "simulate" -> {
+                var draft = DraftStore.loadDraft(directory).orElseThrow(() ->
+                        new IllegalArgumentException("Save a draft in /mp before simulating."));
+                var plan = draft.plan();
+                if (plan == null) throw new IllegalArgumentException("No recipe or tag plan saved in this draft.");
+                if (!live.mcVersion().equals(plan.mcVersion()) || !live.loader().equals(plan.loader())) {
+                    throw new IllegalArgumentException("Saved draft is for another loader or Minecraft version.");
+                }
+                return write("simulation.md", PackDiagnostics.simulate(applier.exportSnapshot(live), plan));
+            }
+        }
         if ("target".equals(parts[0])) {
             if (!arg.isEmpty()) {
                 if (state.availableTargets().stream().noneMatch(t -> t.id().equals(arg))) {

@@ -70,6 +70,49 @@ class MatchPatchControllerTest {
         controller.init(432, 270);
     }
 
+    @Test void diagnoseShowsLiveInputsAndOpensEditorWithoutStaging() {
+        host.press("tab.diagnose");
+        host.textBoxes.get("search").accept(RECIPE);
+        controller.render(55, 55);
+        host.assertButtonLabelsFit();
+        assertTrue(host.text.contains("Makes 2 x test:chair"));
+        assertTrue(host.text.contains("Overlaps test:stool"));
+        host.press("diagnose.action");
+        assertEquals(RECIPE, controller.selectedRecipeId());
+        assertEquals(0, controller.stagedCount());
+        assertNull(host.request);
+    }
+
+    @Test void diagnosedTagBridgeIsAnExplicitReversibleDraftChange() {
+        var broken = new dev.lasu.matchpatch.core.analyze.BrokenTagFinding("split_namespace:test:wood",
+                "test:wood", "split_namespace", 1, List.of(RECIPE), "#" + TAG, 1, "Missing bridge");
+        var old = payload.report();
+        var report = new AuditReport(old.mcVersion(), old.loader(), old.tagNamespace(), old.summary(),
+                old.untaggedLookalikes(), old.hardcodedRecipes(), old.duplicateGroups(), old.woodMatrix(),
+                old.recipeCollisions(), List.of(broken), old.warnings());
+        var evidence = new dev.lasu.matchpatch.core.net.UiSyncPayload.Diagnostics(
+                Map.of(RECIPE, List.of("base", "override")), Map.of("test:wood", List.of("#test:child")),
+                Map.of("test:wood", List.of("a:missing")), List.of(), List.of("Past crash · clue"), Map.of());
+        var next = new OpenUiPayload(report, payload.applyState(), null, payload.everyCompat(), payload.almostUnified(),
+                true, "World", "datapack", payload.recipeGrids(), false, evidence);
+        controller = new MatchPatchController(host, next);
+        controller.init(432, 270);
+        host.press("tab.diagnose");
+        host.textBoxes.get("search").accept("#test:wood");
+        controller.render(0, 0);
+        assertTrue(host.text.contains("Declared #test:child"));
+        host.press("diagnose.action");
+        assertEquals(1, controller.stagedCount());
+        assertNull(host.request);
+        host.press("diagnose.action");
+        assertEquals(0, controller.stagedCount());
+        var index = new DiagnosticIndex(next, host);
+        var detail = index.details(index.search(RECIPE, DiagnosticIndex.Kind.PACK).get(0));
+        assertTrue(detail.indexOf("1. base") >= 0);
+        assertTrue(detail.indexOf("2. override") > detail.indexOf("1. base"));
+        assertEquals(1, index.search("clue", DiagnosticIndex.Kind.LOG).size());
+    }
+
     @Test
     void findingsShowDetectorConfidenceAndReason() {
         controller.render(55, 55);
@@ -180,7 +223,7 @@ class MatchPatchControllerTest {
 
     @Test
     void allTabsRenderAndNativeButtonsFitAtMinimumSize() {
-        for (String tab : List.of("items", "recipes", "conflicts", "wood", "draft")) {
+        for (String tab : List.of("items", "recipes", "conflicts", "wood", "diagnose", "draft")) {
             host.press("tab." + tab);
             controller.render(20, 54);
             host.assertButtonLabelsFit();
@@ -276,7 +319,7 @@ class MatchPatchControllerTest {
     @Test
     void multiResolutionScissorAndZeroHotLookup() {
         int[][] sizes = {{320, 240}, {427, 240}, {432, 270}, {640, 360}, {960, 540}};
-        String[] tabs = {"tab.items", "tab.recipes", "tab.conflicts", "tab.wood", "tab.draft"};
+        String[] tabs = {"tab.items", "tab.recipes", "tab.conflicts", "tab.wood", "tab.diagnose", "tab.draft"};
         for (int[] size : sizes) {
             int w = size[0], h = size[1];
             controller.init(w, h);

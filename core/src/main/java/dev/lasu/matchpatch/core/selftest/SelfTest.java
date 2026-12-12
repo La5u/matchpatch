@@ -37,7 +37,7 @@ public final class SelfTest {
     private static final Gson JSON = new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
     private static final Gson COMPACT = new GsonBuilder().disableHtmlEscaping().create();
     private static final int[][] SIZES = {{432, 270}, {640, 360}, {960, 540}};
-    private static final String[] TABS = {"items", "recipes", "conflicts", "wood", "draft"};
+    private static final String[] TABS = {"items", "recipes", "conflicts", "wood", "diagnose", "draft"};
 
     /** What the loader provides. Calls come from a worker thread, never the server thread. */
     public interface Server {
