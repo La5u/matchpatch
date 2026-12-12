@@ -10,6 +10,7 @@ import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionRequest;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionType;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.OpenUiPayload;
+import dev.lasu.matchpatch.core.net.UiSyncPayload.RecipeGridInfo;
 import dev.lasu.matchpatch.core.server.PersistentPackApplier;
 
 import java.util.ArrayList;
@@ -321,6 +322,159 @@ final class StagedChanges {
 
     int total() {
         return tagCount() + rewriteCount() + removalCount() + conversionCount() + everyCompatCount() + almostUnifiedCount();
+    }
+
+    record Change(String label, String before, String after) {}
+    record Review(List<Change> changes, int directRecipes, int tagRecipes) {}
+
+    /** Compare the two plans, including fixes dropped from the draft and automatically staged duplicate tags. */
+    Review review(Map<String, RecipeGridInfo> grids) {
+        var before = new StagedChanges();
+        before.loadPlan(payload.applyState().plan());
+        var after = new StagedChanges();
+        after.loadPlan(plan());
+        var changes = new ArrayList<Change>();
+        var changedTags = new LinkedHashSet<String>();
+        for (String tag : union(before.tags.keySet(), after.tags.keySet())) {
+            var oldItems = before.tags.getOrDefault(tag, Set.of());
+            var newItems = after.tags.getOrDefault(tag, Set.of());
+            for (String item : union(oldItems, newItems)) {
+                if (oldItems.contains(item) == newItems.contains(item)) continue;
+                changedTags.add("#" + tag);
+                changes.add(new Change("#" + tag + " / " + item,
+                        oldItems.contains(item) ? "Added by patch" : "No patch",
+                        newItems.contains(item) ? "Added by patch" : "No patch"));
+            }
+        }
+
+        var oldRecipes = before.recipeEdits(grids);
+        var newRecipes = after.recipeEdits(grids);
+        var direct = new LinkedHashSet<String>();
+        for (String id : union(oldRecipes.keySet(), newRecipes.keySet())) {
+            var oldEdits = oldRecipes.getOrDefault(id, Map.of());
+            var newEdits = newRecipes.getOrDefault(id, Map.of());
+            if (oldEdits.equals(newEdits) && before.isRemoved(id) == after.isRemoved(id)) continue;
+            int start = changes.size();
+            if (before.isRemoved(id) != after.isRemoved(id)) {
+                direct.add(id);
+                changes.add(new Change(id, before.isRemoved(id) ? "Disabled" : "Enabled",
+                        after.isRemoved(id) ? "Disabled" : "Enabled"));
+                if (after.isRemoved(id)) continue;
+            }
+            for (String field : union(oldEdits.keySet(), newEdits.keySet())) {
+                Edit oldEdit = oldEdits.get(field);
+                Edit newEdit = newEdits.get(field);
+                String from = oldEdit == null ? newEdit.original() : oldEdit.value();
+                String to = newEdit == null ? oldEdit.original() : newEdit.value();
+                if (!from.equals(to)) changes.add(new Change(id + " / " + field, from, to));
+            }
+            if (changes.size() > start) direct.add(id);
+        }
+        int tagRecipes = 0;
+        if (!changedTags.isEmpty()) {
+            for (var grid : grids.values()) {
+                // A direct edit already counts once, even when several changed tags occur in the same grid.
+                if (!direct.contains(grid.recipeId()) && !after.isRemoved(grid.recipeId())
+                        && after.referencesTag(grid, changedTags, newRecipes.containsKey(grid.recipeId()))) tagRecipes++;
+            }
+        }
+        reviewToggles(changes, "Wood", woodTypes, payload.everyCompat().woodTypes());
+        reviewToggles(changes, "Blocks", entries, payload.everyCompat().entries());
+        var au = payload.almostUnified();
+        reviewList(changes, "Mod priority", au.modPriorities(), modPriorities);
+        reviewList(changes, "Ignored tags", au.ignoredTags(), ignoredTags);
+        if (payload.applyState().format() != null && !format.equals(payload.applyState().format())) {
+            changes.add(new Change("Format", payload.applyState().format(), format));
+        }
+        return new Review(List.copyOf(changes), direct.size(), tagRecipes);
+    }
+
+    private static <T> Set<T> union(Collection<T> left, Collection<T> right) {
+        var result = new LinkedHashSet<>(left);
+        result.addAll(right);
+        return result;
+    }
+
+    private record Edit(String original, String value) {}
+
+    private Map<String, Map<String, Edit>> recipeEdits(Map<String, RecipeGridInfo> grids) {
+        var result = new LinkedHashMap<String, Map<String, Edit>>();
+        removals.forEach(id -> result.put(id, new LinkedHashMap<>()));
+        for (var rewrite : rewrites.values()) {
+            String id = rewrite.recipeId();
+            if (isRemoved(id)) continue;
+            var fields = result.computeIfAbsent(id, key -> new LinkedHashMap<>());
+            var grid = grids.get(id);
+            // Show effective slot values for the same source grid on both sides. A slot edit wins over a
+            // recipe-wide replacement. Preserve selectors outside the 3x3 preview for machine recipes.
+            if (rewrite.hasInput() && (grid == null || (rewrite.slotIndex() == null
+                    && grid.slots3x3().stream().noneMatch(slot -> slot.contains(rewrite.fromItem()))))) {
+                String original = rewrite.fromItem() == null || rewrite.fromItem().isBlank() ? "Empty" : rewrite.fromItem();
+                String field = rewrite.slotIndex() == null ? "Input " + original : "Slot " + (rewrite.slotIndex() + 1);
+                fields.put(field, new Edit(original, rewrite.replacement()));
+            }
+            if (rewrite.outputCountOverride() != null) {
+                fields.put("Output", new Edit(grid == null ? "Original" : "x" + grid.outputCount(),
+                        "x" + rewrite.outputCountOverride()));
+            }
+        }
+        result.forEach((id, fields) -> {
+            var grid = grids.get(id);
+            if (grid == null || isRemoved(id)) return;
+            for (int i = 0; i < grid.slots3x3().size(); i++) {
+                List<String> original = grid.slots3x3().get(i);
+                List<String> edited = editedSlot(grid, i);
+                if (!edited.equals(original)) {
+                    fields.put("Slot " + (i + 1), new Edit(original.isEmpty() ? "Empty" : String.join(" or ", original),
+                            String.join(" or ", edited)));
+                }
+            }
+        });
+        for (var conversion : conversions) {
+            result.computeIfAbsent(conversion.id(), key -> new LinkedHashMap<>()).put("Conversion",
+                    new Edit("No conversion", conversion.inputItem() + " -> " + conversion.outputItem()
+                            + " x" + conversion.outputCount()));
+        }
+        return result;
+    }
+
+    private List<String> editedSlot(RecipeGridInfo grid, int slot) {
+        String exact = slotReplacement(grid.recipeId(), slot);
+        if (exact != null) return List.of(exact);
+        var original = grid.slots3x3().get(slot);
+        if (original.isEmpty() || rewrites.isEmpty()) return original;
+        var result = new LinkedHashSet<String>();
+        for (String input : original) {
+            String target = replacement(grid.recipeId(), input);
+            result.add(target == null ? input : target);
+        }
+        return List.copyOf(result);
+    }
+
+    private boolean referencesTag(RecipeGridInfo grid, Set<String> changedTags, boolean edited) {
+        for (int i = 0; i < grid.slots3x3().size(); i++) {
+            var slot = edited ? editedSlot(grid, i) : grid.slots3x3().get(i);
+            for (String input : slot) {
+                if (changedTags.contains(input)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static void reviewToggles(List<Change> changes, String kind, Map<String, Map<String, Boolean>> edits,
+                                      Map<String, Map<String, Boolean>> saved) {
+        edits.forEach((mod, toggles) -> toggles.forEach((name, enabled) -> {
+            boolean current = saved.getOrDefault(mod, Map.of()).getOrDefault(name, true);
+            if (current != enabled) changes.add(new Change(kind + " " + mod + ":" + name,
+                    current ? "Enabled" : "Disabled", enabled ? "Enabled" : "Disabled"));
+        }));
+    }
+
+    private static void reviewList(List<Change> changes, String label, List<String> current, List<String> edited) {
+        if (edited != null && !edited.equals(current)) {
+            changes.add(new Change(label, current.isEmpty() ? "None" : String.join(", ", current),
+                    edited.isEmpty() ? "None" : String.join(", ", edited)));
+        }
     }
 
     List<Entry> entries() {
