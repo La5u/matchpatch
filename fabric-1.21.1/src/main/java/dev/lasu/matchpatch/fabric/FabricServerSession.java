@@ -37,7 +37,6 @@ import org.slf4j.Logger;
 
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -368,7 +367,7 @@ public final class FabricServerSession {
     }
 
     private static boolean hasCompanionBackup() {
-        return Files.isDirectory(stateDir().resolve(CompanionConfigBackup.DIR), LinkOption.NOFOLLOW_LINKS);
+        return CompanionConfigBackup.available(stateDir());
     }
 
     /** Finishes an undo or reset. {@code done} and {@code result} are null when only companion configs had changes. */
@@ -523,14 +522,12 @@ public final class FabricServerSession {
                 throw new IllegalArgumentException("Run game once to generate almostunified/unification/materials.json");
             }
         }
-        CompanionConfigBackup.snapshotBeforeEdit(stateDir(), configDir(), true);
+        CompanionConfigBackup.apply(stateDir(), configDir(), true, ec, au);
         var message = new StringBuilder();
         if (!isEmpty(ec)) {
-            EveryCompatConfig.applyEdits(configDir(), ec);
             message.append("Updated Every Compat config. ");
         }
         if (!isEmpty(au)) {
-            AlmostUnifiedConfig.applyEdits(configDir(), au, true);
             message.append("Updated Almost Unified config. ");
         }
         return message.append(restartNote()).toString();
