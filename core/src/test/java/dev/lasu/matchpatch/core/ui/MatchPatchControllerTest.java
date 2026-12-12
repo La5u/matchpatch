@@ -9,6 +9,8 @@ import dev.lasu.matchpatch.core.analyze.UntaggedFinding;
 import dev.lasu.matchpatch.core.analyze.WoodMatrix;
 import dev.lasu.matchpatch.core.config.AlmostUnifiedState;
 import dev.lasu.matchpatch.core.config.EveryCompatState;
+import dev.lasu.matchpatch.core.draft.DraftState;
+import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionRequest;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionResponse;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionType;
@@ -37,6 +39,7 @@ class MatchPatchControllerTest {
 
     private final FakeUiHost host = new FakeUiHost();
     private MatchPatchController controller;
+    private OpenUiPayload payload;
 
     @BeforeEach
     void init() {
@@ -61,9 +64,118 @@ class MatchPatchControllerTest {
         var apply = new ApplyState(null, true, "world", "datapack", true, List.of());
         var compat = new EveryCompatState(true, true, null, Map.of("mcfur", Map.of("chair", true)));
         var au = new AlmostUnifiedState(true, true, null, null, null);
-        controller = new MatchPatchController(host, new OpenUiPayload(report, apply, null, compat, au,
-                true, "World", "datapack", List.of(grid), true));
+        payload = new OpenUiPayload(report, apply, null, compat, au,
+                true, "World", "datapack", List.of(grid), true);
+        controller = new MatchPatchController(host, payload);
         controller.init(432, 270);
+    }
+
+    @Test
+    void findingsShowDetectorConfidenceAndReason() {
+        controller.render(55, 55);
+        assertTrue(String.join(" ", host.tooltip).contains("100% confidence. This plank is missing its tag."));
+        assertTrue(host.text.contains("100%"));
+        assertTrue(host.tooltip.contains("/mp ignore tag"));
+        host.press("tab.recipes");
+        controller.render(55, 55);
+        assertTrue(String.join(" ", host.tooltip).contains("100% confidence. Uses a specific plank."));
+        assertTrue(host.tooltip.contains("/mp ignore fix"));
+        host.press("tab.conflicts");
+        controller.render(55, 55);
+        assertTrue(host.tooltip.contains("/mp ignore conflict"));
+        host.press("tab.draft");
+        controller.render(380, 15);
+        assertTrue(String.join(" ", host.tooltip).contains("/mp report"));
+        controller.render(300, 53);
+        assertTrue(String.join(" ", host.tooltip).contains("/mp target"));
+    }
+
+    @Test
+    void reviewIsReadOnlyAndCountsRecipesOnceAcrossTagSlotAndOutputChanges() {
+        host.press("selectShown");
+        host.press("tab.draft");
+        host.press("draft.review");
+        controller.render(70, 32);
+        assertTrue(host.text.contains("1 recipe"));
+        assertTrue(host.text.contains("0 direct, 1 via tags"));
+        assertTrue(host.text.contains("After: Added by patch"));
+        assertTrue(String.join(" ", host.tooltip).contains("reference changed tags"));
+        controller.mouseClicked(22, 56, 0);
+        assertEquals(1, controller.stagedCount());
+        assertNull(host.request);
+        host.press("tab.recipes");
+        host.press("selectShown");
+        host.press("output.plus");
+        host.press("tab.draft");
+        host.text.clear();
+        controller.render(0, 0);
+        assertTrue(host.text.contains("1 direct, 0 via tags"));
+        assertTrue(host.text.contains("Before: x2"));
+        assertTrue(host.text.contains("After: x3"));
+        assertTrue(host.text.contains("Before: " + OAK));
+        assertTrue(host.text.contains("After: #" + TAG));
+        host.press("draft.review");
+        controller.mouseClicked(22, 56, 0);
+        assertEquals(2, controller.stagedCount());
+        host.press("action.apply");
+        assertTrue(host.request.plan().tagAdditions().isEmpty());
+    }
+
+    @Test
+    void reviewComparesToActivePlanAndShowsRestoresAndSlotOverrides() {
+        var active = new PatchPlan("1.20.1", "forge", "test",
+                List.of(new PatchPlan.TagAddition(TAG, List.of(MODDED))),
+                List.of(new PatchPlan.RecipeRewrite(RECIPE, OAK, TAG, 4)),
+                List.of(new PatchPlan.CustomConversion("test:convert", OAK, MODDED, 2)), List.of("test:disabled"));
+        var apply = new ApplyState(active, true, "world", "datapack", true, List.of());
+        var grid = payload.recipeGrids().get(0);
+        var grids = Map.of(RECIPE, grid);
+        var staged = new StagedChanges();
+        staged.load(new OpenUiPayload(payload.report(), apply, null, payload.everyCompat(), payload.almostUnified(),
+                true, "World", "datapack", List.of(grid)));
+        assertTrue(staged.review(grids).changes().isEmpty());
+        staged.setSlot(RECIPE, 0, OAK, "item:" + MODDED);
+        var edited = staged.review(grids);
+        assertEquals(1, edited.directRecipes());
+        assertEquals(List.of(new StagedChanges.Change(RECIPE + " / Slot 1", "#" + TAG, MODDED)), edited.changes());
+        var empty = new PatchPlan("1.20.1", "forge", "test", List.of(), List.of(), List.of());
+        var draft = new DraftState(empty, null, null, "kubejs", 0);
+        staged.load(new OpenUiPayload(payload.report(), apply, draft, payload.everyCompat(), payload.almostUnified(),
+                true, "World", "kubejs", List.of(grid)));
+        staged.setWood("test", "fir", false);
+        var restored = staged.review(grids);
+        assertEquals(3, restored.directRecipes());
+        assertEquals(0, restored.tagRecipes());
+        assertTrue(restored.changes().contains(new StagedChanges.Change(RECIPE + " / Output", "x4", "x2")));
+        assertTrue(restored.changes().contains(new StagedChanges.Change("test:disabled", "Disabled", "Enabled")));
+        assertTrue(restored.changes().contains(new StagedChanges.Change("Format", "datapack", "kubejs")));
+        assertTrue(restored.changes().contains(new StagedChanges.Change("Wood test:fir", "Enabled", "Disabled")));
+        assertTrue(restored.changes().contains(new StagedChanges.Change("#" + TAG + " / " + MODDED, "Added by patch", "No patch")));
+        assertTrue(restored.changes().contains(new StagedChanges.Change("test:convert / Conversion",
+                OAK + " -> " + MODDED + " x2", "No conversion")));
+    }
+
+    @Test
+    void largeReviewDeduplicatesTagUsersAndExcludesDisabledRecipes() {
+        var grids = new HashMap<String, RecipeGridInfo>();
+        var slots = Collections.nCopies(9, List.of("#" + TAG));
+        for (int i = 0; i < 10_000; i++) {
+            String id = "test:recipe_" + i;
+            grids.put(id, new RecipeGridInfo(id, "minecraft:crafting_shaped", RECIPE, 1, slots, true));
+        }
+        var active = new PatchPlan("1.20.1", "forge", "test", List.of(), List.of(), List.of(),
+                List.of("test:recipe_0"));
+        var apply = new ApplyState(active, true, "world", "datapack", true, List.of());
+        var staged = new StagedChanges();
+        staged.load(new OpenUiPayload(payload.report(), apply, null, payload.everyCompat(), payload.almostUnified(),
+                true, "World", "datapack", List.of()));
+        staged.setTag(TAG, List.of(MODDED, "test:pine"), true);
+        staged.setRemoved("test:recipe_1", true);
+        staged.setOutputCount("test:recipe_2", 3);
+        var review = staged.review(grids);
+        assertEquals(2, review.directRecipes());
+        assertEquals(9_997, review.tagRecipes());
+        assertEquals(4, review.changes().size());
     }
 
     @Test
@@ -170,6 +282,7 @@ class MatchPatchControllerTest {
             controller.init(w, h);
             for (String tab : tabs) {
                 host.press(tab);
+                if (tab.equals("tab.draft")) host.press("draft.review");
                 controller.render(0, 0);
                 assertEquals(0, host.scissorDepth, "Unbalanced scissor on " + tab + " at " + w + "x" + h);
                 int lookupsBefore = host.registryLookups;
@@ -209,6 +322,7 @@ class MatchPatchControllerTest {
         final Map<String, Button> buttons = new HashMap<>();
         final Map<String, Consumer<String>> textBoxes = new HashMap<>();
         final Map<String, String> icons = new HashMap<>();
+        final List<String> text = new ArrayList<>();
         final List<String> fills = new ArrayList<>();
         List<String> tooltip = List.of();
         ActionRequest request;
@@ -233,7 +347,7 @@ class MatchPatchControllerTest {
         }
 
         @Override public void fill(int x1, int y1, int x2, int y2, int argb) { fills.add(x1 + "," + y1 + "," + argb); }
-        @Override public void drawString(String text, int x, int y, int argb, boolean shadow) {}
+        @Override public void drawString(String text, int x, int y, int argb, boolean shadow) { this.text.add(text); }
         @Override public int textWidth(String text) { return text.codePointCount(0, text.length()) * 6; }
         @Override public void renderItem(String itemId, int x, int y) { icons.put(x + "," + y, itemId); }
         @Override public void renderTooltip(List<String> lines, int mouseX, int mouseY) { tooltip = List.copyOf(lines); }
