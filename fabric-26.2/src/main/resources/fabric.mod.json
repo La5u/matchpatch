@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "matchpatch",
+  "version": "0.1.0-alpha.1",
+  "name": "Match & Patch",
+  "description": "Read-only live registry and recipe diagnostics for Minecraft 26.2 modpacks.",
+  "authors": ["La5u"],
+  "license": "MIT",
+  "icon": "assets/matchpatch/icon.png",
+  "contact": {
+    "homepage": "https://github.com/La5u/matchpatch",
+    "sources": "https://github.com/La5u/matchpatch",
+    "issues": "https://github.com/La5u/matchpatch/issues"
+  },
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.lasu.matchpatch.fabric.MatchPatchFabricMod"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "26.2",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

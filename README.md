@@ -1,12 +1,15 @@
 # Match & Patch
 
 A native in-game Minecraft modpack compatibility auditor & bulk-patching workbench for:
-- **Forge 1.20.1**
-- **NeoForge 1.21.1**
-- **Fabric 1.20.1**
-- **Fabric 1.21.1**
+- **Forge 1.20.1** *(full workbench)*
+- **NeoForge 1.21.1** *(full workbench)*
+- **Fabric 1.20.1** *(full workbench)*
+- **Fabric 1.21.1** *(full workbench)*
 
-Install the mod, run `/matchpatch` in-game, and review & fix cross-mod compatibility gaps directly inside Minecraft with real item icons, live crafting/furnace previews, `/reload`, Undo, and zero KubeJS/JSON hand-editing.
+Also available as a separate **command-only, read-only alpha**:
+- **Fabric 26.2** (`0.1.0-alpha.1`) — operator-only `/mp` / `/matchpatch` live registry and recipe diagnostics with **no graphical UI and no file/world writes yet**.
+
+On the 4 workbench targets (1.20.1 / 1.21.1), install the mod, run `/matchpatch` in-game, and review & fix cross-mod compatibility gaps directly inside Minecraft with real item icons, live crafting/furnace previews, `/reload`, Undo, and zero KubeJS/JSON hand-editing.
 
 ## What It Does
 
@@ -18,6 +21,8 @@ Install the mod, run `/matchpatch` in-game, and review & fix cross-mod compatibi
 
 ## In-Game Usage
 
+### Full workbench targets (1.20.1 / 1.21.1)
+
 Drop the JAR for your loader and Minecraft version into `mods/`:
 - **Forge 1.20.1:** `matchpatch-forge-1.20.1-0.1.0.jar`
 - **NeoForge 1.21.1:** `matchpatch-neoforge-1.21.1-0.1.0.jar`
@@ -25,6 +30,13 @@ Drop the JAR for your loader and Minecraft version into `mods/`:
 - **Fabric 1.21.1:** `matchpatch-fabric-1.21.1-0.1.0.jar` *(requires Fabric API)*
 
 Run `/matchpatch` (or `/mp`, requires operator level 2) in singleplayer or multiplayer to open the native in-game workbench.
+
+### Fabric 26.2 read-only alpha (command-only)
+
+- **JAR & exact version:** `matchpatch-fabric-26.2-0.1.0-alpha.1.jar` (`0.1.0-alpha.1`, for **Minecraft 26.2** only)
+- **Install:** Drop the JAR into `mods/` alongside **Java 25+**, **Fabric Loader `>=0.20.1`**, and **Fabric API** (built against `0.161.1+26.2`).
+- **Commands:** Requires operator level 2 (`LEVEL_GAMEMASTERS`). Run `/mp` (or `/matchpatch`) with `status` / `scan`, `diagnose <recipe|item|#tag>`, `trace <item|#tag>`, `sources`, `matrix [modA modB]`, or `conflicts [filter]`. Cached scans invalidate automatically after a successful `/reload`.
+- **Limitations:** Unlike the 4 workbench targets above, this alpha is **read-only and command-only** — there is no graphical UI, no datapack applier, no KubeJS export, no companion config editing, no undo/reset, and no disk writes (no `.matchpatch/` reports or drafts). Output is delivered in chat/console and capped in length to prevent oversized messages. Live recipes are inspected via `Recipe.CODEC` for fixed outputs only; dynamic/special recipes have no fixed output, unserializable custom recipes are skipped with warnings, and loot/trades/mining/scripts are not inferred. See [fabric-26.2/README.md](fabric-26.2/README.md) for details.
 
 ## Diagnosing compatibility issues
 
@@ -79,6 +91,7 @@ Drafts now live in each world's `.matchpatch/draft.json`. To recover an old inst
 - `neoforge-1.21.1/` — Thin NeoForge 1.21.1 adapter.
 - `fabric-1.20.1/` — Thin Fabric 1.20.1 adapter (Fabric Loom).
 - `fabric-1.21.1/` — Thin Fabric 1.21.1 adapter (Fabric Loom).
+- `fabric-26.2/` — Thin Fabric 26.2 command-only read-only alpha adapter (Fabric Loom, Java 25).
 
 ## Building from Source
 
@@ -91,19 +104,22 @@ gradle -p forge-1.20.1 build --no-daemon
 gradle -p neoforge-1.21.1 build --no-daemon
 gradle -p fabric-1.20.1 build --no-daemon
 gradle -p fabric-1.21.1 build --no-daemon
+
+# Build Fabric 26.2 read-only alpha JAR (requires Java 25 and Gradle 9.8.2)
+gradle -p fabric-26.2 build --no-daemon
 ```
 
 ## Offline replay
 
 After building core, run `tools/packtest/replay.sh before/snapshot.json after/snapshot.json` with JDK 17. Pass snapshots from the loader self-test in chronological order. The runner exercises the scanner, network codec, headless workbench, both exporters when edits are available, reports, comparisons and ignore rules in an isolated temporary world. Actual reload and restart checks require Minecraft.
 
-## Proposed 26.2 support
+## 26.2 support & roadmap
 
-**26.2 is a porting target. The current JARs do not support it.** Start with Fabric and a real modpack, then use the same test cases on NeoForge.
+**Fabric 26.2 has a command-only, read-only alpha (`0.1.0-alpha.1`).** Full in-game workbench UI, write actions, and NeoForge 26.2 are not available yet.
 
-1. Build a separate Fabric adapter using the [26.2 migration notes](https://fabricmc.net/2026/06/15/262.html). Test server scans, client sync and Diagnose in read-only mode. Check item icons and recipe grids on the default renderer and, where available, Vulkan.
-2. Share a version profile across recipe decoding, preview, simulation and export. [Minecraft 26.2 uses data pack version 107.1](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-2). Capture actual recipe and tag files from the test pack and compare simulated changes with what Minecraft loads.
-3. Enable datapack writes after a pack passes bulk selection, manual editing, reload, restart, undo and reset. Run a control reload without edits to identify recipes the pack drops on its own. Verify KubeJS and companion config formats separately before offering those actions.
+1. **Read-only Fabric diagnostics (current alpha, `0.1.0-alpha.1`)** — Separate `fabric-26.2/` adapter built on the [26.2 migration notes](https://fabricmc.net/2026/06/15/262.html) with live `Recipe.CODEC` scanning, operator diagnostic commands, and cache invalidation on datapack reload. Next: client sync, graphical workbench UI, and item/recipe rendering checks on the default renderer and, where available, Vulkan.
+2. **Shared version profile & live pack verification** — `core` includes a `26.2` version profile ([data pack version 107.1](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-2)) for recipe decoding and simulation. Next: capture actual recipe and tag files from a real 26.2 modpack and compare simulated changes with what Minecraft loads.
+3. **Write actions & NeoForge 26.2 (planned)** — Enable datapack writes only after a pack passes bulk selection, manual editing, reload, restart, undo and reset (including a control reload without edits to identify recipes the pack drops on its own). Port the verified test cases to NeoForge 26.2, and verify KubeJS and companion config formats separately before offering those actions.
 
 ## AI Disclosure
 

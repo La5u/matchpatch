@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added a read-only, command-only **Fabric 26.2** alpha (`fabric-26.2`, `0.1.0-alpha.1`, Java 25, Fabric Loader `>=0.20.1`, Fabric API) with operator-only `/mp` / `/matchpatch` diagnostics (`status`/`scan`, `diagnose`, `trace`, `sources`, `matrix`, `conflicts`), automatic cache invalidation on successful datapack reload, and chat-length capping (no GUI workbench or disk/datapack writes yet).
 - Added a searchable Diagnose tab for ingredient checks, nested tags, recipe pack order, scanner gaps and local loader errors.
 - Added dependency traces, missing source reports, namespace comparisons and saved-draft simulation.
 

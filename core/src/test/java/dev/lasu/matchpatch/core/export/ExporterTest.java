@@ -440,6 +440,66 @@ class ExporterTest {
         assertTrue(DatapackExporter.outputCountEditable("minecraft:blasting", "neoforge"));
     }
 
+    @Test
+    void exports26_2FabricDatapackWithMinMaxFormatStringIngredientsAndRejectsKubeJs() {
+        var shaped = recipe("example:chair", "minecraft:crafting_shaped", "example:chair", """
+                {"type":"minecraft:crafting_shaped","pattern":["PP"," P"],"key":{"P":"minecraft:oak_planks"},
+                 "result":{"id":"example:chair","count":1}}
+                """);
+        var transmute = recipe("example:dye_box", "minecraft:crafting_transmute", "example:red_box", """
+                {"type":"minecraft:crafting_transmute","input":"#minecraft:shulker_boxes","material":"minecraft:red_dye",
+                 "result":{"id":"example:red_box","count":1}}
+                """);
+        var modded = recipe("example:machine", "example:machine", "example:dust", """
+                {"type":"example:machine","ingredient":{"item":"minecraft:oak_planks","count":2},
+                 "result":{"id":"example:dust","count":1}}
+                """);
+        var snapshot = new RegistrySnapshot("26.2", "fabric", "c", "2026-12-13T00:00:00Z",
+                List.of(), List.of(), Map.of(), List.of(shaped, transmute, modded));
+        var plan = new PatchPlan("26.2", "fabric", "Match & Patch 26.2",
+                List.of(new PatchPlan.TagAddition("c:dyes/red", List.of("example:crimson_dye"))),
+                List.of(
+                        rewrite(shaped, "minecraft:oak_planks", "#minecraft:planks", 2),
+                        new PatchPlan.RecipeRewrite(shaped.id(), "minecraft:oak_planks", "item:example:fir_planks", null, 0),
+                        rewrite(transmute, "minecraft:red_dye", "#c:dyes/red", null),
+                        rewrite(modded, "minecraft:oak_planks", "#minecraft:planks", null)),
+                List.of(conversion()),
+                List.of("example:removed"));
+
+        var files = DatapackExporter.export(snapshot, plan);
+        JsonObject pack = object(files, "pack.mcmeta").getAsJsonObject("pack");
+        assertFalse(pack.has("pack_format"));
+        assertEquals(parse("[107, 1]"), pack.get("min_format"));
+        assertEquals(parse("[107, 1]"), pack.get("max_format"));
+        assertTrue(files.containsKey("data/c/tags/item/dyes/red.json"));
+        assertEquals(parse("""
+                {"type":"minecraft:crafting_shaped","pattern":["AP"," P"],
+                 "key":{"P":"#minecraft:planks","A":"example:fir_planks"},
+                 "result":{"id":"example:chair","count":2}}
+                """), object(files, "data/example/recipe/chair.json"));
+        assertEquals(parse("""
+                {"type":"minecraft:crafting_transmute","input":"#minecraft:shulker_boxes","material":"#c:dyes/red",
+                 "result":{"id":"example:red_box","count":1}}
+                """), object(files, "data/example/recipe/dye_box.json"));
+        assertEquals(parse("""
+                {"type":"example:machine","ingredient":{"count":2,"tag":"minecraft:planks"},
+                 "result":{"id":"example:dust","count":1}}
+                """), object(files, "data/example/recipe/machine.json"));
+        assertEquals(parse("""
+                {"type":"minecraft:crafting_shapeless","ingredients":["tide:trout"],
+                 "result":{"id":"farmersdelight:cod_slice","count":4}}
+                """), object(files, "data/matchpatch/recipe/conversions/trout.json"));
+        assertEquals(parse("""
+                {"fabric:load_conditions":[{"condition":"fabric:all_mods_loaded","values":["matchpatch_disabled_recipe"]}]}
+                """), object(files, "data/example/recipe/removed.json"));
+
+        assertThrows(IllegalArgumentException.class, () -> KubeJSExporter.export(snapshot, plan));
+        var nonFabric = new RegistrySnapshot("26.2", "neoforge", "c", "2026-12-13T00:00:00Z",
+                List.of(), List.of(), Map.of(), List.of());
+        var removalOnly = new PatchPlan("26.2", "neoforge", "test", List.of(), List.of(), List.of(), List.of("example:removed"));
+        assertThrows(IllegalArgumentException.class, () -> DatapackExporter.export(nonFabric, removalOnly));
+    }
+
     private static RegistrySnapshot snapshot(String version, RecipeInfo... recipes) {
         boolean modern = version.equals("1.21.1");
         return new RegistrySnapshot(version, modern ? "neoforge" : "forge", modern ? "c" : "forge",

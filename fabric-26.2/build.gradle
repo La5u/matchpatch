@@ -9,6 +9,33 @@ repositories {
     mavenCentral()
 }
 
+loom {
+    serverOnlyMinecraftJar()
+}
+
+if (gradle.startParameter.offline) {
+    def serverJar = new File(gradle.gradleUserHomeDir, 'caches/fabric-loom/26.2/minecraft-server.jar')
+    if (serverJar.isFile()) {
+        def offlineRepo = layout.buildDirectory.dir('offline-mc-libs').get().asFile
+        if (!offlineRepo.exists()) {
+            copy {
+                from(zipTree(serverJar)) {
+                    include 'META-INF/libraries/**'
+                    eachFile { f -> f.path = f.path.replaceFirst('^META-INF/libraries/', '') }
+                    includeEmptyDirs = false
+                }
+                into offlineRepo
+            }
+        }
+        repositories {
+            maven {
+                url = offlineRepo.toURI()
+                metadataSources { artifact() }
+            }
+        }
+    }
+}
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)

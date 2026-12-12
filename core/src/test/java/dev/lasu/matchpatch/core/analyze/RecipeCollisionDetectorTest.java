@@ -140,6 +140,42 @@ class RecipeCollisionDetectorTest {
         assertEquals("minecraft:oak_log", collisions.get(0).conflictingInput());
     }
 
+    @Test
+    void detects26_2StringIngredientCollisionsAcrossShapedShapelessAndCooking() {
+        var shapedA = new RecipeInfo("a:shaped", "a", "minecraft:crafting_shaped", "minecraft:stick", 1, List.of(), """
+                {"type":"minecraft:crafting_shaped","pattern":["AB"],"key":{"A":"oak_planks","B":"#minecraft:logs"},
+                 "result":{"id":"minecraft:stick"}}
+                """);
+        var shapedB = new RecipeInfo("b:shaped", "b", "minecraft:crafting_shaped", "minecraft:ladder", 1, List.of(), """
+                {"type":"minecraft:crafting_shaped","pattern":["XY"],"key":{"X":["minecraft:oak_log","minecraft:spruce_log"],"Y":"minecraft:oak_planks"},
+                 "result":{"id":"minecraft:ladder"}}
+                """);
+        var finding = onlyCollision(shapedA, shapedB);
+        assertEquals("minecraft:oak_planks, minecraft:oak_log", finding.conflictingInput());
+
+        var shapeless = new RecipeInfo("c:shapeless", "c", "minecraft:crafting_shapeless", "minecraft:chest", 1, List.of(), """
+                {"type":"minecraft:crafting_shapeless","ingredients":["#forge:logs","minecraft:oak_planks"],
+                 "result":{"id":"minecraft:chest"}}
+                """);
+        assertEquals(3, detect(shapedA, shapedB, shapeless).size());
+
+        var cookA = new RecipeInfo("a:cook", "a", "minecraft:smelting", "minecraft:charcoal", 1, List.of(), """
+                {"type":"minecraft:smelting","ingredient":"#minecraft:logs","result":{"id":"minecraft:charcoal"}}
+                """);
+        var cookB = new RecipeInfo("b:cook", "b", "minecraft:smelting", "minecraft:coal", 1, List.of(), """
+                {"type":"minecraft:smelting","ingredient":"oak_log","result":{"id":"minecraft:coal"}}
+                """);
+        assertEquals("minecraft:oak_log", onlyCollision(cookA, cookB).conflictingInput());
+
+        var broken = new RecipeInfo("d:broken", "d", "minecraft:smelting", "minecraft:diamond", 1, List.of(), """
+                {"type":"minecraft:smelting","ingredient":"#","result":{"id":"minecraft:diamond"}}
+                """);
+        var air = new RecipeInfo("e:air", "e", "minecraft:smelting", "minecraft:emerald", 1, List.of(), """
+                {"type":"minecraft:smelting","ingredient":"minecraft:air","result":{"id":"minecraft:emerald"}}
+                """);
+        assertEquals(1, detect(cookA, cookB, broken, air).size());
+    }
+
     private static List<RecipeCollisionFinding> detect(RecipeInfo... recipes) {
         return RecipeCollisionDetector.detect(new RegistrySnapshot("1.20.1", "forge", "forge", "",
                 List.of(), List.of(), Map.of("forge:logs", List.of("#minecraft:logs"),

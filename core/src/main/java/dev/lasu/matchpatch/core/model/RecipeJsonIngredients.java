@@ -2,6 +2,7 @@ package dev.lasu.matchpatch.core.model;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
 import java.util.ArrayList;
@@ -19,7 +20,12 @@ public final class RecipeJsonIngredients {
         if (!live.isEmpty() || rawJson == null) {
             return live;
         }
-        JsonElement recipe = JsonParser.parseString(rawJson);
+        JsonElement recipe;
+        try {
+            recipe = JsonParser.parseString(rawJson);
+        } catch (JsonParseException ignored) {
+            return List.of();
+        }
         List<IngredientRef> ingredients = new ArrayList<>();
         if (recipe.isJsonObject()) {
             JsonObject object = recipe.getAsJsonObject();

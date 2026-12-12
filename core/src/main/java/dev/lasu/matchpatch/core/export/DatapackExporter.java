@@ -44,7 +44,7 @@ public final class DatapackExporter {
     );
 
     private static final Set<String> INPUT_KEYS = Set.of("ingredients", "ingredient", "inputs", "input", "key",
-            "base", "addition", "template", "ingredient1", "ingredient2");
+            "base", "addition", "template", "material", "ingredient1", "ingredient2");
 
     private DatapackExporter() {}
 
@@ -327,9 +327,15 @@ public final class DatapackExporter {
         } else if (element.isJsonObject()) {
             JsonObject object = element.getAsJsonObject();
             String key = from.startsWith("#") ? "tag" : "item";
-            if (replacement.isJsonObject() && matchesId(object.get(key), from.startsWith("#") ? from.substring(1) : from)) {
+            if (matchesId(object.get(key), from.startsWith("#") ? from.substring(1) : from)) {
                 object.remove(key);
-                replacement.getAsJsonObject().entrySet().forEach(entry -> object.add(entry.getKey(), entry.getValue()));
+                if (replacement.isJsonObject()) {
+                    replacement.getAsJsonObject().entrySet().forEach(entry -> object.add(entry.getKey(), entry.getValue()));
+                } else {
+                    String target = replacement.getAsString();
+                    boolean tag = target.startsWith("#");
+                    object.addProperty(tag ? "tag" : "item", tag ? target.substring(1) : target);
+                }
                 count++;
             }
             for (var entry : object.entrySet()) {
