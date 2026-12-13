@@ -71,8 +71,7 @@ final class DiagnosticIndex {
         for (String line : evidence.messages()) rows.add(new Row(Kind.LOG, line, "Load evidence"));
         for (String id : evidence.skippedRecipes()) rows.add(new Row(Kind.LOG, id, "Scanner skipped recipe"));
         evidence.overrides().forEach((id, stack) -> rows.add(new Row(Kind.PACK, id, stack.size() + " pack layers")));
-        recipes.forEach((id, grid) -> rows.add(new Row(Kind.RECIPE, id,
-                grid.outputItemId() == null ? "Dynamic output" : grid.outputItemId())));
+        recipes.forEach((id, grid) -> rows.add(new Row(Kind.RECIPE, id, recipeHint(id, grid))));
         for (String tag : tags) {
             if (!findings.containsKey(tag) && !evidence.brokenTags().containsKey(tag)) {
                 rows.add(new Row(Kind.TAG, "#" + tag, "Item tag"));
@@ -80,6 +79,18 @@ final class DiagnosticIndex {
         }
         for (String id : new TreeSet<>(items)) rows.add(new Row(Kind.ITEM, id,
                 makers.getOrDefault(id, List.of()).size() + " producing recipes"));
+    }
+
+    private static String recipeHint(String id, RecipeGridInfo grid) {
+        String count = grid.outputCount() > 1 ? grid.outputCount() + "x " : "";
+        if (grid.outputItemId() == null) return "Dynamic output";
+        if (grid.outputItemId().equals(id)) {
+            String type = grid.recipeType();
+            int colon = type.indexOf(':');
+            String path = colon >= 0 ? type.substring(colon + 1) : type;
+            return count + path.replace('_', ' ');
+        }
+        return count + grid.outputItemId();
     }
 
     List<Row> search(String query, Kind filter) {

@@ -1583,12 +1583,14 @@ public final class MatchPatchController {
         String count = total == 0 ? "" : covered + "/" + total;
         int countX = x + width - 4 - host.textWidth(count);
         host.drawString(count, countX, y + 5, covered < total ? AMBER : GRAY, true);
-        text(wood.name(), iconX + 20, y + 5, countX - iconX - 26, enabled ? WHITE : GRAY);
+        long sameName = matrix.woodSets().stream().filter(other -> other.name().equals(wood.name())).count();
+        String label = sameName > 1 && !mod.isEmpty() ? wood.name() + " (" + mod + ")" : wood.name();
+        text(label, iconX + 20, y + 5, countX - iconX - 26, enabled ? WHITE : GRAY);
         if (hovered) {
             if (mouseX >= iconX && mouseX < iconX + 16) hoverItem = icon;
             String toggleHint = toggle && mouseX < x + CHECKBOX_AREA
                     ? (enabled ? "Disable Every Compat for this wood" : "Enable Every Compat for this wood") : null;
-            hoverText = tooltipLines(hoverItem == null ? wood.name() : null,
+            hoverText = tooltipLines(hoverItem == null ? (mod.isEmpty() ? wood.name() : wood.name() + " (" + mod + ")") : null,
                     coverageLine("Covered: ", matrix, coverage, true),
                     coverageLine("Missing: ", matrix, coverage, false), toggleHint);
         }

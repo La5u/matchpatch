@@ -275,6 +275,32 @@ class MatchPatchControllerTest {
     }
 
     @Test
+    void diagnoseRecipeHintAvoidsDuplicatingIdAndWoodDisambiguatesSameName() {
+        var index = new DiagnosticIndex(payload, host);
+        var recipeRows = index.search(RECIPE, DiagnosticIndex.Kind.RECIPE);
+        assertEquals(1, recipeRows.size());
+        assertEquals("2x crafting shaped", recipeRows.get(0).hint());
+
+        var old = payload.report();
+        var woods = new WoodMatrix(List.of(
+                new WoodMatrix.WoodSet("ecologics:coconut", "ecologics", "Coconut", MODDED),
+                new WoodMatrix.WoodSet("natures_spirit:coconut", "natures_spirit", "Coconut", MODDED)),
+                old.woodMatrix().decorMods(), Map.of());
+        var report = new AuditReport(old.mcVersion(), old.loader(), old.tagNamespace(), old.summary(),
+                old.untaggedLookalikes(), old.hardcodedRecipes(), old.duplicateGroups(), woods,
+                old.recipeCollisions(), old.brokenTags(), old.warnings());
+        var next = new OpenUiPayload(report, payload.applyState(), null, payload.everyCompat(), payload.almostUnified(),
+                true, "World", "datapack", payload.recipeGrids(), true);
+        controller = new MatchPatchController(host, next);
+        controller.init(432, 270);
+        host.press("tab.wood");
+        host.text.clear();
+        controller.render(0, 0);
+        assertTrue(host.text.contains("Coconut (ecologics)"), host.text.toString());
+        assertTrue(host.text.contains("Coconut (natures_spirit)"), host.text.toString());
+    }
+
+    @Test
     void separatesConfigUndoAndRequiresExplicitCollisionConfirmation() {
         host.press("tab.draft");
         host.press("action.undo_companion_config");
