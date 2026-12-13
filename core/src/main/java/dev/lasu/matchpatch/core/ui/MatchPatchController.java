@@ -1735,8 +1735,18 @@ public final class MatchPatchController {
             color = AMBER;
         }
         int y = panelY + panelHeight - 17;
-        text(status, left, y, bottomTextWidth, color);
-        if (!status.isBlank() && inside(mouseX, mouseY, left, y, bottomTextWidth, LINE)) {
+        int height = LINE;
+        List<String> lines = wrap(status, bottomTextWidth);
+        if (lines.size() <= 1) {
+            text(status, left, y, bottomTextWidth, color);
+        } else {
+            // Server answers such as "Applied ... Confirmed 1/1 rewrites." must stay readable at small GUI sizes.
+            y = panelY + panelHeight - 22;
+            height = 2 * LINE;
+            host.drawString(lines.get(0), left, y, color, true);
+            text(String.join(" ", lines.subList(1, lines.size())), left, y + LINE, bottomTextWidth, color);
+        }
+        if (!status.isBlank() && inside(mouseX, mouseY, left, y, bottomTextWidth, height)) {
             hoverText = tooltipLines(status);
         }
     }

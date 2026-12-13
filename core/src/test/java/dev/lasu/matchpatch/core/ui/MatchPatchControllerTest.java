@@ -261,6 +261,20 @@ class MatchPatchControllerTest {
     }
 
     @Test
+    void longApplyResultWrapsInsteadOfHidingTheConfirmation() {
+        host.press("tab.items");
+        host.press("selectShown");
+        host.press("action.apply");
+        String message = "Applied 2 files as datapack and reloaded. Confirmed 1/1 rewrites.";
+        controller.onActionResponse(new ActionResponse(true, message, false, null));
+        host.text.clear();
+        controller.render(0, 0);
+        String shown = String.join(" ", host.text);
+        assertTrue(shown.contains("Confirmed 1/1"), shown);
+        assertFalse(host.text.stream().anyMatch(line -> line.startsWith("Applied") && line.endsWith("...")), shown);
+    }
+
+    @Test
     void separatesConfigUndoAndRequiresExplicitCollisionConfirmation() {
         host.press("tab.draft");
         host.press("action.undo_companion_config");
