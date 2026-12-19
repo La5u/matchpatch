@@ -1,6 +1,6 @@
 # Match & Patch
 
-Match & Patch finds Minecraft mod conflicts and lets you edit recipes and tags in batches. Fabric 26.2 offers read-only commands.
+Match & Patch finds Minecraft mod conflicts and lets you edit recipes and tags in batches.
 
 ## What It Does
 
@@ -82,7 +82,7 @@ Drafts now live in each world's `.matchpatch/draft.json`. To recover an old inst
 - `neoforge-1.21.1/` — Thin NeoForge 1.21.1 adapter.
 - `fabric-1.20.1/` — Thin Fabric 1.20.1 adapter (Fabric Loom).
 - `fabric-1.21.1/` — Thin Fabric 1.21.1 adapter (Fabric Loom).
-- `fabric-26.2/` — Thin Fabric 26.2 command-only read-only alpha adapter (Fabric Loom, Java 25).
+- `fabric-26.2/` — Fabric Loom adapter for Java 25.
 
 ## Building from Source
 
@@ -106,9 +106,7 @@ After building core, run `tools/packtest/replay.sh before/snapshot.json after/sn
 
 ## 26.2 support & roadmap
 
-**Fabric 26.2 has a command-only, read-only alpha (`0.1.0-alpha.1`).** Full in-game workbench UI, write actions, and NeoForge 26.2 are not available yet.
-
-1. **Read-only Fabric diagnostics (current alpha, `0.1.0-alpha.1`)** — Separate `fabric-26.2/` adapter built on the [26.2 migration notes](https://fabricmc.net/2026/06/15/262.html) with live `Recipe.CODEC` scanning, operator diagnostic commands, and cache invalidation on datapack reload. Next: client sync, graphical workbench UI, and item/recipe rendering checks on the default renderer and, where available, Vulkan.
+1. Follow the [26.2 migration notes](https://fabricmc.net/2026/06/15/262.html) for client sync and the workbench UI. Check item and recipe rendering on the default renderer and Vulkan where available.
 2. **Shared version profile & live pack verification** — `core` includes a `26.2` version profile ([data pack version 107.1](https://www.minecraft.net/en-us/article/minecraft-java-edition-26-2)) for recipe decoding and simulation. Next: capture actual recipe and tag files from a real 26.2 modpack and compare simulated changes with what Minecraft loads.
 3. **Write actions & NeoForge 26.2 (planned)** — Enable datapack writes only after a pack passes bulk selection, manual editing, reload, restart, undo and reset (including a control reload without edits to identify recipes the pack drops on its own). Port the verified test cases to NeoForge 26.2, and verify KubeJS and companion config formats separately before offering those actions.
 
