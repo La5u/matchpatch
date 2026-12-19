@@ -1,24 +1,14 @@
 # Match & Patch
 
-Match & Patch finds compatibility issues between Minecraft mods and lets you fix recipes and tags in batches. The in-game editor supports these versions.
-
-- **Forge 1.20.1** *(full workbench)*
-- **NeoForge 1.21.1** *(full workbench)*
-- **Fabric 1.20.1** *(full workbench)*
-- **Fabric 1.21.1** *(full workbench)*
-
-Also available as a separate **command-only, read-only alpha**:
-- **Fabric 26.2** (`0.1.0-alpha.1`) — operator-only `/mp` / `/matchpatch` live registry and recipe diagnostics with **no graphical UI and no file/world writes yet**.
-
-On 1.20.1 and 1.21.1, run `/matchpatch` to preview crafting and furnace recipes. You can apply changes, run `/reload` and undo edits without opening KubeJS or JSON files.
+Match & Patch finds Minecraft mod conflicts and lets you edit recipes and tags in batches. Fabric 26.2 offers read-only commands.
 
 ## What It Does
 
-1. **Items (Untagged Lookalikes)** — Scans live item registries and tags to detect modded fish, mushrooms, crops, flour, salt, milk, berries, cheese, dough, meat, flowers, planks, and logs missing standard `#forge:` (1.20.1) or `#c:` (1.21.1) tags.
-2. **Recipes (Hardcoded Inputs & Manual Editing)** — Flags recipes hardcoding vanilla items (`minecraft:cod`, `minecraft:carrot`, `minecraft:brown_mushroom`, etc.) instead of tags. Preview recipes in real 3×3 crafting table / furnace layouts with live cycling of newly tagged modded items, click any input slot to swap it to a `#tag` or concrete item by hand, and adjust output counts (`1–64`).
-3. **Conflicts (Duplicates & Collisions)** — Surfaces cross-mod duplicate items and recipe collisions. When **Almost Unified** is installed, lets you prefer canonical mods directly in `almostunified/unify.json` (1.20.1) or `almostunified/unification/materials.json` (1.21.1), automatically skipping tags AU ignores.
-4. **Wood & Decor (Every Compat Integration)** — Shows modded wood sets with 3D plank icons and decor coverage, and edits `config/everycomp-entries.toml` directly in-game (wood toggles + full-name decor mod/block toggles) with automatic backup & Undo.
-5. **Drafts, Projects & Export** — Saves drafts with the Save button, exports/imports shareable `.matchpatch.json` projects, and outputs either a standalone **Datapack** (version-aware `pack_format 15` / `48`, including loader-native recipe removal) or **KubeJS** script. Once applied, the generated datapack/KubeJS files run independently of Match & Patch.
+1. **Items** finds modded food, crops, flowers and wood missing standard `#forge:` (1.20.1) or `#c:` (1.21.1) tags.
+2. **Recipes** flags hardcoded ingredients like `minecraft:cod`. Preview crafting and furnace recipes, swap inputs for items or tags and set output counts from 1 to 64.
+3. **Conflicts** lists duplicate items and recipe collisions. Choose preferred mods in Almost Unified’s `almostunified/unify.json` (1.20.1) or `almostunified/unification/materials.json` (1.21.1). Ignored tags stay untouched.
+4. **Wood & Decor** shows decor coverage by wood set. Toggle Every Compat woods and blocks in `config/everycomp-entries.toml` with automatic backups and Undo.
+5. **Drafts, Projects & Export** saves drafts and shares `.matchpatch.json` projects. Export a standalone datapack (format 15 or 48, with loader-native recipe removal) or KubeJS script. Apply changes, run `/reload` or undo edits in game.
 
 ## In-Game Usage
 
@@ -37,7 +27,7 @@ Run `/matchpatch` (or `/mp`, requires operator level 2) in singleplayer or multi
 - **JAR & exact version:** `matchpatch-fabric-26.2-0.1.0-alpha.1.jar` (`0.1.0-alpha.1`, for **Minecraft 26.2** only)
 - **Install:** Drop the JAR into `mods/` alongside **Java 25+**, **Fabric Loader `>=0.20.1`**, and **Fabric API** (built against `0.161.1+26.2`).
 - **Commands:** Requires operator level 2 (`LEVEL_GAMEMASTERS`). Run `/mp` (or `/matchpatch`) with `status` / `scan`, `diagnose <recipe|item|#tag>`, `trace <item|#tag>`, `sources`, `matrix [modA modB]`, or `conflicts [filter]`. Cached scans invalidate automatically after a successful `/reload`.
-- **Limitations:** Unlike the 4 workbench targets above, this alpha is **read-only and command-only** — there is no graphical UI, no datapack applier, no KubeJS export, no companion config editing, no undo/reset, and no disk writes (no `.matchpatch/` reports or drafts). Output is delivered in chat/console and capped in length to prevent oversized messages. Live recipes are inspected via `Recipe.CODEC` for fixed outputs only; dynamic/special recipes have no fixed output, unserializable custom recipes are skipped with warnings, and loot/trades/mining/scripts are not inferred. See [fabric-26.2/README.md](fabric-26.2/README.md) for details.
+- **Limits**. Results appear in chat or console and may be truncated. The alpha has no GUI or disk writes, including reports, drafts, config edits and exports. It reads fixed recipe outputs via `Recipe.CODEC`, warns on unserializable recipes and skips dynamic outputs, loot, trades, mining and scripts. See [fabric-26.2/README.md](fabric-26.2/README.md).
 
 ## Diagnosing compatibility issues
 
