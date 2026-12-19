@@ -1,6 +1,7 @@
 # Match & Patch
 
-A native in-game Minecraft modpack compatibility auditor & bulk-patching workbench for:
+Match & Patch finds compatibility issues between Minecraft mods and lets you fix recipes and tags in batches. The in-game editor supports these versions.
+
 - **Forge 1.20.1** *(full workbench)*
 - **NeoForge 1.21.1** *(full workbench)*
 - **Fabric 1.20.1** *(full workbench)*
@@ -9,7 +10,7 @@ A native in-game Minecraft modpack compatibility auditor & bulk-patching workben
 Also available as a separate **command-only, read-only alpha**:
 - **Fabric 26.2** (`0.1.0-alpha.1`) — operator-only `/mp` / `/matchpatch` live registry and recipe diagnostics with **no graphical UI and no file/world writes yet**.
 
-On the 4 workbench targets (1.20.1 / 1.21.1), install the mod, run `/matchpatch` in-game, and review & fix cross-mod compatibility gaps directly inside Minecraft with real item icons, live crafting/furnace previews, `/reload`, Undo, and zero KubeJS/JSON hand-editing.
+On 1.20.1 and 1.21.1, run `/matchpatch` to preview crafting and furnace recipes. You can apply changes, run `/reload` and undo edits without opening KubeJS or JSON files.
 
 ## What It Does
 
@@ -64,7 +65,7 @@ For a dry run, stage changes and press **Save** before using `/mp simulate`. It 
 
 ## Reviewing fixes
 
-Open **Draft → Review** to compare the applied plan with staged changes. The count separates directly edited recipes from other visible recipe grids using changed tags. Hidden inputs and indirect tag links can affect additional recipes. Hover an item or recipe suggestion to see the detector's reasoning. Confidence is a heuristic score, not a measured probability.
+Open **Draft → Review** to compare the applied plan with staged changes. The count separates directly edited recipes from other visible recipe grids using changed tags. Hidden inputs and indirect tag links can affect additional recipes. Hover an item or recipe suggestion to see the detector's reasoning. The confidence score comes from detection rules. It has no probability calibration.
 
 ## Checking a pack update
 
