@@ -22,7 +22,7 @@ Drop the JAR for your loader and Minecraft version into `mods/`:
 
 Run `/matchpatch` (or `/mp`, requires operator level 2) in singleplayer or multiplayer to open the native in-game workbench, or set a key for it in Controls.
 
-Ctrl+Z and Ctrl+Y undo and redo edits, Ctrl+F searches, Ctrl+S saves the draft and Ctrl+C copies the ID under the mouse.
+Ctrl+Z and Ctrl+Y undo and redo edits, Ctrl+F searches, Ctrl+S saves the draft and Ctrl+C copies the ID under the mouse. Shift+click selects a range, and the arrow keys and Enter work in the lists.
 
 ### Fabric 26.2 read-only alpha (command-only)
 

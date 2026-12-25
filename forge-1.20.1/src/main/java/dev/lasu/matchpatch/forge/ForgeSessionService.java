@@ -193,7 +193,7 @@ final class ForgeSessionService {
             try {
                 ActionRequest request = PayloadCodec.decodeGzip(payload, ActionRequest.class);
                 LOGGER.info("{} requested Match & Patch action {}", name, request.type());
-                response = PayloadCodec.encodeGzip(process(request));
+                response = PayloadCodec.encodeGzip(process(request.received()));
             } catch (RuntimeException | LinkageError e) {
                 response = PayloadCodec.encodeGzip(new ActionResponse(false, describe(e), false, null));
             } finally {
@@ -433,9 +433,8 @@ final class ForgeSessionService {
                 return new ActionResponse(true, (describeCollisions(collisions)
                         + " Review before choosing Apply anyway.").strip(), false, null, true);
             }
-            workspace.saveDraft(requested, applier);
-            ApplyResult result = "kubejs".equals(requested.format()) ? applier.apply("kubejs", plan)
-                    : applier.apply("datapack", workspace.target(state), plan);
+            ApplyResult result = workspace.apply(requested, applier,
+                    "kubejs".equals(requested.format()) ? null : workspace.target(state), plan);
             if (result.unchanged()) {
                 // The applier skipped the write and the reload, so the undo step still points at the real previous fix.
                 message = companions ? "" : result.message() + " ";

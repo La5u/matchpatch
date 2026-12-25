@@ -22,6 +22,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 public final class PersistentPackApplier implements PackApplier {
@@ -32,6 +33,8 @@ public final class PersistentPackApplier implements PackApplier {
     private static final String GLOBAL_STATE_FILE = ".matchpatch/global-state.json";
     private static final String EDITED = ".matchpatch/edited/";
     private static final int MAX_OLDER_STEPS = 99;
+    /** Characters of saved plans. Without a limit, 100 applies of a huge patch would make every save slow. */
+    private static final int MAX_OLDER_SIZE = 8 << 20;
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     @FunctionalInterface
@@ -41,39 +44,54 @@ public final class PersistentPackApplier implements PackApplier {
 
     private record Revision(PatchPlan plan, String format, String target, String generatedPack,
                             Map<String, String> files, Map<String, RecipeInfo> originals) {}
-    /** An undo step behind the previous revision. Its files are generated again when it becomes the previous one. */
-    private record Step(PatchPlan plan, String format, String target) {
+    /** An older undo step. Its files are generated when it is restored, because the recipes can differ until then. */
+    private record Step(PatchPlan plan, String format, String target, String generatedPack, int size) {
         private static Step of(Revision revision) {
-            return revision == null ? new Step(null, null, null)
-                    : new Step(revision.plan(), revision.format(), revision.target());
+            return revision == null ? new Step(null, null, null, null, 0)
+                    : new Step(revision.plan(), revision.format(), revision.target(), revision.generatedPack(),
+                            JSON.toJson(revision.plan()).length());
         }
     }
 
-    /** {@code older} lists the steps before {@code previous}, newest first. */
+    /**
+     * {@code older} lists the steps before {@code previous}, newest first. After an undo there is no generated previous
+     * revision ({@code stepNext}), so the next undo restores the first older step.
+     */
     private record Saved(PatchPlan plan, PatchPlan previousPlan, String format, String target,
                          List<String> writtenFiles, Revision active, Revision previous, boolean canUndo,
-                         List<Step> older) {
+                         List<Step> older, boolean stepNext) {
         private Saved {
             older = older == null ? List.of() : List.copyOf(older);
         }
 
         private static Saved of(Revision active, Revision previous, boolean canUndo, List<Step> older) {
+            return of(active, previous, canUndo, older, false);
+        }
+
+        private static Saved of(Revision active, Revision previous, boolean canUndo, List<Step> older, boolean stepNext) {
             return new Saved(active == null ? null : active.plan(), previous == null ? null : previous.plan(),
                     active == null ? null : active.format(), active == null ? null : active.target(),
-                    List.copyOf(files(active).keySet()), active, previous, canUndo, older);
+                    List.copyOf(files(active).keySet()), active, previous, canUndo, older, stepNext);
         }
 
         /** The same undo steps with another active revision. */
         private Saved withActive(Revision next) {
-            return of(next, previous, canUndo, older);
+            return of(next, previous, canUndo, older, stepNext);
         }
 
         /** A new active revision that can be undone to the current one. */
         private Saved then(Revision next) {
             var steps = new ArrayList<Step>();
-            if (canUndo) steps.add(Step.of(previous));
+            if (canUndo && !stepNext) steps.add(Step.of(previous));
             steps.addAll(older);
-            return of(next, active, true, steps.subList(0, Math.min(steps.size(), MAX_OLDER_STEPS)));
+            int kept = 0;
+            long size = 0;
+            while (kept < Math.min(steps.size(), MAX_OLDER_STEPS)) {
+                size += steps.get(kept).size();
+                if (size > MAX_OLDER_SIZE) break;
+                kept++;
+            }
+            return of(next, active, true, steps.subList(0, kept));
         }
     }
 
@@ -83,6 +101,8 @@ public final class PersistentPackApplier implements PackApplier {
     private final Reload reload;
     private RegistrySnapshot snapshot;
     private Saved saved;
+    private Saved hashed;
+    private String hash;
 
     public PersistentPackApplier(Path game, Path worldDatapacks, RegistrySnapshot snapshot, Reload reload) throws IOException {
         this.game = game.toRealPath();
@@ -230,9 +250,13 @@ public final class PersistentPackApplier implements PackApplier {
         }
     }
 
-    /** The active patch and its undo step, for telling whether either one changed. */
+    /** Identifies the active patch and its undo steps, for telling whether any of them changed. */
     synchronized String history() {
-        return JSON.toJson(saved);
+        if (hashed != saved) {
+            hash = UUID.nameUUIDFromBytes(JSON.toJson(saved).getBytes(StandardCharsets.UTF_8)).toString();
+            hashed = saved;
+        }
+        return hash;
     }
 
     @Override
@@ -393,24 +417,29 @@ public final class PersistentPackApplier implements PackApplier {
         if (!saved.canUndo()) {
             throw new IllegalArgumentException("There is no apply to undo");
         }
-        Revision previous = ownedHere(saved.previous()) ? saved.previous() : null;
-        List<String> warnings = previous == null ? List.of()
-                : DatapackExporter.rewriteWarnings(exportSnapshot(snapshot), previous.plan());
-        // The step before that becomes the next undo target.
+        RegistrySnapshot source = exportSnapshot(snapshot);
         var older = saved.older();
-        if (older.isEmpty()) return change(Saved.of(previous, null, false, List.of()), warnings);
-        Step step = older.get(0);
-        Saved next;
-        try {
-            Revision target = step.plan() == null ? null
-                    : generate(exportSnapshot(snapshot), step.format(), step.target(), step.plan());
-            next = Saved.of(previous, target, true, older.subList(1, older.size()));
-        } catch (IllegalArgumentException e) {
-            warnings = new ArrayList<>(warnings);
-            warnings.add("Older undo steps no longer fit this modpack and were dropped: " + e.getMessage());
-            next = Saved.of(previous, null, false, List.of());
+        Revision target;
+        if (saved.stepNext()) {
+            target = restore(older.get(0), source);
+            older = older.subList(1, older.size());
+        } else {
+            target = ownedHere(saved.previous()) ? saved.previous() : null;
         }
-        return change(next, warnings);
+        List<String> warnings = target == null ? List.of() : DatapackExporter.rewriteWarnings(source, target.plan());
+        return change(Saved.of(target, null, !older.isEmpty(), older, !older.isEmpty()), warnings);
+    }
+
+    private Revision restore(Step step, RegistrySnapshot source) {
+        // A pack that belongs to another world must not appear in this one.
+        if (step.plan() == null || "world".equals(step.target()) && !displayPath(worldPack).equals(step.generatedPack())) {
+            return null;
+        }
+        try {
+            return generate(source, step.format(), step.target(), step.plan());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("The previous patch no longer fits this modpack: " + e.getMessage(), e);
+        }
     }
 
     @Override

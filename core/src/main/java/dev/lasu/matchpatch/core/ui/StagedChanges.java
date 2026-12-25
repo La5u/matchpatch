@@ -51,6 +51,11 @@ final class StagedChanges {
     private List<String> ignoredTags;
     private String format = "datapack";
     private OpenUiPayload payload;
+    /**
+     * The tag members that a suggested rewrite needs. Kept after an Apply, because the report no longer lists the
+     * rewritten recipe then, but Ctrl+Z can still bring its rewrite back.
+     */
+    private final Map<RewriteKey, PatchPlan.TagAddition> implied = new LinkedHashMap<>();
     /** The active patch that the staged plan started from. A companion save refreshes the payload but not this. */
     private String revision;
 
@@ -111,6 +116,7 @@ final class StagedChanges {
 
     void load(OpenUiPayload next) {
         payload = next;
+        rememberImplied();
         revision = next.revision();
         var draft = next.draft();
         loadPlan(draft != null && draft.plan() != null ? draft.plan() : next.applyState().plan());
@@ -128,6 +134,7 @@ final class StagedChanges {
     boolean matchesActivePatch() {
         var active = new StagedChanges();
         active.payload = payload;
+        active.implied.putAll(implied);
         active.loadPlan(payload.applyState().plan());
         String applied = payload.applyState().format();
         return active.plan().equals(plan()) && (applied == null || applied.equals(format));
@@ -143,11 +150,24 @@ final class StagedChanges {
     /** Keeps the staged plan. Staged companion settings go away once the server saved them or already has them. */
     void companionsAnswered(OpenUiPayload next, boolean saved) {
         payload = next;
+        rememberImplied();
         if (saved) {
             clearCompanions();
             return;
         }
         dropSavedCompanions();
+    }
+
+    private void rememberImplied() {
+        var groups = new LinkedHashMap<String, DuplicateGroup>();
+        payload.report().duplicateGroups().forEach(group -> groups.put(group.id(), group));
+        for (HardcodedRecipeFinding finding : payload.report().hardcodedRecipes()) {
+            DuplicateGroup group = finding.duplicateGroupId() == null ? null : groups.get(finding.duplicateGroupId());
+            if (group != null) {
+                implied.put(new RewriteKey(finding.recipeId(), finding.hardcodedItem(), null),
+                        new PatchPlan.TagAddition(plainTag(finding.suggestedTag()), itemIds(group)));
+            }
+        }
     }
 
     private void dropSavedCompanions() {
@@ -368,16 +388,12 @@ final class StagedChanges {
         AuditReport report = payload.report();
         var additions = new LinkedHashMap<String, Set<String>>();
         tags.forEach((tag, items) -> additions.put(tag, new LinkedHashSet<>(items)));
-        var groups = new LinkedHashMap<String, DuplicateGroup>();
-        report.duplicateGroups().forEach(group -> groups.put(group.id(), group));
-        for (HardcodedRecipeFinding finding : report.hardcodedRecipes()) {
+        implied.forEach((key, addition) -> {
             // These rewrites use a tag that only works once the duplicate items are in it.
-            DuplicateGroup group = finding.duplicateGroupId() == null ? null : groups.get(finding.duplicateGroupId());
-            String tag = replacement(finding.recipeId(), finding.hardcodedItem());
-            if (group != null && ("#" + plainTag(finding.suggestedTag())).equals(tag) && !isRemoved(finding.recipeId())) {
-                additions.computeIfAbsent(plainTag(tag), key -> new LinkedHashSet<>()).addAll(itemIds(group));
+            if (("#" + addition.tag()).equals(replacement(key.recipe(), key.item())) && !isRemoved(key.recipe())) {
+                additions.computeIfAbsent(addition.tag(), tag -> new LinkedHashSet<>()).addAll(addition.items());
             }
-        }
+        });
         return new PatchPlan(report.mcVersion(), report.loader(), PersistentPackApplier.PACK_NAME,
                 additions.entrySet().stream()
                         .map(entry -> new PatchPlan.TagAddition(entry.getKey(), List.copyOf(entry.getValue()))).toList(),

@@ -77,7 +77,8 @@ public final class MatchPatchFabricClient implements ClientModInitializer {
                             return;
                         }
                         if (value instanceof OpenUiPayload open) {
-                            if (requester == null || client.screen != requester) {
+                            // A second /mp must not discard edits that the first screen already holds.
+                            if (!(client.screen instanceof MatchPatchScreen shown && shown.hasUnsavedEdits())) {
                                 client.setScreen(new MatchPatchScreen(open));
                             }
                         } else if (value instanceof ActionResponse response) {

@@ -28,6 +28,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -60,6 +63,28 @@ public final class MatchPatchController {
             Set.of("smelting", "smoking", "blasting", "campfire_cooking");
 
     private enum Tab { ITEMS, RECIPES, CONFLICTS, WOOD, DIAGNOSE, DRAFT }
+    private enum Sort {
+        FOUND("Sort"), NAME("Sort: Name"), MOD("Sort: Mod");
+
+        private final String label;
+
+        Sort(String label) {
+            this.label = label;
+        }
+
+        private Sort next() {
+            return values()[(ordinal() + 1) % values().length];
+        }
+    }
+
+    /** What a reopened menu starts with. */
+    public static final class View {
+        private Tab tab = Tab.ITEMS;
+        private Sort sort = Sort.FOUND;
+    }
+
+    /** Lasts until the game closes. */
+    public static final View REMEMBERED = new View();
 
     /** An untagged item or a broken tag. The values are empty when there is no known fix. */
     private record TagRow(String icon, String title, Double confidence, String reason,
@@ -124,7 +149,11 @@ public final class MatchPatchController {
     private final ScrollList<StagedChanges.Entry> stagedList = new ScrollList<>(18);
 
     private OpenUiPayload payload;
-    private Tab tab = Tab.ITEMS;
+    private final View view;
+    private Tab tab;
+    private TagRow selectedItem;
+    /** The last toggled row, where a Shift+click range starts. */
+    private Object anchor;
     private RecipeRow selectedRecipe;
     private final Set<HardcodedRecipeFinding> grouped = new HashSet<>();
     private List<Clash> clashes;
@@ -187,7 +216,13 @@ public final class MatchPatchController {
     private int searchWidth;
 
     public MatchPatchController(UiHost host, OpenUiPayload payload) {
+        this(host, payload, new View());
+    }
+
+    public MatchPatchController(UiHost host, OpenUiPayload payload, View view) {
         this.host = host;
+        this.view = view;
+        tab = view.tab;
         use(payload);
         staged.load(payload);
         clean = staged.snapshot();
@@ -213,6 +248,7 @@ public final class MatchPatchController {
     public void onActionResponse(ActionResponse response) {
         ActionType action = pending;
         pending = null;
+        closeWarned = false;
         confirmApply = action == ActionType.APPLY && response.confirmApply();
         if (response.ok() && (action == ActionType.UNDO_COMPANION_CONFIG || action == ActionType.RESET)) {
             // The server compares the companion configs with the ones this game loaded.
@@ -353,6 +389,11 @@ public final class MatchPatchController {
         }
     }
 
+    /** Whether replacing this screen would lose something. */
+    public boolean hasUnsavedEdits() {
+        return dirty || pending != null;
+    }
+
     public boolean isBusy() {
         return pending != null;
     }
@@ -380,6 +421,7 @@ public final class MatchPatchController {
 
     private void rebuildWidgets() {
         host.clearWidgets();
+        view.tab = tab;
         panelWidth = Math.min(width - 8, 760);
         panelHeight = Math.min(height - 8, 460);
         panelX = (width - panelWidth) / 2;
@@ -470,7 +512,8 @@ public final class MatchPatchController {
     }
 
     private void initSearch() {
-        searchWidth = tab == Tab.DIAGNOSE ? mainWidth() - 68 : tab == Tab.WOOD ? mainWidth() : Math.min(220, contentWidth - 90);
+        searchWidth = tab == Tab.DIAGNOSE ? mainWidth() - 68 : tab == Tab.WOOD ? mainWidth()
+                : Math.min(220, contentWidth - (sortable() ? 162 : 90));
         host.addTextBox("search", left + 1, top + 1, searchWidth - 2, 14, "Search...",
                 searches.getOrDefault(tab, ""), text -> {
                     searches.put(tab, text);
@@ -478,11 +521,27 @@ public final class MatchPatchController {
                     filter();
                     updateButtons();
                 });
-        if (tab == Tab.ITEMS || tab == Tab.RECIPES) {
-            selectAll = button("selectShown", "", left + searchWidth + 4, top - 1, 84, this::toggleAll);
+        if (sortable()) {
+            button("sort", view.sort.label, left + searchWidth + 4, top - 1, 68, () -> {
+                view.sort = view.sort.next();
+                activeLists().get(0).scrollTo(0);
+                rebuildWidgets();
+            });
+            selectAll = button("selectShown", "", left + searchWidth + 76, top - 1, 84, this::toggleAll);
         } else if (tab == Tab.WOOD && (payload.everyCompat().installed() || payload.almostUnified().installed())) {
             serverButton(ActionType.SAVE_COMPANION_CONFIG, "Save config", left + contentWidth - 74, top - 1, 74);
         }
+    }
+
+    private boolean sortable() {
+        return tab == Tab.ITEMS || tab == Tab.RECIPES;
+    }
+
+    /** Sorts by what the row is called or by its mod. Without a sort order the rows stay as the scan found them. */
+    private <T> void sort(List<T> rows, Function<T, String> name, Function<T, String> id) {
+        Comparator<T> byName = Comparator.comparing(name, String.CASE_INSENSITIVE_ORDER);
+        if (view.sort == Sort.NAME) rows.sort(byName);
+        if (view.sort == Sort.MOD) rows.sort(Comparator.<T, String>comparing(row -> namespace(id.apply(row))).thenComparing(byName));
     }
 
     private void initDraft() {
@@ -578,6 +637,7 @@ public final class MatchPatchController {
                             StagedChanges.plainTag(finding.tag()), bridge == null ? List.of() : List.of(bridge)));
                 }
                 rows.removeIf(row -> !matches(row.title(), row.icon(), row.tag()));
+                sort(rows, TagRow::title, row -> row.values().isEmpty() || row.confidence() == null ? row.tag() : row.icon());
                 itemList.rows(rows);
             }
             case RECIPES -> {
@@ -594,13 +654,20 @@ public final class MatchPatchController {
                         .filter(grid -> matches(grid.recipeId(), grid.outputItemId(), itemName(grid.outputItemId()))
                                 || grid.slots3x3().stream().flatMap(List::stream).anyMatch(this::matches))
                         .forEach(grid -> rows.add(new RecipeRow(grid.recipeId(), grid.outputItemId(), null)));
+                sort(rows, row -> itemName(row.result()), RecipeRow::id);
                 // Typing a recipe or item id should put that exact recipe first, ahead of recipes that merely use it.
                 String query = searches.getOrDefault(tab, "").strip().toLowerCase(Locale.ROOT);
                 if (!query.isEmpty()) {
                     rows.sort(java.util.Comparator.comparingInt(row -> row.id().equals(query) ? 0
                             : query.equals(row.result()) ? 1 : 2));
                 }
-                var shown = groupRecipes(rows, query);
+                List<RecipeListRow> shown;
+                if (view.sort == Sort.FOUND) {
+                    shown = groupRecipes(rows, query);
+                } else {
+                    grouped.clear();
+                    shown = new ArrayList<>(rows);
+                }
                 recipeList.rows(shown);
                 if (!shown.contains(selectedRecipe)) {
                     selectedRecipe = recipeRows().findFirst().orElse(null);
@@ -913,10 +980,13 @@ public final class MatchPatchController {
      * prints on it, or null: key codes alone would swap Z and Y on German keyboards.
      */
     public boolean keyPressed(int keyCode, int modifiers, String keyName) {
+        if (keyCode == 257 || keyCode == 335) return toggleSelected(); // Enter
         boolean control = (modifiers & (2 | 8)) != 0 && (modifiers & 4) == 0; // Ctrl or Command, without Alt
         if (control) {
             char key = keyName != null && keyName.matches("[a-zA-Z]") ? Character.toUpperCase(keyName.charAt(0)) : (char) keyCode;
             boolean shift = (modifiers & 1) != 0;
+            // Undoing the patch while someone types would be a nasty surprise.
+            if ((key == 'Z' || key == 'Y') && host.isTextBoxFocused()) return true;
             if (key == 'Z' && !shift) {
                 step(edits, undone, "No more edits to undo.");
                 return true;
@@ -942,6 +1012,128 @@ public final class MatchPatchController {
         return keyPressed(keyCode);
     }
 
+    /** Call before native widgets, which would move the focus between buttons instead. */
+    public boolean arrowPressed(int keyCode) {
+        int page = activeLists().get(0).rowsPerPage();
+        int by = switch (keyCode) {
+            case 264 -> 1;
+            case 265 -> -1;
+            case 266 -> -page;
+            case 267 -> page;
+            default -> 0;
+        };
+        if (by == 0 || tab == Tab.DRAFT || editingSlot != null) return false;
+        switch (tab) {
+            case ITEMS -> {
+                selectedItem = itemList.step(selectedItem, by, row -> true);
+                itemList.reveal(selectedItem);
+            }
+            case RECIPES -> {
+                selectedRecipe = (RecipeRow) recipeList.step(selectedRecipe, by, RecipeRow.class::isInstance);
+                recipeList.reveal(selectedRecipe);
+            }
+            case CONFLICTS -> {
+                var row = conflictList.step(selectedConflict, by, value -> !(value instanceof ConflictHeader));
+                conflictList.reveal(row);
+                if (row != null && !row.equals(selectedConflict)) {
+                    select(row);
+                    rebuildWidgets();
+                }
+            }
+            case WOOD -> {
+                var row = woodList.step(selectedWoodSet(), by, value -> true);
+                woodList.reveal(row);
+                if (row != null) selectedWood = row.woodId();
+            }
+            case DIAGNOSE -> {
+                var row = diagnosticsList.step(inspected, by, value -> true);
+                diagnosticsList.reveal(row);
+                inspect(row);
+            }
+            case DRAFT -> { }
+        }
+        // Otherwise Enter would press the last clicked button, and Ctrl+Z would stay with the search box.
+        host.focusTextBox(null);
+        updateButtons();
+        return true;
+    }
+
+    private WoodMatrix.WoodSet selectedWoodSet() {
+        return woodList.rows().stream().filter(row -> row.woodId().equals(selectedWood)).findFirst().orElse(null);
+    }
+
+    private boolean toggleSelected() {
+        // People press Enter after a search. That must not change the patch.
+        if (editingSlot != null || host.isTextBoxFocused()) return false;
+        switch (tab) {
+            case ITEMS -> {
+                if (selectedItem != null && itemList.rows().contains(selectedItem)) toggleItem(selectedItem);
+            }
+            case RECIPES -> {
+                if (selectedRecipe != null) toggleRecipe(selectedRecipe);
+            }
+            case CONFLICTS -> {
+                if (selectedConflict != null && conflictList.rows().contains(selectedConflict)) toggleConflict(selectedConflict);
+            }
+            case WOOD -> {
+                var row = selectedWoodSet();
+                if (row != null) toggleWood(row);
+            }
+            case DIAGNOSE -> diagnosticAction();
+            case DRAFT -> {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Toggles a row, or with Shift gives every row since the last toggled one the state of that one. */
+    private <T> void toggle(ScrollList<T> list, T row, Predicate<T> enabled, Predicate<T> on, BiConsumer<T, Boolean> set) {
+        if (pending != null) return;
+        var rows = list.rows();
+        int from = host.isShiftDown() && anchor != null ? rows.indexOf(anchor) : -1;
+        int to = rows.indexOf(row);
+        if (from >= 0 && to >= 0) {
+            boolean add = on.test(rows.get(from));
+            var range = rows.subList(Math.min(from, to), Math.max(from, to) + 1).stream().filter(enabled).toList();
+            edit(() -> range.forEach(member -> set.accept(member, add)));
+        } else if (enabled.test(row)) {
+            boolean add = !on.test(row);
+            anchor = row;
+            edit(() -> set.accept(row, add));
+        }
+    }
+
+    private void toggleItem(TagRow row) {
+        toggle(itemList, row, this::fixable, member -> staged.hasTag(member.tag(), member.values()),
+                (member, add) -> staged.setTag(member.tag(), member.values(), add));
+    }
+
+    private void toggleRecipe(RecipeRow row) {
+        toggle(recipeList, row, member -> member instanceof RecipeRow recipe && fixable(recipe.finding()),
+                member -> staged.hasRewrite(((RecipeRow) member).finding()),
+                (member, add) -> staged.setRewrite(((RecipeRow) member).finding(), add));
+    }
+
+    private void toggleWood(WoodMatrix.WoodSet row) {
+        toggle(woodList, row, member -> payload.everyCompat().installed(),
+                member -> staged.woodEnabled(namespace(member.woodId()), WoodOrigins.path(member.woodId())),
+                (member, on) -> staged.setWood(namespace(member.woodId()), WoodOrigins.path(member.woodId()), on));
+    }
+
+    private void toggleConflict(ConflictRow row) {
+        if (row instanceof CollisionRow collision) {
+            edit(() -> {
+                if (staged.isRemoved(collision.recipe())) staged.setRemoved(collision.recipe(), false);
+                else disable(Set.of(collision.recipe()));
+            });
+        } else if (row instanceof GroupRow group) {
+            List<String> ids = StagedChanges.itemIds(group.group());
+            String tag = group.group().suggestedTag();
+            edit(() -> staged.setTag(tag, ids, !staged.hasTag(tag, ids)));
+        }
+    }
+
     public boolean keyPressed(int keyCode) {
         if (keyCode != 256) return false; // Escape
         if (editingSlot != null) closePicker();
@@ -954,9 +1146,10 @@ public final class MatchPatchController {
     }
 
     private void onClose() {
-        if (dirty && pending == null && !closeWarned) {
+        if (dirty && !closeWarned) {
             closeWarned = true;
-            say("Unsaved changes. Close again to discard.", GOLD);
+            say(pending == null ? "Unsaved changes. Close again to discard."
+                    : "Still waiting for the server. Close again to leave.", GOLD);
             return;
         }
         host.closeScreen();
@@ -983,8 +1176,9 @@ public final class MatchPatchController {
         switch (tab) {
             case ITEMS -> {
                 TagRow row = itemList.rowAt(mouseX, mouseY);
-                if (row != null && fixable(row)) {
-                    edit(() -> staged.setTag(row.tag(), row.values(), !staged.hasTag(row.tag(), row.values())));
+                if (row != null) {
+                    selectedItem = row;
+                    toggleItem(row);
                 }
             }
             case RECIPES -> clickRecipes(mouseX, mouseY);
@@ -1014,18 +1208,7 @@ public final class MatchPatchController {
             boolean changed = !row.equals(selectedConflict) || dropModClashes == null;
             select(row);
             if (changed) rebuildWidgets();
-            if (mouseX < left + CHECKBOX_AREA) {
-                if (row instanceof CollisionRow collision) {
-                    edit(() -> {
-                        if (staged.isRemoved(collision.recipe())) staged.setRemoved(collision.recipe(), false);
-                        else disable(Set.of(collision.recipe()));
-                    });
-                } else if (row instanceof GroupRow group) {
-                    List<String> ids = StagedChanges.itemIds(group.group());
-                    String tag = group.group().suggestedTag();
-                    edit(() -> staged.setTag(tag, ids, !staged.hasTag(tag, ids)));
-                }
-            }
+            if (mouseX < left + CHECKBOX_AREA) toggleConflict(row);
             return;
         }
         if (selectedConflict instanceof GroupRow group && unifiable(group.group())) {
@@ -1044,11 +1227,7 @@ public final class MatchPatchController {
         var wood = woodList.rowAt(mouseX, mouseY);
         if (wood != null) {
             selectedWood = wood.woodId();
-            if (mouseX < left + CHECKBOX_AREA && payload.everyCompat().installed()) {
-                String mod = namespace(wood.woodId());
-                String name = WoodOrigins.path(wood.woodId());
-                edit(() -> staged.setWood(mod, name, !staged.woodEnabled(mod, name)));
-            }
+            if (mouseX < left + CHECKBOX_AREA) toggleWood(wood);
             return;
         }
         EntryRow entry = entryList.rowAt(mouseX, mouseY);
@@ -1256,6 +1435,7 @@ public final class MatchPatchController {
 
     private void renderItems(int mouseX, int mouseY) {
         itemList.render(host, mouseX, mouseY, (row, x, y, width, hovered) -> {
+            if (row.equals(selectedItem)) host.fill(x, y, x + width, y + ROW, 0x503B8391);
             checkbox(x + 3, y + 6, staged.hasTag(row.tag(), row.values()) && fixable(row), fixable(row));
             String icon = row.icon() == null ? null : cycle(List.of(row.icon()));
             drawItem(icon, x + 17, y + 3);
@@ -1276,23 +1456,13 @@ public final class MatchPatchController {
         empty(itemList, "Every item is tagged.");
     }
 
+    /** Recipes with the tag itself as an input. A recipe that names one item of the tag is not among them. */
     private List<String> acceptingRecipes(String tag) {
         String selector = "#" + tag;
-        var ids = new LinkedHashSet<String>();
-        var equivalents = new LinkedHashSet<>(tagMembers(tag));
-        payload.report().hardcodedRecipes().stream()
-                .filter(finding -> tag.equals(StagedChanges.plainTag(finding.suggestedTag())))
-                .filter(finding -> grids.containsKey(finding.recipeId()))
-                .forEach(finding -> {
-                    ids.add(finding.recipeId());
-                    equivalents.add(finding.hardcodedItem());
-                });
-        grids.values().stream().filter(grid -> usesTag(grid, selector, equivalents))
-                .forEach(grid -> ids.add(grid.recipeId()));
-        return List.copyOf(ids);
+        return grids.values().stream().filter(grid -> usesTag(grid, selector)).map(RecipeGridInfo::recipeId).toList();
     }
 
-    private boolean usesTag(RecipeGridInfo grid, String selector, Set<String> equivalents) {
+    private boolean usesTag(RecipeGridInfo grid, String selector) {
         for (int slot = 0; slot < 9; slot++) {
             String exact = staged.slotReplacement(grid.recipeId(), slot);
             if (exact != null) {
@@ -1301,10 +1471,7 @@ public final class MatchPatchController {
             }
             for (String input : grid.slots3x3().get(slot)) {
                 String replacement = staged.replacement(grid.recipeId(), input);
-                String current = replacement == null ? input : replacement;
-                if (selector.equals(current) || (current.startsWith("minecraft:") && equivalents.contains(current))) {
-                    return true;
-                }
+                if (selector.equals(replacement == null ? input : replacement)) return true;
             }
         }
         return false;
@@ -1403,9 +1570,7 @@ public final class MatchPatchController {
         if (clicked instanceof RecipeRow row) {
             selectedRecipe = row;
             if (editingSlot != null) closePicker();
-            if (mouseX < left + CHECKBOX_AREA && fixable(row.finding())) {
-                edit(() -> staged.setRewrite(row.finding(), !staged.hasRewrite(row.finding())));
-            }
+            if (mouseX < left + CHECKBOX_AREA) toggleRecipe(row);
             updateButtons();
             return;
         }

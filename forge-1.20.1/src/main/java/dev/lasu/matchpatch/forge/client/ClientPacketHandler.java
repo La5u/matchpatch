@@ -66,7 +66,11 @@ public final class ClientPacketHandler {
             byte[] bytes = OPEN.accept(chunk);
             if (bytes != null) {
                 OpenUiPayload payload = PayloadCodec.decodeGzip(bytes, OpenUiPayload.class);
-                minecraft.execute(() -> minecraft.setScreen(new MatchPatchScreen(payload)));
+                minecraft.execute(() -> {
+                    // A second /mp must not discard edits that the first screen already holds.
+                    if (minecraft.screen instanceof MatchPatchScreen shown && shown.hasUnsavedEdits()) return;
+                    minecraft.setScreen(new MatchPatchScreen(payload));
+                });
             }
         } catch (IllegalArgumentException e) {
             LOGGER.error("Could not read the Match & Patch report", e);

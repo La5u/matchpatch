@@ -91,6 +91,21 @@ class AuditWorkspaceTest {
         assertTrue(seen.add(ws.revision(app, instance, config)));
     }
 
+    @Test void aFailedApplyPutsTheOldDraftBack() throws Exception {
+        var ws = new AuditWorkspace(game.resolve("A"));
+        var live = pack("1", List.of(), true);
+        var app = applier(ws, live);
+        var bad = new dev.lasu.matchpatch.core.export.PatchPlan("1.20.1", "forge", "test", List.of(
+                new dev.lasu.matchpatch.core.export.PatchPlan.TagAddition("a:p", List.of("a:x"))), List.of(), List.of());
+        var sent = new DraftState(bad, null, null, "datapack", 9);
+        assertThrows(RuntimeException.class, () -> ws.apply(sent, app, "world", bad));
+        assertTrue(DraftStore.loadDraft(ws.directory()).isEmpty());
+        DraftStore.saveDraft(ws.directory(), new DraftState(null, null, null, "datapack", 3));
+        String old = Files.readString(ws.directory().resolve(DraftStore.DRAFT_FILE));
+        assertThrows(RuntimeException.class, () -> ws.apply(sent, app, "world", bad));
+        assertEquals(old, Files.readString(ws.directory().resolve(DraftStore.DRAFT_FILE)));
+    }
+
     @Test void worldLocalDraftAndExactSuppressionSurviveReopen() throws Exception {
         var a = new AuditWorkspace(game.resolve("A"));
         var b = new AuditWorkspace(game.resolve("B"));

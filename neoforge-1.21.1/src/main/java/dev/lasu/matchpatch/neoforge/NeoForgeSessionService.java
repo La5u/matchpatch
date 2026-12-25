@@ -257,7 +257,7 @@ public final class NeoForgeSessionService {
                     response = new ActionResponse(false, "Match & Patch needs permission level 2.", false, null);
                 } else {
                     LOGGER.info("{} requested Match & Patch action {}", name, request.type());
-                    response = process(request);
+                    response = process(request.received());
                 }
             } catch (Throwable e) {
                 LOGGER.error("Match & Patch action from {} failed", name, e);
@@ -429,8 +429,7 @@ public final class NeoForgeSessionService {
                 return new ActionResponse(true, "New recipe collisions: " + limit(collisions)
                         + ". Review before choosing Apply anyway.", false, null, true);
             }
-            workspace.saveDraft(requested, applier);
-            ApplyResult result = applier.apply(requested.format(),
+            ApplyResult result = workspace.apply(requested, applier,
                     "datapack".equals(requested.format()) ? workspace.target(state) : null, target);
             if (result.unchanged()) {
                 message.append(result.message()).append('.');

@@ -42,8 +42,10 @@ public final class MatchPatchScreen extends Screen implements UiHost {
 
     public MatchPatchScreen(OpenUiPayload payload) {
         super(Component.literal("Match & Patch"));
-        controller = new MatchPatchController(this, payload);
+        controller = new MatchPatchController(this, payload, MatchPatchController.REMEMBERED);
     }
+
+    boolean hasUnsavedEdits() { return controller.hasUnsavedEdits(); }
 
     void onResponse(ActionResponse response) { controller.onActionResponse(response); }
 
@@ -62,7 +64,7 @@ public final class MatchPatchScreen extends Screen implements UiHost {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        return super.keyPressed(keyCode, scanCode, modifiers)
+        return controller.arrowPressed(keyCode) || super.keyPressed(keyCode, scanCode, modifiers)
                 || controller.keyPressed(keyCode, modifiers, GLFW.glfwGetKeyName(keyCode, scanCode));
     }
 
@@ -194,8 +196,15 @@ public final class MatchPatchScreen extends Screen implements UiHost {
 
     @Override
     public void focusTextBox(String id) {
-        EditBox box = textBoxes.get(id);
-        if (box != null) setFocused(box);
+        setFocused(textBoxes.get(id));
+    }
+    @Override
+    public boolean isTextBoxFocused() {
+        return getFocused() instanceof EditBox;
+    }
+    @Override
+    public boolean isShiftDown() {
+        return hasShiftDown();
     }
     @Override
     public void copyToClipboard(String text) {

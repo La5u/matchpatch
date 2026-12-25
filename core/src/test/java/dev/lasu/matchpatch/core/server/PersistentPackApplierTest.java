@@ -152,6 +152,60 @@ class PersistentPackApplierTest {
         assertThrows(IllegalArgumentException.class, reopened::undo);
     }
 
+    private static PatchPlan fishPlan(int items) {
+        var ids = new ArrayList<String>();
+        for (int i = 0; i < items; i++) ids.add("example:item" + i);
+        return plan(List.of(new PatchPlan.TagAddition("forge:fish", ids)), List.of(), List.of());
+    }
+
+    private static final List<String> FISH = List.of("minecraft:cod", "example:item0", "example:item1", "example:item2");
+
+    @Test
+    void undoInACopiedWorldNeverInstallsTheOtherWorldsPatches() throws Exception {
+        var live = snapshot(false, FISH);
+        var applier = new PersistentPackApplier(game, game.resolve(WORLD), live, pack -> live);
+        for (int i = 1; i <= 3; i++) applier.apply("datapack", "world", fishPlan(i));
+        Path state = game.resolve("copy/.matchpatch/state.json");
+        Files.createDirectories(state.getParent());
+        Files.copy(game.resolve("world/.matchpatch/state.json"), state);
+        var copy = new PersistentPackApplier(game, game.resolve("copy/datapacks"), live, pack -> live);
+        for (int i = 0; i < 5 && copy.state(live).canUndo(); i++) {
+            copy.undo();
+            assertNull(copy.state(live).plan());
+            assertFalse(Files.exists(game.resolve("copy/datapacks/matchpatch_generated/" + TAG)));
+        }
+        assertFalse(copy.state(live).canUndo());
+        assertEquals(fishPlan(3), applier.state(live).plan());
+    }
+
+    @Test
+    void anUndoStepThatNoLongerFitsIsKeptUntilItFitsAgain() throws Exception {
+        var live = new AtomicReference<>(snapshot(true, FISH));
+        var applier = new PersistentPackApplier(game, game.resolve(WORLD), live.get(), pack -> live.get());
+        applier.apply("kubejs", fishPlan(1));
+        applier.apply("datapack", "world", fishPlan(2));
+        applier.apply("datapack", "world", fishPlan(3));
+        live.set(snapshot(false, FISH));
+        applier.refreshSnapshot(live.get());
+        applier.undo();
+        assertEquals(fishPlan(2), applier.state(live.get()).plan());
+        String history = applier.history();
+        var failure = assertThrows(IllegalArgumentException.class, applier::undo);
+        assertTrue(failure.getMessage().startsWith("The previous patch no longer fits"), failure.getMessage());
+        assertEquals(fishPlan(2), applier.state(live.get()).plan());
+        assertEquals(history, applier.history());
+        live.set(snapshot(true, FISH));
+        applier.refreshSnapshot(live.get());
+        applier.undo();
+        assertEquals(fishPlan(1), applier.state(live.get()).plan());
+        applier.apply("datapack", "world", fishPlan(2));
+        applier.undo();
+        assertEquals(fishPlan(1), applier.state(live.get()).plan());
+        applier.undo();
+        assertNull(applier.state(live.get()).plan());
+        assertFalse(applier.state(live.get()).canUndo());
+    }
+
     @Test
     void appliesThroughASymlinkedGameDirectoryButRefusesLinksInsideIt() throws Exception {
         Path real = Files.createDirectories(game.resolve("real"));

@@ -65,7 +65,9 @@ public final class MatchPatchFabricClient implements ClientModInitializer {
                         if (bytes != null) {
                             var payload = PayloadCodec.decodeGzip(bytes, OpenUiPayload.class);
                             client.execute(() -> {
-                                if (connected(client, handler, inbox)) {
+                                // A second /mp must not discard edits that the first screen already holds.
+                                if (connected(client, handler, inbox)
+                                        && !(client.screen instanceof MatchPatchScreen open && open.hasUnsavedEdits())) {
                                     client.setScreen(new MatchPatchScreen(payload));
                                 }
                             });

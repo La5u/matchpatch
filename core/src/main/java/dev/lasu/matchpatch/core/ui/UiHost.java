@@ -29,7 +29,10 @@ public interface UiHost {
     void setButtonLabel(String id, String label);
     void setButtonActive(String id, boolean active);
     void setTextBoxValue(String id, String value);
+    /** Takes the focus away from every widget when the ID is null. */
     void focusTextBox(String id);
+    boolean isTextBoxFocused();
+    boolean isShiftDown();
     void copyToClipboard(String text);
 
     void sendAction(UiSyncPayload.ActionRequest request);

@@ -90,6 +90,8 @@ public final class ClientPacketHandler {
             return;
         }
         if (minecraft.screen instanceof MatchPatchScreen screen) {
+            // A second /mp must not discard edits that the first screen already holds.
+            if (screen.hasUnsavedEdits()) return;
             screen.reopen(payload);
         } else {
             requester = null;

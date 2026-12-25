@@ -1,6 +1,7 @@
 package dev.lasu.matchpatch.core.ui;
 
 import java.util.List;
+import java.util.function.Predicate;
 
 /** Fixed-height rows with a scroll bar. Only whole rows are drawn, so none is cut off at the top or bottom. */
 final class ScrollList<T> {
@@ -80,6 +81,34 @@ final class ScrollList<T> {
         }
         int index = (int) ((mouseY - y + offset()) / rowHeight);
         return index < rows.size() ? rows.get(index) : null;
+    }
+
+    int rowsPerPage() {
+        return Math.max(1, height / rowHeight);
+    }
+
+    /** The selectable row this far from the given one, or the nearest at either end. Null when there is none. */
+    T step(T from, int by, Predicate<T> selectable) {
+        int way = by < 0 ? -1 : 1;
+        int current = from == null ? -1 : rows.indexOf(from);
+        int start = current < 0 ? (way > 0 ? 0 : rows.size() - 1)
+                : Math.max(0, Math.min(current + by, rows.size() - 1));
+        for (int index = start; index >= 0 && index < rows.size(); index += way) {
+            if (selectable.test(rows.get(index))) return rows.get(index);
+        }
+        for (int index = start - way; index >= 0 && index < rows.size(); index -= way) {
+            if (selectable.test(rows.get(index))) return rows.get(index);
+        }
+        return null;
+    }
+
+    /** Scrolls just enough to show the row. */
+    void reveal(T row) {
+        int index = row == null ? -1 : rows.indexOf(row);
+        if (index < 0) return;
+        int offset = offset();
+        if (index * rowHeight < offset) scrollTo(index * rowHeight);
+        else if ((index + 1) * rowHeight > offset + height) scrollTo((index + 1) * rowHeight - height);
     }
 
     void render(UiHost graphics, int mouseX, int mouseY, RowRenderer<T> renderer) {

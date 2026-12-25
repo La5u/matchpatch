@@ -135,9 +135,18 @@ public final class UiSyncPayload {
             this(type, plan, everyCompatEdits, almostUnifiedEdits, format, projectName, null);
         }
 
+        /** The same request from a client. Clients before 0.1.1 send no revision, so theirs never counts as current. */
+        public ActionRequest received() {
+            return revision != null ? this
+                    : new ActionRequest(type, plan, everyCompatEdits, almostUnifiedEdits, format, projectName, "");
+        }
+
         /** A refusal when the server state changed after the sender's screen loaded, or null. Exports change nothing. */
         public ActionResponse conflict(String current) {
             if (revision == null || type == ActionType.EXPORT_PROJECT || revision.equals(current)) return null;
+            if (revision != null && revision.isEmpty()) {
+                return new ActionResponse(false, "Update Match & Patch on this client to the server's version.", false, null);
+            }
             return new ActionResponse(false, "The patch, draft or settings changed after you opened this screen. "
                     + "Export your edits to keep them, then reopen /mp.", false, null);
         }

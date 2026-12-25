@@ -14,6 +14,7 @@ import dev.lasu.matchpatch.core.draft.DraftStore;
 import dev.lasu.matchpatch.core.export.DatapackExporter;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 
+import dev.lasu.matchpatch.core.export.PatchPlan;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -66,6 +67,27 @@ public final class AuditWorkspace {
         String base = applier == null ? null : DraftState.baseOf(applier.state(applier.refreshedSnapshot()).plan());
         DraftStore.saveDraft(directory, new DraftState(draft.plan(), draft.everyCompatEdits(), draft.almostUnifiedEdits(),
                 draft.format(), draft.savedAtEpochMs(), base));
+    }
+
+    /**
+     * Keeps the staged edits on disk while the game reloads, in case that crashes. A failed apply puts the old draft
+     * back, because the sender still shows its edits as unsaved.
+     */
+    public ApplyResult apply(DraftState draft, PersistentPackApplier applier, String target, PatchPlan plan) throws IOException {
+        Path file = directory.resolve(DraftStore.DRAFT_FILE);
+        String old = Files.exists(file) ? Files.readString(file) : null;
+        saveDraft(draft, applier);
+        try {
+            return applier.apply(draft.format(), target, plan);
+        } catch (RuntimeException failure) {
+            try {
+                if (old == null) DraftStore.clearDraft(directory);
+                else DatapackExporter.writeToDirectory(directory, Map.of(DraftStore.DRAFT_FILE, old));
+            } catch (IOException e) {
+                failure.addSuppressed(e);
+            }
+            throw failure;
+        }
     }
 
     private static String content(Path file) {

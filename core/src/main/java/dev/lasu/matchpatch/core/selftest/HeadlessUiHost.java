@@ -108,6 +108,8 @@ final class HeadlessUiHost implements UiHost {
     @Override public void setButtonLabel(String id, String label) { buttons.get(id).label = label; }
     @Override public void setButtonActive(String id, boolean active) { buttons.get(id).active = active; }
     @Override public void focusTextBox(String id) {}
+    @Override public boolean isTextBoxFocused() { return false; }
+    @Override public boolean isShiftDown() { return false; }
     @Override public void copyToClipboard(String text) {}
     @Override public void setTextBoxValue(String id, String value) { textBoxes.get(id).accept(value); }
     @Override public void sendAction(ActionRequest request) { this.request = request; }

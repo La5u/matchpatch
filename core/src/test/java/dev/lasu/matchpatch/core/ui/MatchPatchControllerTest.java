@@ -575,6 +575,196 @@ class MatchPatchControllerTest {
         assertEquals("test:b", controller.selectedRecipeId());
     }
 
+    private boolean isStaged(String recipe) {
+        host.press("action.apply");
+        var rewrites = host.request.plan().recipeRewrites();
+        controller.onActionResponse(new ActionResponse(false, "", false, null));
+        return rewrites.stream().anyMatch(rewrite -> rewrite.recipeId().equals(recipe));
+    }
+
+    @Test
+    void shiftClickCopiesTheFirstRowsStateToTheRangeInOneUndoStep() {
+        open(List.of(finding("test:a", OAK, 1, true), finding("test:locked", OAK, 1, false),
+                finding("test:b", OAK, 1, true), finding("test:c", OAK, 1, true)));
+        int x = 12, first = 55 + 22;
+        host.shift = true;
+        controller.mouseClicked(x, first, 0);
+        assertEquals(1, controller.stagedCount());
+        controller.mouseClicked(x, first + 2 * 22, 0);
+        assertEquals(2, controller.stagedCount());
+        controller.mouseClicked(x, first + 3 * 22, 0);
+        assertEquals(3, controller.stagedCount());
+        assertFalse(isStaged("test:locked"));
+        undoEdit();
+        assertEquals(2, controller.stagedCount());
+        host.shift = false;
+        controller.mouseClicked(x, first + 2 * 22, 0);
+        assertEquals(1, controller.stagedCount());
+        host.shift = true;
+        controller.mouseClicked(x, first, 0);
+        assertEquals(0, controller.stagedCount());
+    }
+
+    @Test
+    void arrowsMoveTheSelectionPastHeadingsAndEnterTogglesIt() {
+        open(List.of(finding("test:a", OAK, 1, true), finding("test:b", OAK, 1, true), finding("test:lone", MODDED, 1, true)));
+        assertEquals("test:a", controller.selectedRecipeId());
+        assertTrue(controller.arrowPressed(265));
+        assertEquals("test:a", controller.selectedRecipeId());
+        host.focused = "search";
+        controller.arrowPressed(264);
+        assertNull(host.focused);
+        assertEquals("test:b", controller.selectedRecipeId());
+        controller.arrowPressed(264);
+        assertEquals("test:lone", controller.selectedRecipeId());
+        controller.arrowPressed(267);
+        assertEquals(RECIPE, controller.selectedRecipeId());
+        controller.arrowPressed(265);
+        assertTrue(controller.keyPressed(257, 0, null));
+        assertTrue(isStaged("test:lone"));
+        controller.arrowPressed(266);
+        assertEquals("test:a", controller.selectedRecipeId());
+        assertFalse(controller.arrowPressed(257));
+        for (String tab : List.of("items", "conflicts", "wood", "diagnose")) {
+            host.press("tab." + tab);
+            assertTrue(controller.arrowPressed(264), tab);
+            controller.arrowPressed(265);
+            controller.render(0, 0);
+        }
+        host.press("tab.draft");
+        assertFalse(controller.arrowPressed(264));
+        assertFalse(controller.keyPressed(257, 0, null));
+    }
+
+    @Test
+    void keysAndSortingWorkOnEmptyLists() {
+        for (String tab : List.of("items", "recipes", "conflicts", "wood", "diagnose")) {
+            host.press("tab." + tab);
+            host.textBoxes.get("search").accept("nothing matches this");
+            for (int key : List.of(264, 265, 266, 267)) controller.arrowPressed(key);
+            if (host.buttons.containsKey("sort")) host.press("sort");
+            controller.keyPressed(257, 0, null);
+            controller.render(20, 60);
+        }
+        assertEquals(0, controller.stagedCount());
+    }
+
+    @Test
+    void enterTogglesInEveryListTab() {
+        for (String tab : List.of("items", "recipes", "conflicts", "wood")) {
+            host.press("tab." + tab);
+            controller.arrowPressed(264);
+            int before = controller.stagedCount();
+            host.typing = true;
+            assertFalse(controller.keyPressed(257, 0, null));
+            host.typing = false;
+            controller.keyPressed(257, 0, null);
+            assertEquals(before + 1, controller.stagedCount(), tab);
+        }
+    }
+
+    @Test
+    void sortsByNameOrModAndKeepsAnExactMatchFirst() {
+        open(List.of(finding("zmod:apple", OAK, 1, true), finding("amod:pear", OAK, 1, true), finding("zmod:Fig", MODDED, 1, true)));
+        java.util.function.Supplier<List<String>> shown = () -> {
+            host.text.clear();
+            controller.render(0, 0);
+            return host.text.stream().filter(line -> line.matches("[az]mod:\\w+")).distinct().limit(3).toList();
+        };
+        host.press("sort");
+        assertEquals("Sort: Name", host.buttons.get("sort").label);
+        assertEquals(List.of("amod:pear", "zmod:apple", "zmod:Fig"), shown.get());
+        assertFalse(host.text.contains("2 recipes"));
+        host.press("sort");
+        assertEquals(List.of("amod:pear", "zmod:apple", "zmod:Fig"), shown.get());
+        host.assertButtonLabelsFit();
+        host.press("sort");
+        assertTrue(shown.get().contains("zmod:apple"));
+        assertTrue(host.text.contains("2 recipes"));
+    }
+
+    @Test
+    void aReopenedMenuStartsOnTheLastTabWithTheSameSortOrder() {
+        var view = new MatchPatchController.View();
+        controller = new MatchPatchController(host, payload, view);
+        controller.init(432, 270);
+        host.press("sort");
+        host.press("tab.recipes");
+        controller = new MatchPatchController(host, payload, view);
+        controller.init(432, 270);
+        assertTrue(host.buttons.containsKey("output.plus"));
+        assertEquals("Sort: Name", host.buttons.get("sort").label);
+        controller = new MatchPatchController(host, payload);
+        controller.init(432, 270);
+        assertFalse(host.buttons.containsKey("output.plus"));
+    }
+
+    @Test
+    void undoKeysLeaveThePatchAloneWhileTyping() {
+        host.press("selectShown");
+        host.typing = true;
+        undoEdit();
+        assertEquals(1, controller.stagedCount());
+        host.typing = false;
+        undoEdit();
+        assertEquals(0, controller.stagedCount());
+    }
+
+    private boolean closes() {
+        int before = host.closed;
+        controller.keyPressed(256);
+        return host.closed > before;
+    }
+
+    @Test
+    void closingWarnsOnceEvenWhileTheServerIsWorking() {
+        assertTrue(closes());
+        host.press("selectShown");
+        assertTrue(controller.hasUnsavedEdits());
+        host.press("action.save_draft");
+        assertFalse(closes());
+        assertTrue(controller.statusMessage().contains("waiting for the server"));
+        controller.onActionResponse(new ActionResponse(false, "Failed.", false, null));
+        assertFalse(closes());
+        assertTrue(closes());
+    }
+
+    @Test
+    void anOldClientIsToldToUpdateButServerCommandsAreExempt() {
+        var command = new ActionRequest(ActionType.UNDO, null, null, null, null, null);
+        assertNull(command.conflict("new"));
+        assertTrue(command.received().conflict("new").message().startsWith("Update Match & Patch"));
+        var export = new ActionRequest(ActionType.EXPORT_PROJECT, null, null, null, null, null);
+        assertNull(export.received().conflict("new"));
+    }
+
+    @Test
+    void undoAfterApplyBringsBackTheTagItemsOfARewrite() {
+        var old = payload.report();
+        var group = old.duplicateGroups().get(0);
+        var linked = new HardcodedRecipeFinding("fix", "test:a", "test", "minecraft:crafting_shaped", "test:a", 1,
+                RECIPE, "forge:chairs", "wood", 1, "Reason.", true, group.id());
+        var staged = new StagedChanges();
+        staged.load(withReport(List.of(linked), null));
+        staged.setRewrite(linked, true);
+        var before = staged.plan();
+        assertEquals(List.of(RECIPE), before.tagAdditions().get(0).items());
+        // After the Apply, the scan no longer reports the rewritten recipe.
+        staged.load(withReport(List.of(), before));
+        assertEquals(before.tagAdditions(), staged.plan().tagAdditions());
+        staged.setRewrite(linked, false);
+        staged.setRewrite(linked, true);
+        assertEquals(before.tagAdditions(), staged.plan().tagAdditions());
+    }
+
+    private OpenUiPayload withReport(List<HardcodedRecipeFinding> findings, PatchPlan active) {
+        var old = payload.report();
+        var report = new AuditReport(old.mcVersion(), old.loader(), old.tagNamespace(), old.summary(), List.of(),
+                findings, old.duplicateGroups(), old.woodMatrix(), List.of(), List.of(), List.of());
+        return new OpenUiPayload(report, new ApplyState(active, true, "world", "datapack", true, List.of()), null,
+                payload.everyCompat(), payload.almostUnified(), true, "World", "datapack", payload.recipeGrids());
+    }
+
     @Test
     void rowsShowOnlyLowScores() {
         open(List.of(finding("test:a", OAK, 0.92, true), finding("test:b", OAK, 0.92, true)));
@@ -936,6 +1126,9 @@ class MatchPatchControllerTest {
         long time;
         int scissorDepth;
         int registryLookups;
+        boolean shift;
+        boolean typing;
+        int closed;
 
         void press(String id) {
             Button button = buttons.get(id);
@@ -986,9 +1179,11 @@ class MatchPatchControllerTest {
         @Override public void setButtonActive(String id, boolean active) { buttons.get(id).active = active; }
         @Override public void setTextBoxValue(String id, String value) { textBoxes.get(id).accept(value); }
         @Override public void focusTextBox(String id) { focused = id; }
+        @Override public boolean isTextBoxFocused() { return typing; }
+        @Override public boolean isShiftDown() { return shift; }
         @Override public void copyToClipboard(String text) { clipboard = text; }
         @Override public void sendAction(ActionRequest request) { this.request = request; }
-        @Override public void closeScreen() {}
+        @Override public void closeScreen() { closed++; }
         @Override public long nowMillis() { return time; }
     }
 }
