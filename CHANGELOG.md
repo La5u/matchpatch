@@ -6,6 +6,8 @@
 
 ## 0.1.2
 
+- Lists show names instead of long IDs. The mod is named once per heading, and hovering a row still shows the full ID.
+- Review shows one row per replacement, with the recipes it changes, instead of one row per recipe.
 - Diagnose no longer repeats the ID of the selected row, and Draft hides its recipe count when it is zero.
 - Shorter explanations next to recipe suggestions.
 - The Fabric files now only load on the Minecraft version they were built for.

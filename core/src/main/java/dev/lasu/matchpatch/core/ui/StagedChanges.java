@@ -38,8 +38,12 @@ final class StagedChanges {
         }
     }
 
-    /** One removable line on the Draft tab. The icon is an item ID, a #tag or null. */
-    record Entry(String icon, String text, Runnable remove) {}
+    /** One removable line on the Draft tab. The icon is an item ID, a #tag or null. The recipe is null for other changes. */
+    record Entry(String icon, String text, Runnable remove, String recipe) {
+        Entry(String icon, String text, Runnable remove) {
+            this(icon, text, remove, null);
+        }
+    }
 
     private final Map<String, Set<String>> tags = new LinkedHashMap<>();
     private final Map<RewriteKey, PatchPlan.RecipeRewrite> rewrites = new LinkedHashMap<>();
@@ -671,9 +675,9 @@ final class StagedChanges {
                     + " -> " + rewrite.replacement() : "";
             String count = rewrite.outputCountOverride() == null ? "" : "Output x" + rewrite.outputCountOverride();
             String details = input.isEmpty() ? count : count.isEmpty() ? input : input + ", " + count;
-            result.add(new Entry(rewrite.fromItem(), key.recipe() + slot + ": " + details, () -> rewrites.remove(key)));
+            result.add(new Entry(rewrite.fromItem(), key.recipe() + slot + ": " + details, () -> rewrites.remove(key), key.recipe()));
         });
-        removals.forEach(recipe -> result.add(new Entry(null, "Disable " + recipe, () -> removals.remove(recipe))));
+        removals.forEach(recipe -> result.add(new Entry(null, "Disable " + recipe, () -> removals.remove(recipe), recipe)));
         conversions.forEach(conversion -> result.add(new Entry(conversion.outputItem(), "Convert "
                 + conversion.inputItem() + " -> " + conversion.outputItem(), () -> conversions.remove(conversion))));
         woodTypes.forEach((mod, values) -> values.forEach((name, enabled) -> result.add(new Entry(null,

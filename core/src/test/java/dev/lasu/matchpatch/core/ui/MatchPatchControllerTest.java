@@ -208,7 +208,7 @@ class MatchPatchControllerTest {
         assertTrue(host.text.contains("x2 -> "));
         assertTrue(host.text.contains("x3"));
         assertTrue(host.text.stream().anyMatch(line -> line.startsWith("minecraft:oak")));
-        assertTrue(host.text.contains("#" + TAG));
+        assertTrue(host.text.stream().anyMatch(line -> line.endsWith(" -> #planks")), host.text.toString());
         host.press("draft.review");
         controller.mouseClicked(22, 56, 0);
         assertEquals(2, controller.stagedCount());
@@ -536,7 +536,11 @@ class MatchPatchControllerTest {
     }
 
     private static HardcodedRecipeFinding finding(String recipe, String item, double score, boolean fixable) {
-        return new HardcodedRecipeFinding("fix:" + recipe, recipe, "test", "minecraft:crafting_shaped", recipe, 1,
+        return finding(recipe, item, score, fixable, recipe);
+    }
+
+    private static HardcodedRecipeFinding finding(String recipe, String item, double score, boolean fixable, String result) {
+        return new HardcodedRecipeFinding("fix:" + recipe, recipe, "test", "minecraft:crafting_shaped", result, 1,
                 item, TAG, "wood", score, "Reason.", fixable, null);
     }
 
@@ -668,6 +672,29 @@ class MatchPatchControllerTest {
             controller.render(20, 60);
         }
         assertEquals(0, controller.stagedCount());
+    }
+
+    @Test
+    void rowsSayTheModAndTheReplacementOnce() {
+        open(List.of(finding("macaw:red_chair", OAK, 1, true), finding("macaw:blue_chair", OAK, 1, true),
+                finding("macaw:green_chair", OAK, 1, true)));
+        assertEquals(1, host.text.stream().filter("Macaw"::equals).count(), host.text.toString());
+        host.press("selectShown");
+        host.press("tab.draft");
+        host.press("draft.review");
+        host.text.clear();
+        controller.render(70, 60);
+        assertEquals(1, host.text.stream().filter(line -> line.contains(" -> ")).count(), host.text.toString());
+        assertTrue(host.text.stream().anyMatch(line -> line.startsWith("3 recipes: Red Chair, Blue Chair")), host.text.toString());
+        for (String id : List.of("macaw:red_chair", "macaw:blue_chair", "macaw:green_chair")) {
+            assertTrue(host.tooltip.stream().anyMatch(line -> line.startsWith(id)), host.tooltip.toString());
+        }
+    }
+
+    @Test
+    void recipesWithTheSameNameStillGetTheirPath() {
+        open(List.of(finding("a:stew_from_red", OAK, 1, true, "a:stew"), finding("a:stew_from_brown", OAK, 1, true, "a:stew")));
+        assertTrue(host.text.containsAll(List.of("stew_from_red", "stew_from_brown")), host.text.toString());
     }
 
     @Test
