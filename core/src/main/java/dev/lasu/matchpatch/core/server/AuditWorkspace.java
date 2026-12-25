@@ -2,10 +2,14 @@ package dev.lasu.matchpatch.core.server;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import dev.lasu.matchpatch.core.config.AlmostUnifiedConfig;
+import dev.lasu.matchpatch.core.config.CompanionConfigBackup;
+import dev.lasu.matchpatch.core.config.EveryCompatConfig;
 import dev.lasu.matchpatch.core.analyze.AuditReport;
 import dev.lasu.matchpatch.core.analyze.DuplicateGroup;
 import dev.lasu.matchpatch.core.analyze.GapAnalyzer;
 import dev.lasu.matchpatch.core.analyze.PackDiagnostics;
+import dev.lasu.matchpatch.core.draft.DraftState;
 import dev.lasu.matchpatch.core.draft.DraftStore;
 import dev.lasu.matchpatch.core.export.DatapackExporter;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
@@ -17,12 +21,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.UUID;
 
 /** World-local operator settings and portable, text-only audit output. */
 public final class AuditWorkspace {
@@ -40,6 +46,34 @@ public final class AuditWorkspace {
 
     public Path directory() {
         return directory;
+    }
+
+    /**
+     * Identifies everything a client action can replace: the patch and its undo step, the destination, the draft, the
+     * companion configs and their undo record. A request based on an older one is refused.
+     */
+    public String revision(PersistentPackApplier applier, Path instanceState, Path config) {
+        String state = JSON.toJson(Arrays.asList(applier == null ? null : applier.history(),
+                selected != null || applier == null ? selected : target(applier.state(applier.refreshedSnapshot())),
+                content(directory.resolve(DraftStore.DRAFT_FILE)), content(instanceState.resolve(CompanionConfigBackup.FILE)),
+                content(config.resolve(EveryCompatConfig.FILE_NAME)), content(config.resolve(AlmostUnifiedConfig.UNIFY_FILE)),
+                content(config.resolve(AlmostUnifiedConfig.MATERIALS_FILE))));
+        return UUID.nameUUIDFromBytes(state.getBytes(StandardCharsets.UTF_8)).toString();
+    }
+
+    /** Saves a draft along with the patch it was made for, so reopening it over another patch gives a warning. */
+    public void saveDraft(DraftState draft, PersistentPackApplier applier) throws IOException {
+        String base = applier == null ? null : DraftState.baseOf(applier.state(applier.refreshedSnapshot()).plan());
+        DraftStore.saveDraft(directory, new DraftState(draft.plan(), draft.everyCompatEdits(), draft.almostUnifiedEdits(),
+                draft.format(), draft.savedAtEpochMs(), base));
+    }
+
+    private static String content(Path file) {
+        try {
+            return Files.exists(file) ? Files.readString(file) : null;
+        } catch (IOException e) {
+            return "unreadable";
+        }
     }
 
     public String target(ApplyState state) {

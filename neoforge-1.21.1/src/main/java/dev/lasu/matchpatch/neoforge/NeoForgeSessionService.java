@@ -190,13 +190,7 @@ public final class NeoForgeSessionService {
 
                 @Override
                 public ActionResponse handle(ActionRequest request) throws IOException {
-                    try {
-                        return process(request);
-                    } catch (IOException | RuntimeException e) {
-                        throw e;
-                    } catch (Exception e) {
-                        throw new IOException(e);
-                    }
+                    return process(request);
                 }
 
                 @Override
@@ -322,21 +316,37 @@ public final class NeoForgeSessionService {
         return new OpenUiPayload(report, applyState, draft, everyCompat, almostUnified, loaded("kubejs"), target, format,
                 UiSyncPayload.buildRecipeGrids(applier.exportSnapshot(snapshot), report, applyState.plan()), hasCompanionBackup(),
                 UiSyncPayload.Diagnostics.gather(snapshot, applyState, stateDir().getParent(),
-                        server.submit(() -> NeoForgeRegistryExtractor.overrides(server)).join()));
+                        server.submit(() -> NeoForgeRegistryExtractor.overrides(server)).join()), revision());
     }
 
-    private ActionResponse process(ActionRequest request) throws Exception {
+    private String revision() {
+        return workspace.revision(applier, stateDir(), configDir());
+    }
+
+    /** Refuses a request from a screen that no longer matches the server, and tells the sender the new revision. */
+    private ActionResponse process(ActionRequest request) {
+        ActionResponse conflict = request.conflict(revision());
+        if (conflict != null) return conflict;
+        ActionResponse response;
+        try {
+            response = act(request);
+        } catch (Exception | LinkageError e) {
+            LOGGER.error("Match & Patch action {} failed", request.type(), e);
+            response = new ActionResponse(false, "Failed: " + describe(e), false, null);
+        }
+        return request.answer(response, revision());
+    }
+
+    private ActionResponse act(ActionRequest request) throws Exception {
         switch (request.type()) {
             // These compare against or change live data, so they always start from a fresh scan.
             case APPLY, CONFIRM_APPLY, UNDO, RESET, IMPORT_PROJECT -> scan();
             default -> ensureScanned();
         }
-        ActionResponse conflict = request.conflict(applier.state(snapshot));
-        if (conflict != null) return conflict;
         return switch (request.type()) {
             case APPLY, CONFIRM_APPLY -> apply(request);
             case SAVE_DRAFT -> {
-                DraftStore.saveDraft(workspace.directory(), draft(request));
+                workspace.saveDraft(draft(request), applier);
                 yield new ActionResponse(true, "Draft saved.", false, null);
             }
             case CLEAR_DRAFT -> {
@@ -419,7 +429,7 @@ public final class NeoForgeSessionService {
                 return new ActionResponse(true, "New recipe collisions: " + limit(collisions)
                         + ". Review before choosing Apply anyway.", false, null, true);
             }
-            DraftStore.saveDraft(workspace.directory(), requested);
+            workspace.saveDraft(requested, applier);
             ApplyResult result = applier.apply(requested.format(),
                     "datapack".equals(requested.format()) ? workspace.target(state) : null, target);
             if (result.unchanged()) {
@@ -471,7 +481,7 @@ public final class NeoForgeSessionService {
             DraftStore.saveDraft(workspace.directory(), new DraftState(old.plan(),
                     isEmpty(requested.everyCompatEdits()) ? old.everyCompatEdits() : null,
                     isEmpty(requested.almostUnifiedEdits()) ? old.almostUnifiedEdits() : null,
-                    old.format(), old.savedAtEpochMs()));
+                    old.format(), old.savedAtEpochMs(), old.base()));
         }
         return new ActionResponse(true, message, true, payload(null));
     }
@@ -506,7 +516,7 @@ public final class NeoForgeSessionService {
             });
             if (!missing.isEmpty()) warnings.add("Items not installed here: " + limit(List.copyOf(missing)));
         }
-        DraftStore.saveDraft(workspace.directory(), project);
+        workspace.saveDraft(project, applier);
         String message = "Imported " + name + " as the current draft."
                 + (warnings.isEmpty() ? "" : " Warning: " + String.join("; ", warnings) + ".");
         return new ActionResponse(true, message, false, payload(null));

@@ -6,6 +6,7 @@ import dev.lasu.matchpatch.core.analyze.HardcodedRecipeFinding;
 import dev.lasu.matchpatch.core.config.AlmostUnifiedConfig;
 import dev.lasu.matchpatch.core.config.AlmostUnifiedEdits;
 import dev.lasu.matchpatch.core.config.EveryCompatEdits;
+import dev.lasu.matchpatch.core.draft.DraftState;
 import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionRequest;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionType;
@@ -55,7 +56,7 @@ final class StagedChanges {
 
     void load(OpenUiPayload next) {
         payload = next;
-        revision = next.applyState().revision();
+        revision = next.revision();
         var draft = next.draft();
         loadPlan(draft != null && draft.plan() != null ? draft.plan() : next.applyState().plan());
         clearCompanions();
@@ -64,14 +65,51 @@ final class StagedChanges {
             copy(draft.everyCompatEdits().entryToggles(), entries);
             modPriorities = draft.almostUnifiedEdits().modPriorities();
             ignoredTags = draft.almostUnifiedEdits().ignoredTags();
+            dropSavedCompanions();
         }
         format = "kubejs".equals(next.packFormat()) ? "kubejs" : "datapack";
     }
 
-    /** Keeps the staged plan. Staged companion settings go away once the server saved or restored them. */
-    void companionsAnswered(OpenUiPayload next, boolean done) {
+    boolean matchesActivePatch() {
+        var active = new StagedChanges();
+        active.payload = payload;
+        active.loadPlan(payload.applyState().plan());
+        String applied = payload.applyState().format();
+        return active.plan().equals(plan()) && (applied == null || applied.equals(format));
+    }
+
+    /** Whether the saved draft was made while another patch was active, so applying it could bring old fixes back. */
+    boolean draftOutdated() {
+        var draft = payload.draft();
+        return draft != null && draft.plan() != null && draft.base() != null
+                && !draft.base().equals(DraftState.baseOf(payload.applyState().plan())) && !matchesActivePatch();
+    }
+
+    /** Keeps the staged plan. Staged companion settings go away once the server saved them or already has them. */
+    void companionsAnswered(OpenUiPayload next, boolean saved) {
         payload = next;
-        if (done) clearCompanions();
+        if (saved) {
+            clearCompanions();
+            return;
+        }
+        dropSavedCompanions();
+    }
+
+    private void dropSavedCompanions() {
+        dropSaved(woodTypes, payload.everyCompat().woodTypes());
+        dropSaved(entries, payload.everyCompat().entries());
+        if (payload.almostUnified().modPriorities().equals(modPriorities)) modPriorities = null;
+        if (payload.almostUnified().ignoredTags().equals(ignoredTags)) ignoredTags = null;
+    }
+
+    private static void dropSaved(Map<String, Map<String, Boolean>> staged, Map<String, Map<String, Boolean>> saved) {
+        staged.forEach((mod, values) -> values.entrySet().removeIf(entry ->
+                saved.getOrDefault(mod, Map.of()).getOrDefault(entry.getKey(), true).equals(entry.getValue())));
+        staged.values().removeIf(Map::isEmpty);
+    }
+
+    void revision(String next) {
+        revision = next;
     }
 
     private void clearCompanions() {
@@ -351,10 +389,10 @@ final class StagedChanges {
             var oldItems = before.tags.getOrDefault(tag, Set.of());
             var newItems = after.tags.getOrDefault(tag, Set.of());
             var details = new ArrayList<String>();
-            newItems.stream().filter(item -> !oldItems.contains(item)).forEach(item -> details.add("+ " + item));
-            int added = details.size();
             oldItems.stream().filter(item -> !newItems.contains(item)).forEach(item -> details.add("- " + item));
-            int removed = details.size() - added;
+            int removed = details.size();
+            newItems.stream().filter(item -> !oldItems.contains(item)).forEach(item -> details.add("+ " + item));
+            int added = details.size() - removed;
             if (details.isEmpty()) continue;
             changedTags.add("#" + tag);
             if (details.size() == 1) {

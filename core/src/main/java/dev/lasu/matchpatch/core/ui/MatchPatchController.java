@@ -132,6 +132,7 @@ public final class MatchPatchController {
     private String projectName = "";
     private ActionType pending;
     private boolean dirty;
+    private boolean hasDraft;
     /** Edits that saving only the companion config leaves unsaved. */
     private boolean planDirty;
     private boolean closeWarned;
@@ -178,10 +179,12 @@ public final class MatchPatchController {
         this.host = host;
         use(payload);
         staged.load(payload);
+        if (staged.draftOutdated()) say(DRAFT_OUTDATED, GOLD);
     }
 
     private void use(OpenUiPayload next) {
         payload = next;
+        hasDraft = next.draft() != null;
         diagnostics = null;
         inspected = null;
         loadEntries();
@@ -209,20 +212,27 @@ public final class MatchPatchController {
         if (response.refreshedPayload() != null) {
             use(response.refreshedPayload());
             if (action == ActionType.SAVE_COMPANION_CONFIG || action == ActionType.UNDO_COMPANION_CONFIG) {
-                staged.companionsAnswered(payload, response.ok());
-                if (response.ok()) dirty = planDirty;
+                boolean saved = response.ok() && action == ActionType.SAVE_COMPANION_CONFIG;
+                staged.companionsAnswered(payload, saved);
+                if (staged.everyCompatCount() + staged.almostUnifiedCount() == 0) dirty = planDirty;
             } else {
                 staged.load(payload);
                 // Undo and reset load what the server has, so nothing is unsaved even when a part of them failed.
                 dirty = !response.ok() && action != ActionType.UNDO && action != ActionType.RESET;
-                planDirty = dirty;
+                // When only the companion write failed, the staged plan is already the active one.
+                planDirty = dirty && !staged.matchesActivePatch();
+                if (staged.draftOutdated()) say((message + " " + DRAFT_OUTDATED).strip(), response.ok() ? GOLD : RED);
             }
         } else if (response.ok() && action == ActionType.SAVE_DRAFT) {
             dirty = false;
             planDirty = false;
+            hasDraft = true;
         }
+        if (response.revision() != null) staged.revision(response.revision());
         rebuildWidgets();
     }
+
+    private static final String DRAFT_OUTDATED = "This draft was saved for a different patch. Check Review before applying.";
 
     private void say(String text, int color) {
         message = text == null ? "" : text;
@@ -796,7 +806,7 @@ public final class MatchPatchController {
             case RESET -> hasPlan || payload.applyState().canUndo();
             case EXPORT_PROJECT, IMPORT_PROJECT -> !projectName.isEmpty();
             case SAVE_COMPANION_CONFIG -> staged.everyCompatCount() + staged.almostUnifiedCount() > 0;
-            case CLEAR_DRAFT -> dirty || payload.draft() != null || stagedTotal > 0;
+            case CLEAR_DRAFT -> dirty || hasDraft || stagedTotal > 0;
             default -> true;
         }));
         label(serverButtons.get(ActionType.APPLY), confirmApply ? "Apply anyway" : "Apply");
@@ -1666,7 +1676,7 @@ public final class MatchPatchController {
                 if (inside(mouseX, mouseY, sideX, previewY() + RECIPE_HEIGHT + 4, sideWidth, 18)) {
                     String others = rivalMods(collision).stream().map(this::modName).collect(Collectors.joining(" or "));
                     hoverText = tooltipLines("Disables every " + modName(collision.self().mod())
-                            + " recipe that takes the same input as a recipe from " + others + ".", "Click again to undo.");
+                            + " recipe that takes the same input as a recipe from " + others + ".", "Click again to re-enable them.");
                 }
             }
             wrapped(collision.clash().findings().stream()
@@ -1850,7 +1860,12 @@ public final class MatchPatchController {
             text(before, rowX + 4, y + 12, beforeWidth, GRAY);
             text(change.after(), rowX + 4 + beforeWidth, y + 12, width - 8 - beforeWidth, GREEN);
             if (hovered && !change.details().isEmpty()) {
-                var details = new ArrayList<>(change.details().subList(0, Math.min(12, change.details().size())));
+                // Removals come first. Keep room for both kinds when the list is cut.
+                int removed = (int) change.details().stream().filter(line -> line.startsWith("- ")).count();
+                int added = change.details().size() - removed;
+                int showRemoved = Math.min(removed, Math.max(6, 12 - added));
+                var details = new ArrayList<>(change.details().subList(0, showRemoved));
+                details.addAll(change.details().subList(removed, removed + Math.min(added, 12 - showRemoved)));
                 if (change.details().size() > 12) details.add("+" + (change.details().size() - 12) + " more");
                 if (cut(change.label(), width - 8)) details.add(0, change.label());
                 hoverText = tooltipLines(details.toArray(String[]::new));

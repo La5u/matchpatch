@@ -328,6 +328,7 @@ class PersistentPackApplierTest {
         var reloads = new AtomicInteger();
         var applier = new PersistentPackApplier(game, game.resolve(WORLD), live, pack -> {
             reloads.incrementAndGet();
+            if (pack == null) return live;
             try {
                 String text = Files.readString(pack.resolve(TAG));
                 return snapshot(false, text.contains("minecraft:salmon") ? List.of("minecraft:cod", "minecraft:salmon")
@@ -356,8 +357,23 @@ class PersistentPackApplierTest {
         assertEquals(expected, Files.readString(tag));
         assertTrue(applier.apply("datapack", "world", b).unchanged());
 
+        assertEquals(List.of("tampered"), editedCopies());
+        Files.writeString(tag, "mine");
         applier.undo();
         assertEquals(a, applier.state(live).plan());
+        assertTrue(editedCopies().contains("mine"));
+        Files.writeString(tag, "mine again");
+        assertTrue(applier.reset().warnings().get(0).contains("world/.matchpatch/edited/"));
+        assertFalse(Files.exists(tag));
+        assertEquals(3, editedCopies().size());
+    }
+
+    private List<String> editedCopies() throws Exception {
+        try (var files = Files.walk(game.resolve("world/.matchpatch/edited"))) {
+            var texts = new java.util.ArrayList<String>();
+            for (Path file : files.filter(Files::isRegularFile).sorted().toList()) texts.add(Files.readString(file));
+            return texts;
+        }
     }
 
     private static RegistrySnapshot snapshot(boolean kubejs, RecipeInfo... recipes) {

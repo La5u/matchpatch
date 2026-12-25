@@ -17,7 +17,7 @@ import java.util.Objects;
 
 /** One instance-wide undo record. Legacy companion-undo/ snapshots lack ownership data and stay untouched. */
 public final class CompanionConfigBackup {
-    private static final String FILE = "companion-undo.json";
+    public static final String FILE = "companion-undo.json";
     private static final Gson JSON = new Gson();
 
     // The editors read UTF-8. A null original means this operation created the file.

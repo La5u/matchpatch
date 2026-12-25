@@ -318,6 +318,41 @@ class MatchPatchControllerTest {
         }
     }
 
+    private OpenUiPayload answer(PatchPlan active, DraftState draft) {
+        return new OpenUiPayload(payload.report(), new ApplyState(active, true, "world", "datapack", true, List.of()), draft,
+                payload.everyCompat(), payload.almostUnified(), true, "World", "datapack", payload.recipeGrids(), false);
+    }
+
+    @Test
+    void savingCompanionSettingsAfterTheirWriteFailedDuringApplyLeavesNothingUnsaved() {
+        host.press("selectShown");
+        host.press("tab.wood");
+        controller.mouseClicked(16, 60, 0);
+        host.press("tab.draft");
+        host.press("action.apply");
+        var sent = host.request;
+        var active = answer(sent.plan(), new DraftState(null, sent.everyCompatEdits(), sent.almostUnifiedEdits(), "datapack", 1));
+        controller.onActionResponse(new ActionResponse(false, "", false, active));
+        host.text.clear();
+        controller.render(0, 0);
+        assertTrue(host.text.stream().anyMatch(line -> line.contains("not saved")), host.text.toString());
+        host.press("tab.wood");
+        host.press("action.save_companion_config");
+        controller.onActionResponse(new ActionResponse(true, "", false, answer(sent.plan(), null)));
+        host.text.clear();
+        controller.render(0, 0);
+        assertFalse(host.text.stream().anyMatch(line -> line.contains("not saved")), host.text.toString());
+    }
+
+    @Test
+    void anEmptySavedDraftCanBeCleared() {
+        host.press("tab.draft");
+        assertFalse(host.buttons.get("action.clear_draft").active);
+        host.press("action.save_draft");
+        controller.onActionResponse(new ActionResponse(true, "", false, null));
+        assertTrue(host.buttons.get("action.clear_draft").active);
+    }
+
     @Test
     void savingOnlyCompanionSettingsLeavesTagEditsUnsaved() {
         host.press("selectShown");
@@ -425,38 +460,117 @@ class MatchPatchControllerTest {
         assertFalse(host.text.contains("92%"));
     }
 
-    @Test
-    void applyCarriesTheRevisionOfTheLoadedPatch() {
-        host.press("selectShown");
-        host.press("tab.draft");
-        host.press("action.apply");
-        var sent = dev.lasu.matchpatch.core.net.PayloadCodec.decodeGzip(
-                dev.lasu.matchpatch.core.net.PayloadCodec.encodeGzip(host.request), ActionRequest.class);
-        assertNull(sent.conflict(payload.applyState()));
-        var plan = new PatchPlan("1.20.1", "forge", "test", List.of(new PatchPlan.TagAddition(TAG, List.of(MODDED))),
-                List.of(new PatchPlan.RecipeRewrite(RECIPE, OAK, TAG, 4)), List.of());
-        var changed = new ApplyState(plan, true, "world", "datapack", true, List.of());
-        assertFalse(sent.conflict(changed).ok());
-        var copy = dev.lasu.matchpatch.core.net.PayloadCodec.decodeGzip(
-                dev.lasu.matchpatch.core.net.PayloadCodec.encodeGzip(changed), ApplyState.class);
-        assertEquals(changed.revision(), copy.revision());
-        assertNull(new ActionRequest(ActionType.UNDO, null, null, null, null, null).conflict(changed));
-        assertNull(new ActionRequest(ActionType.SAVE_DRAFT, null, null, null, null, null, "old").conflict(changed));
+    private OpenUiPayload withRevision(String revision) {
+        return new OpenUiPayload(payload.report(), payload.applyState(), null, payload.everyCompat(), payload.almostUnified(),
+                true, "World", "datapack", payload.recipeGrids(), true,
+                dev.lasu.matchpatch.core.net.UiSyncPayload.Diagnostics.EMPTY, revision);
     }
 
     @Test
-    void savingConfigsDoesNotMakeAnOldPlanLookCurrent() {
+    void actionsCarryTheLatestRevisionTheServerSent() {
+        controller = new MatchPatchController(host, withRevision("one"));
+        controller.init(432, 270);
+        host.press("selectShown");
+        host.press("tab.draft");
+        host.press("action.save_draft");
+        var sent = dev.lasu.matchpatch.core.net.PayloadCodec.decodeGzip(
+                dev.lasu.matchpatch.core.net.PayloadCodec.encodeGzip(host.request), ActionRequest.class);
+        assertNull(sent.conflict("one"));
+        assertFalse(sent.conflict("two").ok());
+        controller.onActionResponse(new ActionResponse(true, "Draft saved.", false, null).withRevision("two"));
+        host.press("action.apply");
+        assertNull(host.request.conflict("two"));
+        // A refusal brings no revision, so trying again is refused too.
+        controller.onActionResponse(host.request.conflict("three"));
+        host.press("action.apply");
+        assertFalse(host.request.conflict("three").ok());
+        assertNull(new ActionRequest(ActionType.EXPORT_PROJECT, null, null, null, null, null, "old").conflict("new"));
+        assertNull(new ActionRequest(ActionType.UNDO, null, null, null, null, null).conflict("new"));
+    }
+
+    @Test
+    void anExportFromAnOldScreenDoesNotMakeItCurrent() {
+        controller = new MatchPatchController(host, withRevision("old"));
+        controller.init(432, 270);
+        var export = new ActionRequest(ActionType.EXPORT_PROJECT, null, null, null, null, "x", "old");
+        controller.onActionResponse(export.answer(new ActionResponse(true, "Exported", false, null), "new"));
+        host.press("selectShown");
+        host.press("action.apply");
+        assertFalse(host.request.conflict("new").ok());
+    }
+
+    @Test
+    void warnsWhenTheDraftWasSavedForAnotherPatch() {
         var plan = new PatchPlan("1.20.1", "forge", "test", List.of(new PatchPlan.TagAddition(TAG, List.of(MODDED))),
                 List.of(), List.of());
-        var changed = new ApplyState(plan, true, "world", "datapack", true, List.of());
-        var next = new OpenUiPayload(payload.report(), changed, null, payload.everyCompat(), payload.almostUnified(),
-                true, "World", "datapack", payload.recipeGrids());
         var staged = new StagedChanges();
-        staged.load(payload);
-        staged.companionsAnswered(next, true);
-        assertFalse(staged.request(ActionType.APPLY, "test").conflict(changed).ok());
-        staged.load(next);
-        assertNull(staged.request(ActionType.APPLY, "test").conflict(changed));
+        staged.load(answer(null, new DraftState(plan, null, null, "datapack", 1, DraftState.baseOf(plan))));
+        assertTrue(staged.draftOutdated());
+        staged.load(answer(null, new DraftState(plan, null, null, "datapack", 1, DraftState.baseOf(null))));
+        assertFalse(staged.draftOutdated());
+        // An old draft without a base, and one that is already active, need no warning.
+        staged.load(answer(null, new DraftState(plan, null, null, "datapack", 1)));
+        assertFalse(staged.draftOutdated());
+        staged.load(answer(plan, new DraftState(plan, null, null, "datapack", 1, DraftState.baseOf(null))));
+        assertFalse(staged.draftOutdated());
+    }
+
+    @Test
+    void aPartlyFailedResetStillWarnsAboutTheOldDraft() {
+        var plan = new PatchPlan("1.20.1", "forge", "test", List.of(new PatchPlan.TagAddition(TAG, List.of(MODDED))),
+                List.of(), List.of());
+        host.press("tab.draft");
+        host.press("action.reset");
+        host.press("action.reset");
+        controller.onActionResponse(new ActionResponse(false, "Config restore failed.", false,
+                answer(null, new DraftState(plan, null, null, "datapack", 1, DraftState.baseOf(plan)))));
+        host.text.clear();
+        controller.render(0, 0);
+        assertTrue(String.join(" ", host.text).contains("Config restore failed. This draft"), host.text.toString());
+    }
+
+    @Test
+    void undoingConfigsDropsSettingsThatAreAlreadyRestored() {
+        var staged = new StagedChanges();
+        staged.load(withRevision("one"));
+        staged.setWood("test", "fir", false);
+        var next = withRevision("two");
+        var off = new dev.lasu.matchpatch.core.config.EveryCompatState(true, true, Map.of("test", Map.of("fir", false)), Map.of());
+        staged.companionsAnswered(new OpenUiPayload(next.report(), next.applyState(), null, off, next.almostUnified(), true,
+                "World", "datapack", next.recipeGrids(), true), false);
+        assertEquals(0, staged.total());
+        // The same goes for a saved draft that holds them.
+        staged.load(new OpenUiPayload(next.report(), next.applyState(), new DraftState(null,
+                new dev.lasu.matchpatch.core.config.EveryCompatEdits(Map.of("test", Map.of("fir", false)), Map.of()), null,
+                "datapack", 1), off, next.almostUnified(), true, "World", "datapack", next.recipeGrids(), true));
+        assertEquals(0, staged.everyCompatCount());
+    }
+
+    @Test
+    void undoingConfigsKeepsStagedSettings() {
+        controller = new MatchPatchController(host, withRevision("one"));
+        controller.init(432, 270);
+        host.press("tab.wood");
+        controller.mouseClicked(16, 60, 0);
+        int staged = controller.stagedCount();
+        assertTrue(staged > 0);
+        host.press("tab.draft");
+        host.press("action.undo_companion_config");
+        controller.onActionResponse(new ActionResponse(true, "", false, withRevision("two")));
+        assertEquals(staged, controller.stagedCount());
+    }
+
+    @Test
+    void reviewListsRemovedTagItemsFirst() {
+        var plan = new PatchPlan("1.20.1", "forge", "test", List.of(new PatchPlan.TagAddition(TAG, List.of(MODDED))),
+                List.of(), List.of());
+        var staged = new StagedChanges();
+        staged.load(answer(plan, null));
+        staged.setTag(TAG, List.of(MODDED), false);
+        staged.setTag(TAG, List.of("test:elm", "test:ash"), true);
+        var change = staged.review(Map.of()).changes().get(0);
+        assertEquals(List.of("- " + MODDED, "+ test:elm", "+ test:ash"), change.details());
+        assertTrue(change.after().contains("(+2, -1)"), change.after());
     }
 
     @Test

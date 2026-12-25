@@ -44,6 +44,20 @@ class RecipeCollisionDetectorTest {
         var tooFew = shapeless("c:too_few", "minecraft:chest", "[{\"item\":\"oak_log\"}]");
         assertEquals("minecraft:birch_log + minecraft:oak_log", onlyCollision(flexible, exact, tooFew).conflictingInput());
 
+        var reordered = shapeless("c:reordered", "minecraft:chest", "[{\"item\":\"birch_log\"},{\"item\":\"oak_log\"}]");
+        assertEquals(1, detect(flexible, exact, reordered).stream().map(f -> f.conflictingInput()).distinct().count());
+        var either = "[{\"item\":\"oak_log\"},{\"item\":\"birch_log\"}]";
+        var tagLast = List.of(shapeless("a:one", "minecraft:stick", "[{\"item\":\"oak_log\"}," + either + "]"),
+                shapeless("b:two", "minecraft:ladder", "[" + either + ",{\"item\":\"oak_log\"}]"),
+                shapeless("c:three", "minecraft:chest", "[{\"item\":\"oak_log\"}," + either + "]"));
+        var found = detect(tagLast.get(0), tagLast.get(1), tagLast.get(2));
+        assertEquals(3, found.size());
+        assertEquals(1, found.stream().map(f -> f.conflictingInput()).distinct().count());
+
+        found = detect(tagLast.get(0), shapeless("b:any", "minecraft:ladder", "[" + either + "," + either + "]"), tagLast.get(2));
+        assertEquals(3, found.size());
+        assertEquals(1, found.stream().map(f -> f.conflictingInput()).distinct().count());
+
         var insufficient = shapeless("a:insufficient", "minecraft:stick",
                 "[{\"item\":\"oak_log\"},{\"item\":\"oak_log\"}]");
         assertTrue(detect(insufficient, exact).isEmpty());

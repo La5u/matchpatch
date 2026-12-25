@@ -53,6 +53,44 @@ class AuditWorkspaceTest {
         assertFalse(Files.exists(game.resolve("A/datapacks")));
     }
 
+    @Test void revisionChangesWithEverythingAnotherOperatorCanReplace() throws Exception {
+        var ws = new AuditWorkspace(game.resolve("A"));
+        var live = pack("1", List.of(), true);
+        Files.createDirectories(game.resolve("config/paxi/datapacks"));
+        var app = applier(ws, live);
+        Path instance = game.resolve(".matchpatch");
+        Path config = game.resolve("config");
+        var seen = new java.util.HashSet<String>();
+        assertTrue(seen.add(ws.revision(app, instance, config)));
+        assertFalse(seen.add(ws.revision(app, instance, config)));
+        DraftStore.saveDraft(ws.directory(), new DraftState(null, null, null, "datapack", 5));
+        assertTrue(seen.add(ws.revision(app, instance, config)));
+        // Naming the destination already in use changes nothing.
+        ws.command("target world", app);
+        assertFalse(seen.add(ws.revision(app, instance, config)));
+        Files.writeString(config.resolve("everycomp-entries.toml"), "");
+        assertTrue(seen.add(ws.revision(app, instance, config)));
+        ws.command("target config/paxi/datapacks", app);
+        assertTrue(seen.add(ws.revision(app, instance, config)));
+        Files.createDirectories(instance);
+        Files.writeString(instance.resolve("companion-undo.json"), "{}");
+        assertTrue(seen.add(ws.revision(app, instance, config)));
+        var p = new dev.lasu.matchpatch.core.export.PatchPlan("1.20.1", "forge", "test", List.of(
+                new dev.lasu.matchpatch.core.export.PatchPlan.TagAddition("a:p", List.of("a:x"))), List.of(), List.of());
+        var q = new dev.lasu.matchpatch.core.export.PatchPlan("1.20.1", "forge", "test", List.of(
+                new dev.lasu.matchpatch.core.export.PatchPlan.TagAddition("a:q", List.of("a:x"))), List.of(), List.of());
+        var tagged = new RegistrySnapshot("1.20.1", "forge", "forge", "today", live.mods(), List.of(),
+                Map.of("a:p", List.of("a:x"), "a:q", List.of("a:x")), List.of());
+        app = new PersistentPackApplier(game, ws.directory().getParent().resolve("datapacks"), tagged, ignored -> tagged);
+        app.apply("datapack", "world", p);
+        assertTrue(seen.add(ws.revision(app, instance, config)));
+        app.apply("datapack", "world", q);
+        assertTrue(seen.add(ws.revision(app, instance, config)));
+        // The same patch as before, but Undo now leads somewhere else.
+        app.apply("datapack", "world", p);
+        assertTrue(seen.add(ws.revision(app, instance, config)));
+    }
+
     @Test void worldLocalDraftAndExactSuppressionSurviveReopen() throws Exception {
         var a = new AuditWorkspace(game.resolve("A"));
         var b = new AuditWorkspace(game.resolve("B"));

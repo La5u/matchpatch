@@ -94,7 +94,16 @@ public final class UiSyncPayload {
     public record OpenUiPayload(AuditReport report, ApplyState applyState, DraftState draft,
                                 EveryCompatState everyCompat, AlmostUnifiedState almostUnified,
                                 boolean kubeJsInstalled, String targetDescription, String packFormat,
-                                List<RecipeGridInfo> recipeGrids, boolean canUndoCompanionConfig, Diagnostics diagnostics) {
+                                List<RecipeGridInfo> recipeGrids, boolean canUndoCompanionConfig, Diagnostics diagnostics,
+                                String revision) {
+        public OpenUiPayload(AuditReport report, ApplyState applyState, DraftState draft,
+                             EveryCompatState everyCompat, AlmostUnifiedState almostUnified,
+                             boolean kubeJsInstalled, String targetDescription, String packFormat,
+                             List<RecipeGridInfo> recipeGrids, boolean canUndoCompanionConfig, Diagnostics diagnostics) {
+            this(report, applyState, draft, everyCompat, almostUnified, kubeJsInstalled, targetDescription,
+                    packFormat, recipeGrids, canUndoCompanionConfig, diagnostics, null);
+        }
+
         public OpenUiPayload(AuditReport report, ApplyState applyState, DraftState draft,
                              EveryCompatState everyCompat, AlmostUnifiedState almostUnified,
                              boolean kubeJsInstalled, String targetDescription, String packFormat,
@@ -120,27 +129,38 @@ public final class UiSyncPayload {
     public record ActionRequest(ActionType type, PatchPlan plan, EveryCompatEdits everyCompatEdits,
                                 AlmostUnifiedEdits almostUnifiedEdits, String format, String projectName,
                                 String revision) {
-        private static final Set<ActionType> REPLACES_PATCH =
-                Set.of(ActionType.APPLY, ActionType.CONFIRM_APPLY, ActionType.UNDO, ActionType.RESET);
-
         /** Commands carry no revision: they act on whatever is active. */
         public ActionRequest(ActionType type, PatchPlan plan, EveryCompatEdits everyCompatEdits,
                              AlmostUnifiedEdits almostUnifiedEdits, String format, String projectName) {
             this(type, plan, everyCompatEdits, almostUnifiedEdits, format, projectName, null);
         }
 
-        /** A refusal when the patch changed after the sender's screen loaded, or null. */
-        public ActionResponse conflict(ApplyState current) {
-            if (revision == null || !REPLACES_PATCH.contains(type) || revision.equals(current.revision())) return null;
-            return new ActionResponse(false, "The active patch changed after you opened this screen. "
-                    + "Reopen /mp to load it. Unsaved edits here will be lost.", false, null);
+        /** A refusal when the server state changed after the sender's screen loaded, or null. Exports change nothing. */
+        public ActionResponse conflict(String current) {
+            if (revision == null || type == ActionType.EXPORT_PROJECT || revision.equals(current)) return null;
+            return new ActionResponse(false, "The patch, draft or settings changed after you opened this screen. "
+                    + "Export your edits to keep them, then reopen /mp.", false, null);
+        }
+
+        /** Tells the sender the new revision, except after an export, which leaves a stale screen as stale as before. */
+        public ActionResponse answer(ActionResponse response, String current) {
+            return type == ActionType.EXPORT_PROJECT ? response : response.withRevision(current);
         }
     }
 
     public record ActionResponse(boolean ok, String message, boolean restartRequired,
-                                 OpenUiPayload refreshedPayload, boolean confirmApply) {
+                                 OpenUiPayload refreshedPayload, boolean confirmApply, String revision) {
         public ActionResponse(boolean ok, String message, boolean restartRequired, OpenUiPayload refreshedPayload) {
             this(ok, message, restartRequired, refreshedPayload, false);
+        }
+
+        public ActionResponse(boolean ok, String message, boolean restartRequired, OpenUiPayload refreshedPayload,
+                              boolean confirmApply) {
+            this(ok, message, restartRequired, refreshedPayload, confirmApply, null);
+        }
+
+        public ActionResponse withRevision(String revision) {
+            return new ActionResponse(ok, message, restartRequired, refreshedPayload, confirmApply, revision);
         }
     }
 

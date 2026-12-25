@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -29,6 +30,7 @@ public final class PersistentPackApplier implements PackApplier {
     /** Relative to the world directory (the parent of its datapacks folder), so each world keeps its own history. */
     private static final String STATE_FILE = ".matchpatch/state.json";
     private static final String GLOBAL_STATE_FILE = ".matchpatch/global-state.json";
+    private static final String EDITED = ".matchpatch/edited/";
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     @FunctionalInterface
@@ -198,6 +200,11 @@ public final class PersistentPackApplier implements PackApplier {
             }
             throw failure;
         }
+    }
+
+    /** The active patch and its undo step, for telling whether either one changed. */
+    synchronized String history() {
+        return JSON.toJson(saved);
     }
 
     @Override
@@ -403,6 +410,7 @@ public final class PersistentPackApplier implements PackApplier {
         var paths = new LinkedHashSet<>(saved.writtenFiles());
         paths.addAll(after.keySet());
         var backup = new LinkedHashMap<String, String>();
+        var edited = new LinkedHashMap<String, String>();
         try {
             for (String name : paths) {
                 Path path = checkedPath(name);
@@ -412,6 +420,7 @@ public final class PersistentPackApplier implements PackApplier {
                     }
                     String content = Files.readString(path);
                     backup.put(name, content);
+                    if (!content.equals(before.get(name)) && !content.equals(after.get(name))) edited.put(name, content);
                 }
             }
         } catch (IOException e) {
@@ -419,6 +428,11 @@ public final class PersistentPackApplier implements PackApplier {
         }
 
         try {
+            if (!edited.isEmpty()) {
+                warnings = new ArrayList<>(warnings);
+                warnings.add(0, "Copied " + edited.size() + " generated file" + (edited.size() == 1 ? "" : "s")
+                        + " you had edited to " + keepEdited(edited));
+            }
             replaceFiles(Set.copyOf(saved.writtenFiles()), after);
             RegistrySnapshot live = reload.reload(packPath(next.active()));
             var verification = next.plan() == null ? null : verify(live, next.active());
@@ -439,6 +453,17 @@ public final class PersistentPackApplier implements PackApplier {
             }
             throw new IllegalStateException("Match & Patch restored the previous files after apply failed: " + e.getMessage(), e);
         }
+    }
+
+    /** Someone changed these files by hand, and this action replaces or deletes them. */
+    private String keepEdited(Map<String, String> edited) throws IOException {
+        long stamp = System.currentTimeMillis();
+        while (Files.exists(stateRoot.resolve(EDITED + stamp))) stamp++;
+        String folder = EDITED + stamp;
+        var copies = new LinkedHashMap<String, String>();
+        edited.forEach((name, content) -> copies.put(folder + "/" + name.replace(":", "").replaceFirst("^/+", ""), content));
+        DatapackExporter.writeToDirectory(stateRoot, copies);
+        return displayPath(stateRoot.resolve(folder));
     }
 
     private void replaceFiles(Set<String> old, Map<String, String> next) throws IOException {

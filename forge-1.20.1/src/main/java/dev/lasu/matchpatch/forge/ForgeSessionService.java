@@ -194,7 +194,7 @@ final class ForgeSessionService {
                 ActionRequest request = PayloadCodec.decodeGzip(payload, ActionRequest.class);
                 LOGGER.info("{} requested Match & Patch action {}", name, request.type());
                 response = PayloadCodec.encodeGzip(process(request));
-            } catch (IOException | RuntimeException | LinkageError e) {
+            } catch (RuntimeException | LinkageError e) {
                 response = PayloadCodec.encodeGzip(new ActionResponse(false, describe(e), false, null));
             } finally {
                 busy.set(false);
@@ -336,17 +336,34 @@ final class ForgeSessionService {
         return new OpenUiPayload(shown, state, draft, everyCompat, almostUnified, loaded("kubejs"), target, format,
                 UiSyncPayload.buildRecipeGrids(applier.exportSnapshot(snapshot), report, state.plan()), hasCompanionBackup(),
                 UiSyncPayload.Diagnostics.gather(snapshot, state, stateDir().getParent(),
-                        server.submit(() -> ForgeRegistryExtractor.overrides(server)).join()));
+                        server.submit(() -> ForgeRegistryExtractor.overrides(server)).join()), revision());
     }
 
-    private ActionResponse process(ActionRequest request) throws IOException {
+    private String revision() {
+        return workspace.revision(applier, stateDir(), FMLPaths.CONFIGDIR.get());
+    }
+
+    /** Refuses a request from a screen that no longer matches the server, and tells the sender the new revision. */
+    private ActionResponse process(ActionRequest request) {
+        ActionResponse conflict = request.conflict(revision());
+        if (conflict != null) return conflict;
+        ActionResponse response;
+        try {
+            response = act(request);
+        } catch (Exception | LinkageError e) {
+            response = new ActionResponse(false, describe(e), false, null);
+        }
+        return request.answer(response, revision());
+    }
+
+    private ActionResponse act(ActionRequest request) throws IOException {
         if (request.type() == null) {
             throw new IllegalArgumentException("Unknown Match & Patch action");
         }
         return switch (request.type()) {
             case APPLY, CONFIRM_APPLY -> apply(request);
             case SAVE_DRAFT -> {
-                DraftStore.saveDraft(workspace.directory(), draft(request));
+                workspace.saveDraft(draft(request), applier);
                 yield new ActionResponse(true, "Draft saved.", false, null);
             }
             case CLEAR_DRAFT -> {
@@ -355,8 +372,6 @@ final class ForgeSessionService {
             }
             case UNDO -> {
                 scan();
-                ActionResponse conflict = request.conflict(applier.state(snapshot));
-                if (conflict != null) yield conflict;
                 ApplyResult result = applier.undo();
                 use(applier.refreshedSnapshot());
                 yield refreshed("Undid the last pack apply. " + describe(result), false);
@@ -371,8 +386,6 @@ final class ForgeSessionService {
             }
             case RESET -> {
                 scan();
-                ActionResponse conflict = request.conflict(applier.state(snapshot));
-                if (conflict != null) yield conflict;
                 ApplyResult result = applier.reset();
                 use(applier.refreshedSnapshot());
                 boolean restored;
@@ -413,8 +426,6 @@ final class ForgeSessionService {
         }
         scan();
         ApplyState state = applier.state(snapshot);
-        ActionResponse conflict = request.conflict(state);
-        if (conflict != null) return conflict;
         String message = "";
         if (plan != null && !(state.plan() == null && isEmpty(plan))) {
             List<RecipeCollisionFinding> collisions = PlanCollisionChecker.check(applier.exportSnapshot(snapshot), plan);
@@ -422,7 +433,7 @@ final class ForgeSessionService {
                 return new ActionResponse(true, (describeCollisions(collisions)
                         + " Review before choosing Apply anyway.").strip(), false, null, true);
             }
-            DraftStore.saveDraft(workspace.directory(), requested);
+            workspace.saveDraft(requested, applier);
             ApplyResult result = "kubejs".equals(requested.format()) ? applier.apply("kubejs", plan)
                     : applier.apply("datapack", workspace.target(state), plan);
             if (result.unchanged()) {
@@ -461,7 +472,7 @@ final class ForgeSessionService {
             DraftStore.saveDraft(workspace.directory(), new DraftState(old.plan(),
                     requested.everyCompatEdits().isEmpty() ? old.everyCompatEdits() : null,
                     requested.almostUnifiedEdits().isEmpty() ? old.almostUnifiedEdits() : null,
-                    old.format(), old.savedAtEpochMs()));
+                    old.format(), old.savedAtEpochMs(), old.base()));
         }
         return refreshed(written.describe(), true);
     }
@@ -544,7 +555,7 @@ final class ForgeSessionService {
         }
         DraftState project = DraftStore.importProject(file);
         validate(project.plan());
-        DraftStore.saveDraft(workspace.directory(), project);
+        workspace.saveDraft(project, applier);
         return refreshed("Imported " + name + " as the current draft.", false);
     }
 

@@ -124,6 +124,8 @@ public final class RecipeCollisionDetector {
         for (JsonElement element : ingredients.getAsJsonArray()) {
             slots.add(ingredient(element, index));
         }
+        // Order does not matter in the game. One fixed order gives recipes with equal ingredients equal witnesses.
+        slots.sort(Comparator.<Set<String>>comparingInt(Set::size).thenComparingInt(Set::hashCode));
         return slots;
     }
 
@@ -227,6 +229,8 @@ public final class RecipeCollisionDetector {
             if (items == null) {
                 return null;
             }
+            // Sorted, so recipes that take the same items in another order get the same witness.
+            if (first.grid() == null) Arrays.sort(items);
             witness = first.grid() == null ? String.join(" + ", items) : renderGrid(first.grid(), items);
             reason = a.station().equals(CRAFTING) ? "Both recipes accept this crafting input."
                     : "Both recipes accept this input in the same cooking station.";
@@ -292,6 +296,13 @@ public final class RecipeCollisionDetector {
     }
 
     private static boolean assign(int i, String[][] edges, int[] matched, boolean[] visited) {
+        // Take a free slot first. Moving earlier matches without need gives similar recipes different witnesses.
+        for (int j = 0; j < matched.length; j++) {
+            if (matched[j] == -1 && edges[i][j] != null) {
+                matched[j] = i;
+                return true;
+            }
+        }
         for (int j = 0; j < matched.length; j++) {
             if (!visited[j] && edges[i][j] != null) {
                 visited[j] = true;

@@ -11,8 +11,11 @@
 - Review shows one row per tag and one for recipe slots that change the same way. Hover a tag to see the items.
 - Conflicts puts all recipes that fight over the same input under one heading. You can now disable any number of them as long as one stays, and **Drop** covers every rival mod in the group.
 - Shorter tooltips and readable labels in Diagnose. `/mp report` lists the IDs for `/mp ignore`.
-- A failed companion config Undo keeps your staged settings.
-- Apply, Undo and Reset are refused when the active patch changed after the screen was opened, so one operator's old screen cannot silently replace another's fixes. Update both the server and the client for this.
+- Changes are refused when the patch, draft, destination or companion settings changed after the screen was opened, so one operator's old screen cannot silently replace another's work. Update both the server and the client for this.
+- Apply, Undo and Reset keep a copy of generated files you edited by hand, in the world's `.matchpatch/edited/`.
+- Undoing companion configs keeps your staged settings.
+- Opening a draft that was saved for a different patch now shows a warning.
+- Fixed "not saved" staying on after a partly failed Apply, and Clear Draft staying off after saving an empty draft.
 - Fixed Apply failing when the launcher passes a symlinked game folder.
 
 ## 0.1.0
