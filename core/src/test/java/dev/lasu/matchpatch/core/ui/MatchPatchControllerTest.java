@@ -108,6 +108,7 @@ class MatchPatchControllerTest {
         assertEquals(0, controller.stagedCount());
         var index = new DiagnosticIndex(next, host);
         var detail = index.details(index.search(RECIPE, DiagnosticIndex.Kind.PACK).get(0));
+        assertFalse(detail.contains(RECIPE), "the row already shows the ID");
         assertTrue(detail.indexOf("1. base") >= 0);
         assertTrue(detail.indexOf("2. override") > detail.indexOf("1. base"));
         assertEquals(1, index.search("clue", DiagnosticIndex.Kind.LOG).size());
@@ -190,7 +191,7 @@ class MatchPatchControllerTest {
         host.press("draft.review");
         controller.render(70, 32);
         assertTrue(host.text.contains("1 recipe"));
-        assertTrue(host.text.contains("0 direct, 1 via tags"));
+        assertTrue(host.text.contains("via tags"));
         assertTrue(host.text.contains("Added by patch"));
         assertTrue(String.join(" ", host.tooltip).contains("Hidden inputs"));
         controller.mouseClicked(22, 56, 0);
@@ -202,7 +203,8 @@ class MatchPatchControllerTest {
         host.press("tab.draft");
         host.text.clear();
         controller.render(0, 0);
-        assertTrue(host.text.contains("1 direct, 0 via tags"));
+        assertTrue(host.text.contains("1 recipe"));
+        assertTrue(host.text.stream().noneMatch(line -> line.contains("via tags")), "no zero count");
         assertTrue(host.text.contains("x2 -> "));
         assertTrue(host.text.contains("x3"));
         assertTrue(host.text.stream().anyMatch(line -> line.startsWith("minecraft:oak")));

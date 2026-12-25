@@ -2132,9 +2132,13 @@ public final class MatchPatchController {
         int available = mainWidth() - 56;
         int count = review.directRecipes() + review.tagRecipes();
         String total = count + (count == 1 ? " recipe" : " recipes");
-        text(total, x, top, available, WHITE);
-        text(review.directRecipes() + " direct, " + review.tagRecipes() + " via tags", x, top + LINE, available, AQUA);
-        if (inside(mouseX, mouseY, x, top, available, 2 * LINE)) {
+        // After applying there is nothing left to count, but a pending change that reaches no recipe is worth showing.
+        boolean counted = count > 0 || !reviewList.rows().isEmpty();
+        if (counted) text(total, x, top, available, WHITE);
+        String split = review.tagRecipes() == 0 ? "" : review.directRecipes() == 0 ? "via tags"
+                : review.directRecipes() + " direct, " + review.tagRecipes() + " via tags";
+        if (!split.isEmpty()) text(split, x, top + LINE, available, AQUA);
+        if (counted && inside(mouseX, mouseY, x, top, available, 2 * LINE)) {
             hoverText = lines("Estimate. Hidden inputs are not counted.");
         }
         reviewList.render(host, mouseX, mouseY, (change, rowX, y, width, hovered) -> {

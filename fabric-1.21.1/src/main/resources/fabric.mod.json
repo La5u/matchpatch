@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "matchpatch",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "name": "Match & Patch",
   "description": "Audits live modpack registries for cross-mod compatibility gaps and applies Datapack or KubeJS fixes from an in-game screen.",
   "authors": ["La5u"],
@@ -20,7 +20,7 @@
   "mixins": ["matchpatch-fabric.mixins.json"],
   "depends": {
     "fabricloader": ">=0.16",
-    "minecraft": "~1.21.1",
+    "minecraft": "1.21.1",
     "java": ">=21",
     "fabric-api": "*"
   }

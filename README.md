@@ -15,10 +15,10 @@ Match & Patch finds Minecraft mod conflicts and lets you edit recipes and tags i
 ### Full workbench targets (1.20.1 / 1.21.1)
 
 Drop the JAR for your loader and Minecraft version into `mods/`:
-- **Forge 1.20.1:** `matchpatch-forge-1.20.1-0.1.1.jar`
-- **NeoForge 1.21.1:** `matchpatch-neoforge-1.21.1-0.1.1.jar`
-- **Fabric 1.20.1:** `matchpatch-fabric-1.20.1-0.1.1.jar` *(requires Fabric API)*
-- **Fabric 1.21.1:** `matchpatch-fabric-1.21.1-0.1.1.jar` *(requires Fabric API)*
+- **Forge 1.20.1:** `matchpatch-forge-1.20.1-0.1.2.jar`
+- **NeoForge 1.21.1:** `matchpatch-neoforge-1.21.1-0.1.2.jar`
+- **Fabric 1.20.1:** `matchpatch-fabric-1.20.1-0.1.2.jar` *(requires Fabric API)*
+- **Fabric 1.21.1:** `matchpatch-fabric-1.21.1-0.1.2.jar` *(requires Fabric API)*
 
 Run `/matchpatch` (or `/mp`, requires operator level 2) in singleplayer or multiplayer to open the native in-game workbench, or set a key for it in Controls.
 

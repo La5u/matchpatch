@@ -87,6 +87,10 @@ final class DiagnosticIndex {
         return count + (count == 1 ? " recipe" : " recipes");
     }
 
+    private static String items(int count) {
+        return count + (count == 1 ? " item" : " items");
+    }
+
     private static String issue(String kind) {
         String words = kind.replace('_', ' ');
         return words.isEmpty() ? words : Character.toUpperCase(words.charAt(0)) + words.substring(1);
@@ -95,14 +99,19 @@ final class DiagnosticIndex {
     private static String recipeHint(String id, RecipeGridInfo grid) {
         String count = grid.outputCount() > 1 ? grid.outputCount() + "x " : "";
         if (grid.outputItemId() == null) return "Dynamic output";
-        // "mod:cooking/stew" that makes "mod:stew" needs its type, not the same name again.
-        if (grid.outputItemId().equals(id.substring(0, id.indexOf(':') + 1) + id.substring(Math.max(id.indexOf(':'), id.lastIndexOf('/')) + 1))) {
+        if (makesItsName(id, grid)) {
             String type = grid.recipeType();
             int colon = type.indexOf(':');
             String path = colon >= 0 ? type.substring(colon + 1) : type;
             return count + path.replace('_', ' ');
         }
         return count + grid.outputItemId();
+    }
+
+    /** "mod:cooking/stew" that makes "mod:stew": show its type, not the same name again. */
+    private static boolean makesItsName(String id, RecipeGridInfo grid) {
+        return (id.substring(0, id.indexOf(':') + 1)
+                + id.substring(Math.max(id.indexOf(':'), id.lastIndexOf('/')) + 1)).equals(grid.outputItemId());
     }
 
     List<Row> search(String query, Kind filter) {
@@ -124,10 +133,10 @@ final class DiagnosticIndex {
         return f == null || f.suggestedBridgeTag() == null ? null : f;
     }
 
+    /** Evidence for the selected row. The row itself already shows its ID. */
     List<String> details(Row row) {
         var lines = new ArrayList<String>();
         String id = row.id();
-        lines.add(id);
         switch (row.kind()) {
             case RECIPE, PACK -> {
                 var stack = payload.diagnostics().overrides().get(id);
@@ -141,9 +150,10 @@ final class DiagnosticIndex {
                     lines.add("No live grid. Check conditions, removals and logs.");
                     break;
                 }
-                lines.add(grid.recipeType());
-                lines.add(grid.outputItemId() == null ? "Dynamic or unknown result"
-                        : "Makes " + grid.outputCount() + " x " + grid.outputItemId());
+                boolean sameName = makesItsName(id, grid);
+                if (!sameName || row.kind() == Kind.PACK) lines.add(grid.recipeType());
+                lines.add(grid.outputItemId() == null ? "Dynamic or unknown result" : "Makes " + grid.outputCount() + " x "
+                        + (sameName ? host.itemDisplayName(grid.outputItemId()) : grid.outputItemId()));
                 for (String other : collisions.getOrDefault(id, List.of())) lines.add("Overlaps " + other);
                 int inputs = 0;
                 for (int i = 0; i < grid.slots3x3().size(); i++) {
@@ -158,7 +168,7 @@ final class DiagnosticIndex {
                     for (String entry : slot) {
                         if (entry.startsWith("#")) {
                             int count = host.tagItemIds(entry.substring(1)).size();
-                            alternatives.add(entry + " (" + count + " items)");
+                            alternatives.add(entry + " (" + items(count) + ")");
                             available |= count > 0;
                         } else {
                             alternatives.add(entry);
@@ -176,10 +186,10 @@ final class DiagnosticIndex {
             case TAG -> {
                 String tag = id.substring(1);
                 var members = host.tagItemIds(tag);
-                lines.add(members.size() + " resolved items");
+                lines.add(members.size() + " resolved " + (members.size() == 1 ? "item" : "items"));
                 var f = findings.get(tag);
                 if (f != null) lines.add(f.reason());
-                if (bridge(row) != null) lines.add("Suggested bridge " + f.suggestedBridgeTag() + " (" + f.bridgeMemberCount() + " items)");
+                if (bridge(row) != null) lines.add("Suggested bridge " + f.suggestedBridgeTag() + " (" + items(f.bridgeMemberCount()) + ")");
                 for (String child : payload.diagnostics().nestedTags().getOrDefault(tag, List.of())) lines.add("Declared " + child);
                 for (String ref : payload.diagnostics().brokenTags().getOrDefault(tag, List.of())) {
                     if (ref.startsWith("#") ? !tags.contains(ref.substring(1)) : !items.contains(ref)) lines.add("Check reference " + ref);
@@ -195,7 +205,8 @@ final class DiagnosticIndex {
                 for (String consumer : uses.getOrDefault(id, List.of())) lines.add("Direct input of " + consumer);
             }
             case LOG -> {
-                lines.add(row.hint());
+                // Log lines are often longer than their row.
+                lines.add(id);
                 lines.add("Check the original server log. A past error may already be resolved.");
             }
         }

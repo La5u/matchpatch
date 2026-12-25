@@ -24,7 +24,7 @@ class CorpusRegressionTest {
         var findings = GapAnalyzer.analyze(snapshot(items,
                 List.of(recipe("bossominium:ghost_tart_rec", "bossominium:ghost_tart", "egg")))).hardcodedRecipes();
         assertEquals(1, findings.size());
-        assertTrue(findings.get(0).reason().endsWith("1 modded item belongs to egg"));
+        assertTrue(findings.get(0).reason().equals("Rejects 1 similar modded item"));
     }
 
     @Test

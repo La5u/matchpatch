@@ -4,6 +4,12 @@
 
 - Added a read-only, command-only **Fabric 26.2** alpha (`fabric-26.2`, `0.1.0-alpha.1`, Java 25, Fabric Loader `>=0.20.1`, Fabric API) with operator-only `/mp` / `/matchpatch` diagnostics (`status`/`scan`, `diagnose`, `trace`, `sources`, `matrix`, `conflicts`), automatic cache invalidation on successful datapack reload, and chat-length capping (no GUI workbench or disk/datapack writes yet).
 
+## 0.1.2
+
+- Diagnose no longer repeats the ID of the selected row, and Draft hides its recipe count when it is zero.
+- Shorter explanations next to recipe suggestions.
+- The Fabric files now only load on the Minecraft version they were built for.
+
 ## 0.1.1
 
 - Recipes that share a suggested replacement now sit under one heading with a checkbox for the whole group.

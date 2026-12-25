@@ -89,7 +89,7 @@ public final class HardcodedVanillaDetector {
                         findings.add(new HardcodedRecipeFinding("hardcoded:" + recipe.id() + ":" + ingredient,
                                 recipe.id(), recipe.modId(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
                                 ingredient, group.suggestedTag(), group.normalizedName(), 0.92,
-                                "Recipe hardcodes " + ingredient + " from a cross-mod duplicate group"
+                                "Rejects the same item from other mods"
                                         + conditionNote(conditional),
                                 recipe.rewritable() && !conditional, group.id()));
                     }
@@ -401,9 +401,8 @@ public final class HardcodedVanillaDetector {
         return new HardcodedRecipeFinding("hardcoded:" + recipe.id() + ":" + ingredient,
                 recipe.id(), recipe.modId(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
                 ingredient, tag, category.id(), 0.92,
-                "Recipe hardcodes vanilla item " + ingredient + " while " + alternatives + " modded "
-                        + (alternatives == 1 ? "item belongs" : "items belong")
-                        + " to " + category.id() + conditionNote(conditional), recipe.rewritable() && !conditional, null);
+                "Rejects " + alternatives + " similar modded " + (alternatives == 1 ? "item" : "items")
+                        + conditionNote(conditional), recipe.rewritable() && !conditional, null);
     }
 
     private static Map<String, IngredientCategory> vanillaIngredients() {

@@ -15,7 +15,7 @@ plugins {
 apply plugin: 'net.minecraftforge.gradle'
 
 group = 'dev.lasu.matchpatch'
-version = '0.1.1'
+version = '0.1.2'
 
 java {
     toolchain {
