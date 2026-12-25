@@ -147,14 +147,9 @@ class MatchPatchControllerTest {
         controller.render(55, 55);
         assertTrue(String.join(" ", host.tooltip).contains("100% confidence. This plank is missing its tag."));
         assertFalse(host.text.contains("100%"));
-        assertTrue(host.tooltip.contains("/mp ignore tag"));
         host.press("tab.recipes");
         controller.render(55, 55);
         assertTrue(String.join(" ", host.tooltip).contains("100% confidence. Uses a specific plank."));
-        assertTrue(host.tooltip.contains("/mp ignore fix"));
-        host.press("tab.conflicts");
-        controller.render(55, 55);
-        assertTrue(host.tooltip.contains("/mp ignore conflict"));
         host.press("tab.draft");
         controller.render(380, 15);
         assertTrue(String.join(" ", host.tooltip).contains("/mp report"));
@@ -170,7 +165,7 @@ class MatchPatchControllerTest {
         controller.render(70, 32);
         assertTrue(host.text.contains("1 recipe"));
         assertTrue(host.text.contains("0 direct, 1 via tags"));
-        assertTrue(host.text.contains("After: Added by patch"));
+        assertTrue(host.text.contains("Added by patch"));
         assertTrue(String.join(" ", host.tooltip).contains("reference changed tags"));
         controller.mouseClicked(22, 56, 0);
         assertEquals(1, controller.stagedCount());
@@ -182,10 +177,10 @@ class MatchPatchControllerTest {
         host.text.clear();
         controller.render(0, 0);
         assertTrue(host.text.contains("1 direct, 0 via tags"));
-        assertTrue(host.text.contains("Before: x2"));
-        assertTrue(host.text.contains("After: x3"));
-        assertTrue(host.text.contains("Before: " + OAK));
-        assertTrue(host.text.contains("After: #" + TAG));
+        assertTrue(host.text.contains("x2 -> "));
+        assertTrue(host.text.contains("x3"));
+        assertTrue(host.text.stream().anyMatch(line -> line.startsWith("minecraft:oak")));
+        assertTrue(host.text.contains("#" + TAG));
         host.press("draft.review");
         controller.mouseClicked(22, 56, 0);
         assertEquals(2, controller.stagedCount());
@@ -225,6 +220,154 @@ class MatchPatchControllerTest {
         assertTrue(restored.changes().contains(new StagedChanges.Change("#" + TAG + " / " + MODDED, "Added by patch", "No patch")));
         assertTrue(restored.changes().contains(new StagedChanges.Change("test:convert / Conversion",
                 OAK + " -> " + MODDED + " x2", "No conversion")));
+    }
+
+    private static RecipeCollisionFinding clash(String modA, String modB) {
+        return new RecipeCollisionFinding("collision:" + modA + "|" + modB, modA + ":egg", modB + ":egg", modA, modB,
+                "minecraft:smelting", modA + ":fried", modB + ":fried", "minecraft:egg", "Same furnace.");
+    }
+
+    private void openConflicts(RecipeCollisionFinding... collisions) {
+        var old = payload.report();
+        var report = new AuditReport(old.mcVersion(), old.loader(), old.tagNamespace(), old.summary(), List.of(), List.of(),
+                List.of(), old.woodMatrix(), List.of(collisions), List.of(), List.of());
+        controller = new MatchPatchController(host, new OpenUiPayload(report, payload.applyState(), null,
+                payload.everyCompat(), payload.almostUnified(), true, "World", "datapack", payload.recipeGrids(), false));
+        controller.init(640, 400);
+        host.press("tab.conflicts");
+        host.text.clear();
+        controller.render(0, 0);
+    }
+
+    @Test
+    void recipesThatAllClashShareOneHeadingAndOneOfThemStays() {
+        openConflicts(clash("a", "b"), clash("a", "c"), clash("b", "c"));
+        assertTrue(host.text.contains("Smelting, 3 different results"));
+        for (String mod : List.of("b", "c")) {
+            assertEquals(1, host.text.stream().filter((mod + ":egg")::equals).count());
+        }
+        int top = 56;
+        controller.mouseClicked(16, top + 22, 0);
+        controller.mouseClicked(16, top + 44, 0);
+        host.press("action.apply");
+        assertEquals(List.of("a:egg", "b:egg"), host.request.plan().recipeRemovals());
+        controller.onActionResponse(new ActionResponse(false, "", false, null));
+        controller.mouseClicked(16, top + 66, 0);
+        host.press("action.apply");
+        assertEquals(java.util.Set.of("b:egg", "c:egg"), java.util.Set.copyOf(host.request.plan().recipeRemovals()));
+    }
+
+    @Test
+    void recipesThatDoNotAllClashKeepSeparateHeadings() {
+        openConflicts(clash("a", "b"), clash("b", "c"));
+        assertEquals(2, host.text.stream().filter("Smelting, 2 different results"::equals).count());
+        host.textBoxes.get("search").accept("c:egg");
+        assertTrue(host.buttons.get("conflict.dropmod").active);
+        host.textBoxes.get("search").accept("");
+        controller.mouseClicked(60, 78, 0);
+        host.press("conflict.dropmod");
+        host.press("action.apply");
+        assertEquals(List.of("a:egg"), host.request.plan().recipeRemovals());
+    }
+
+    @Test
+    void recipesWithTheSameResultShareTheHeadingOfTheRecipeTheyBothClashWith() {
+        var grid = "minecraft:string, — / minecraft:string, minecraft:stick";
+        java.util.function.BiFunction<String, String, RecipeCollisionFinding> pair = (a, b) -> new RecipeCollisionFinding(
+                a + "|" + b, a, b, "test", "test", "minecraft:crafting_shaped", a.equals("test:x") ? "test:x" : "test:y",
+                b.equals("test:x") ? "test:x" : "test:y", grid, "Same grid.");
+        openConflicts(pair.apply("test:y1", "test:x"), pair.apply("test:x", "test:y2"));
+        assertEquals(1, host.text.stream().filter("Crafting Shaped, 2 different results"::equals).count());
+        assertTrue(host.text.containsAll(List.of("test:y1", "test:y2")));
+        assertTrue(host.text.stream().anyMatch(line -> line.startsWith("2x ") && line.contains(" + ")), host.text.toString());
+    }
+
+    @Test
+    void recipesThatClashOnDifferentInputsKeepSeparateHeadings() {
+        java.util.function.BiFunction<RecipeCollisionFinding, String, RecipeCollisionFinding> on = (f, input) ->
+                new RecipeCollisionFinding(f.id(), f.recipeA(), f.recipeB(), f.modA(), f.modB(), f.recipeType(),
+                        f.resultA(), f.resultB(), input, f.reason());
+        openConflicts(on.apply(clash("a", "b"), "minecraft:copper_ingot"), on.apply(clash("a", "c"), "minecraft:iron_ingot"),
+                on.apply(clash("b", "c"), "minecraft:gold_ingot"));
+        assertEquals(3, host.text.stream().filter("Smelting, 2 different results"::equals).count());
+        // b loses to a on one input, so dropping a has to bring b back even though c is still enabled.
+        controller.mouseClicked(16, 56 + 44, 0);
+        controller.mouseClicked(16, 56 + 22, 0);
+        host.press("action.apply");
+        assertEquals(List.of("a:egg"), host.request.plan().recipeRemovals());
+    }
+
+    @Test
+    void theDropButtonFollowsTheCheckboxOfTheSelectedRecipe() {
+        openConflicts(clash("a", "b"));
+        controller.mouseClicked(16, 56 + 22, 0);
+        assertTrue(host.buttons.get("conflict.dropmod").label.startsWith("Re-enable"));
+        host.press("conflict.dropmod");
+        assertEquals(0, controller.stagedCount());
+    }
+
+    @Test
+    void everyPlaceOnEveryTabCanBeHovered() {
+        openConflicts(clash("a", "b"), clash("b", "c"));
+        for (String tab : List.of("items", "recipes", "conflicts", "wood", "diagnose", "draft")) {
+            if (!tab.equals("conflicts")) host.press("tab." + tab);
+            for (int y = 0; y < 400; y += 5) {
+                for (int x = 0; x < 640; x += 5) controller.render(x, y);
+            }
+            if (tab.equals("conflicts")) host.press("tab.items");
+        }
+    }
+
+    @Test
+    void savingOnlyCompanionSettingsLeavesTagEditsUnsaved() {
+        host.press("selectShown");
+        host.press("tab.wood");
+        controller.render(0, 0);
+        controller.mouseClicked(16, 60, 0);
+        host.press("action.save_companion_config");
+        controller.onActionResponse(new ActionResponse(true, "", false, payload));
+        host.text.clear();
+        controller.render(0, 0);
+        assertTrue(host.text.stream().anyMatch(line -> line.contains("not saved")), host.text.toString());
+
+        controller = new MatchPatchController(host, payload);
+        controller.init(640, 400);
+        host.press("tab.wood");
+        controller.mouseClicked(16, 60, 0);
+        host.press("action.save_companion_config");
+        controller.onActionResponse(new ActionResponse(true, "", false, payload));
+        host.text.clear();
+        controller.render(0, 0);
+        assertFalse(host.text.stream().anyMatch(line -> line.contains("not saved")), host.text.toString());
+    }
+
+    @Test
+    void reviewPutsEntriesOfOneTagInOneRow() {
+        var staged = new StagedChanges();
+        staged.load(payload);
+        staged.setTag(TAG, List.of(MODDED, "#test:more", "test:elm"), true);
+        assertEquals(List.of(new StagedChanges.Change("#" + TAG, "No patch", "3 added",
+                List.of("+ " + MODDED, "+ #test:more", "+ test:elm"))), staged.review(Map.of()).changes());
+    }
+
+    @Test
+    void failedCompanionUndoKeepsStagedSettingsAndPartialResetIsNotUnsaved() {
+        var staged = new StagedChanges();
+        staged.load(payload);
+        staged.setWood("test", "fir", false);
+        staged.companionsAnswered(payload, false);
+        assertEquals(1, staged.everyCompatCount());
+        staged.companionsAnswered(payload, true);
+        assertEquals(0, staged.everyCompatCount());
+        host.press("selectShown");
+        host.press("tab.draft");
+        host.press("action.reset");
+        host.press("action.reset");
+        assertEquals(ActionType.RESET, host.request.type());
+        controller.onActionResponse(new ActionResponse(false, "", false, payload));
+        host.text.clear();
+        controller.render(0, 0);
+        assertFalse(host.text.stream().anyMatch(line -> line.contains("not saved")));
     }
 
     private static HardcodedRecipeFinding finding(String recipe, String item, double score, boolean fixable) {
@@ -270,15 +413,16 @@ class MatchPatchControllerTest {
     }
 
     @Test
-    void scoresShowInRowsOnlyWhenTheyDiffer() {
+    void rowsShowOnlyLowScores() {
         open(List.of(finding("test:a", OAK, 0.92, true), finding("test:b", OAK, 0.92, true)));
         assertFalse(host.text.contains("92%"));
         open(List.of(finding("test:a", OAK, 0.92, true), finding("test:b", OAK, 0.7, true)));
-        assertTrue(host.text.containsAll(List.of("92%", "70%")));
+        assertTrue(host.text.contains("70%"));
+        assertFalse(host.text.contains("92%"));
         host.textBoxes.get("search").accept("test:a");
         host.text.clear();
         controller.render(0, 0);
-        assertTrue(host.text.contains("92%"));
+        assertFalse(host.text.contains("92%"));
     }
 
     @Test
@@ -309,7 +453,7 @@ class MatchPatchControllerTest {
                 true, "World", "datapack", payload.recipeGrids());
         var staged = new StagedChanges();
         staged.load(payload);
-        staged.companionsSaved(next);
+        staged.companionsAnswered(next, true);
         assertFalse(staged.request(ActionType.APPLY, "test").conflict(changed).ok());
         staged.load(next);
         assertNull(staged.request(ActionType.APPLY, "test").conflict(changed));
@@ -354,7 +498,7 @@ class MatchPatchControllerTest {
         var review = staged.review(grids);
         assertEquals(2, review.directRecipes());
         assertEquals(9_997, review.tagRecipes());
-        assertEquals(4, review.changes().size());
+        assertEquals(3, review.changes().size());
     }
 
     @Test

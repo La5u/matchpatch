@@ -7,8 +7,11 @@
 ## 0.1.1
 
 - Recipes that share a suggested replacement now sit under one heading with a checkbox for the whole group.
-- Confidence scores show in the lists only when they differ. Tooltips always show them.
-- Review shows one row for recipe slots that change the same way.
+- Lists show a confidence score only below 85%. Tooltips always show it.
+- Review shows one row per tag and one for recipe slots that change the same way. Hover a tag to see the items.
+- Conflicts puts all recipes that fight over the same input under one heading. You can now disable any number of them as long as one stays, and **Drop** covers every rival mod in the group.
+- Shorter tooltips and readable labels in Diagnose. `/mp report` lists the IDs for `/mp ignore`.
+- A failed companion config Undo keeps your staged settings.
 - Apply, Undo and Reset are refused when the active patch changed after the screen was opened, so one operator's old screen cannot silently replace another's fixes. Update both the server and the client for this.
 - Fixed Apply failing when the launcher passes a symlinked game folder.
 

@@ -65,7 +65,7 @@ Open **Draft → Review** to compare the applied plan with staged changes. The c
 
 | Operator command | Effect |
 | --- | --- |
-| `/mp ignore <id>` | Hide one exact finding using the full ID from the tooltip or report, including punctuation. Ignoring a duplicate group also hides suggestions requiring it. |
+| `/mp ignore <id>` | Hide one exact finding using the full ID from `/mp report`, including punctuation. Ignoring a duplicate group also hides suggestions requiring it. |
 | `/mp unignore <id>` | Restore a hidden finding. Use the report's ignored ID list. |
 | `/mp target` | List available datapack destinations. |
 | `/mp target world` | Select the current world for the next datapack apply. |

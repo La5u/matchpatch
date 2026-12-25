@@ -65,7 +65,7 @@ final class DiagnosticIndex {
         for (String tag : tags) {
             var finding = findings.get(tag);
             if (finding != null || evidence.brokenTags().containsKey(tag)) {
-                rows.add(new Row(Kind.TAG, "#" + tag, finding == null ? "Broken references" : finding.issueKind()));
+                rows.add(new Row(Kind.TAG, "#" + tag, finding == null ? "Broken references" : issue(finding.issueKind())));
             }
         }
         for (String line : evidence.messages()) rows.add(new Row(Kind.LOG, line, "Load evidence"));
@@ -77,14 +77,26 @@ final class DiagnosticIndex {
                 rows.add(new Row(Kind.TAG, "#" + tag, "Item tag"));
             }
         }
-        for (String id : new TreeSet<>(items)) rows.add(new Row(Kind.ITEM, id,
-                makers.getOrDefault(id, List.of()).size() + " producing recipes"));
+        for (String id : new TreeSet<>(items)) {
+            int count = makers.getOrDefault(id, List.of()).size();
+            rows.add(new Row(Kind.ITEM, id, count == 0 ? "No recipe makes it" : "Made by " + recipes(count)));
+        }
+    }
+
+    private static String recipes(int count) {
+        return count + (count == 1 ? " recipe" : " recipes");
+    }
+
+    private static String issue(String kind) {
+        String words = kind.replace('_', ' ');
+        return words.isEmpty() ? words : Character.toUpperCase(words.charAt(0)) + words.substring(1);
     }
 
     private static String recipeHint(String id, RecipeGridInfo grid) {
         String count = grid.outputCount() > 1 ? grid.outputCount() + "x " : "";
         if (grid.outputItemId() == null) return "Dynamic output";
-        if (grid.outputItemId().equals(id)) {
+        // "mod:cooking/stew" that makes "mod:stew" needs its type, not the same name again.
+        if (grid.outputItemId().equals(id.substring(0, id.indexOf(':') + 1) + id.substring(Math.max(id.indexOf(':'), id.lastIndexOf('/')) + 1))) {
             String type = grid.recipeType();
             int colon = type.indexOf(':');
             String path = colon >= 0 ? type.substring(colon + 1) : type;
@@ -138,6 +150,9 @@ final class DiagnosticIndex {
                     var slot = grid.slots3x3().get(i);
                     if (slot.isEmpty()) continue;
                     inputs++;
+                    int first = i + 1;
+                    while (i + 1 < grid.slots3x3().size() && grid.slots3x3().get(i + 1).equals(slot)) i++;
+                    String name = first == i + 1 ? "lot " + first : "lots " + first + "-" + (i + 1);
                     boolean available = false;
                     var alternatives = new ArrayList<String>();
                     for (String entry : slot) {
@@ -150,11 +165,13 @@ final class DiagnosticIndex {
                             available |= items.contains(entry);
                         }
                     }
-                    lines.add("Slot " + (i + 1) + " • " + String.join(" or ", alternatives));
-                    if (!available) lines.add("No registered match for slot " + (i + 1) + ". Inspect its inputs.");
+                    lines.add("S" + name + " • " + String.join(" or ", alternatives));
+                    if (!available) lines.add("No registered match for s" + name + ". Inspect its inputs.");
                 }
                 if (inputs == 0) lines.add("No visible inputs. This may be a special recipe.");
-                lines.add("Grid evidence only. Machine rules and hidden inputs may differ.");
+                if (!String.valueOf(grid.recipeType()).startsWith("minecraft:")) {
+                    lines.add("Grid evidence only. Machine rules and hidden inputs may differ.");
+                }
             }
             case TAG -> {
                 String tag = id.substring(1);
@@ -167,8 +184,8 @@ final class DiagnosticIndex {
                 for (String ref : payload.diagnostics().brokenTags().getOrDefault(tag, List.of())) {
                     if (ref.startsWith("#") ? !tags.contains(ref.substring(1)) : !items.contains(ref)) lines.add("Check reference " + ref);
                 }
-                lines.add(uses.getOrDefault(id, List.of()).size() + " grids refer to this tag");
                 lines.addAll(members);
+                lines.add("Used by " + recipes(uses.getOrDefault(id, List.of()).size()));
                 lines.addAll(uses.getOrDefault(id, List.of()));
             }
             case ITEM -> {

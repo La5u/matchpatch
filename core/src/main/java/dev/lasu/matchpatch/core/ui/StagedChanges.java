@@ -68,10 +68,10 @@ final class StagedChanges {
         format = "kubejs".equals(next.packFormat()) ? "kubejs" : "datapack";
     }
 
-    /** Keeps the staged plan while the companion settings move from staged to saved. */
-    void companionsSaved(OpenUiPayload next) {
+    /** Keeps the staged plan. Staged companion settings go away once the server saved or restored them. */
+    void companionsAnswered(OpenUiPayload next, boolean done) {
         payload = next;
-        clearCompanions();
+        if (done) clearCompanions();
     }
 
     private void clearCompanions() {
@@ -331,7 +331,12 @@ final class StagedChanges {
         return tagCount() + rewriteCount() + removalCount() + conversionCount() + everyCompatCount() + almostUnifiedCount();
     }
 
-    record Change(String label, String before, String after) {}
+    /** Details list the entries that one row stands for. */
+    record Change(String label, String before, String after, List<String> details) {
+        Change(String label, String before, String after) {
+            this(label, before, after, List.of());
+        }
+    }
     record Review(List<Change> changes, int directRecipes, int tagRecipes) {}
 
     /** Compare the two plans, including fixes dropped from the draft and automatically staged duplicate tags. */
@@ -345,12 +350,19 @@ final class StagedChanges {
         for (String tag : union(before.tags.keySet(), after.tags.keySet())) {
             var oldItems = before.tags.getOrDefault(tag, Set.of());
             var newItems = after.tags.getOrDefault(tag, Set.of());
-            for (String item : union(oldItems, newItems)) {
-                if (oldItems.contains(item) == newItems.contains(item)) continue;
-                changedTags.add("#" + tag);
-                changes.add(new Change("#" + tag + " / " + item,
-                        oldItems.contains(item) ? "Added by patch" : "No patch",
-                        newItems.contains(item) ? "Added by patch" : "No patch"));
+            var details = new ArrayList<String>();
+            newItems.stream().filter(item -> !oldItems.contains(item)).forEach(item -> details.add("+ " + item));
+            int added = details.size();
+            oldItems.stream().filter(item -> !newItems.contains(item)).forEach(item -> details.add("- " + item));
+            int removed = details.size() - added;
+            if (details.isEmpty()) continue;
+            changedTags.add("#" + tag);
+            if (details.size() == 1) {
+                changes.add(new Change("#" + tag + " / " + details.get(0).substring(2),
+                        added == 0 ? "Added by patch" : NO_PATCH, added == 0 ? NO_PATCH : "Added by patch"));
+            } else {
+                changes.add(new Change("#" + tag, tagState(oldItems), tagState(newItems)
+                        + (added > 0 && removed > 0 ? " (+" + added + ", -" + removed + ")" : ""), List.copyOf(details)));
             }
         }
 
@@ -405,6 +417,12 @@ final class StagedChanges {
             changes.add(new Change("Format", payload.applyState().format(), format));
         }
         return new Review(List.copyOf(changes), direct.size(), tagRecipes);
+    }
+
+    static final String NO_PATCH = "No patch";
+
+    private static String tagState(Set<String> items) {
+        return items.isEmpty() ? NO_PATCH : items.size() + " added";
     }
 
     private static <T> Set<T> union(Collection<T> left, Collection<T> right) {
@@ -497,7 +515,7 @@ final class StagedChanges {
 
     List<Entry> entries() {
         var result = new ArrayList<Entry>();
-        tags.forEach((tag, items) -> items.forEach(item -> result.add(new Entry(item, "Tag #" + tag + " + " + item,
+        tags.forEach((tag, items) -> items.forEach(item -> result.add(new Entry(item, "#" + tag + " + " + item,
                 () -> setTag(tag, List.of(item), false)))));
         rewrites.forEach((key, rewrite) -> {
             String slot = key.slot() == null ? "" : " slot " + (key.slot() + 1);

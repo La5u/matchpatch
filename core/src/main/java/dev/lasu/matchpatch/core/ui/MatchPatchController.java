@@ -13,6 +13,7 @@ import dev.lasu.matchpatch.core.net.UiSyncPayload.RecipeGridInfo;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -22,8 +23,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -58,7 +59,7 @@ public final class MatchPatchController {
     private enum Tab { ITEMS, RECIPES, CONFLICTS, WOOD, DIAGNOSE, DRAFT }
 
     /** An untagged item or a broken tag. The values are empty when there is no known fix. */
-    private record TagRow(String id, String icon, String title, String confidence, String reason,
+    private record TagRow(String icon, String title, Double confidence, String reason,
                           String tag, List<String> values) {}
 
     private sealed interface RecipeListRow permits RecipeHeader, RecipeRow {
@@ -75,10 +76,18 @@ public final class MatchPatchController {
 
     private sealed interface ConflictRow permits ConflictHeader, CollisionRow, GroupRow {}
 
-    private record ConflictHeader(RecipeCollisionFinding finding, String input) implements ConflictRow {}
+    /** Recipes that all accept the same input, with one finding for every pair of them. */
+    private record Clash(String input, List<Clashing> recipes, List<RecipeCollisionFinding> findings) {}
 
-    private record CollisionRow(RecipeCollisionFinding finding, String recipe, String other, String result,
-                                String mod) implements ConflictRow {}
+    private record Clashing(String recipe, String result, String mod) {}
+
+    private record ConflictHeader(Clash clash) implements ConflictRow {}
+
+    private record CollisionRow(Clash clash, Clashing self) implements ConflictRow {
+        String recipe() {
+            return self.recipe();
+        }
+    }
 
     private record GroupRow(DuplicateGroup group) implements ConflictRow {}
 
@@ -108,15 +117,14 @@ public final class MatchPatchController {
     private Widget inspectAction;
     private boolean reviewing;
     private StagedChanges.Review review;
-    private final ScrollList<StagedChanges.Change> reviewList = new ScrollList<>(34);
+    private final ScrollList<StagedChanges.Change> reviewList = new ScrollList<>(ROW);
     private final ScrollList<StagedChanges.Entry> stagedList = new ScrollList<>(18);
 
     private OpenUiPayload payload;
     private Tab tab = Tab.ITEMS;
     private RecipeRow selectedRecipe;
     private final Set<HardcodedRecipeFinding> grouped = new HashSet<>();
-    private boolean showItemScores;
-    private boolean showRecipeScores;
+    private List<Clash> clashes;
     private Integer editingSlot;
     private String pickerQuery = "";
     private ConflictRow selectedConflict;
@@ -124,6 +132,8 @@ public final class MatchPatchController {
     private String projectName = "";
     private ActionType pending;
     private boolean dirty;
+    /** Edits that saving only the companion config leaves unsaved. */
+    private boolean planDirty;
     private boolean closeWarned;
     private boolean resetArmed;
     private boolean restartRequired;
@@ -153,6 +163,7 @@ public final class MatchPatchController {
     private Widget disableRecipe;
     private Widget revertRecipe;
     private Widget dropModClashes;
+    private Set<String> dropRecipes = Set.of();
 
     private record Widget(String id, int x, int y, int width) {
         boolean hovered(int mouseX, int mouseY) {
@@ -180,6 +191,7 @@ public final class MatchPatchController {
         editingSlot = null;
         pickerCatalog = null;
         displayNames.clear();
+        clashes = null;
         selectedConflict = null;
     }
 
@@ -197,13 +209,17 @@ public final class MatchPatchController {
         if (response.refreshedPayload() != null) {
             use(response.refreshedPayload());
             if (action == ActionType.SAVE_COMPANION_CONFIG || action == ActionType.UNDO_COMPANION_CONFIG) {
-                staged.companionsSaved(payload);
+                staged.companionsAnswered(payload, response.ok());
+                if (response.ok()) dirty = planDirty;
             } else {
                 staged.load(payload);
-                dirty = !response.ok();
+                // Undo and reset load what the server has, so nothing is unsaved even when a part of them failed.
+                dirty = !response.ok() && action != ActionType.UNDO && action != ActionType.RESET;
+                planDirty = dirty;
             }
         } else if (response.ok() && action == ActionType.SAVE_DRAFT) {
             dirty = false;
+            planDirty = false;
         }
         rebuildWidgets();
     }
@@ -243,8 +259,11 @@ public final class MatchPatchController {
         }
         say("", GRAY);
         confirmApply = false;
+        var plan = staged.plan();
+        String format = staged.format();
         change.run();
         dirty = true;
+        planDirty |= !plan.equals(staged.plan()) || !format.equals(staged.format());
         closeWarned = false;
         resetArmed = false;
         changed();
@@ -344,7 +363,6 @@ public final class MatchPatchController {
             inspectAction = button("diagnose.action", "", sideX, top - 1, sideWidth, this::diagnosticAction);
         }
         if (tab == Tab.RECIPES) initRecipeControls();
-        if (tab == Tab.CONFLICTS) initConflictControls();
         layoutLists();
 
         int y = panelY + panelHeight - 22;
@@ -360,6 +378,7 @@ public final class MatchPatchController {
         bottomTextWidth = x - left - 6;
         changed();
         filter();
+        if (tab == Tab.CONFLICTS) initConflictControls();
         updateButtons();
     }
 
@@ -476,20 +495,17 @@ public final class MatchPatchController {
 
     private void filter() {
         AuditReport report = payload.report();
-        // A score that every finding shares says nothing in a row. Tooltips always show it.
-        showItemScores = report.untaggedLookalikes().stream().map(f -> confidence(f.confidence())).distinct().count() > 1;
-        showRecipeScores = report.hardcodedRecipes().stream().map(f -> confidence(f.confidence())).distinct().count() > 1;
         switch (tab) {
             case ITEMS -> {
                 var rows = new ArrayList<TagRow>();
                 for (var finding : report.untaggedLookalikes()) {
-                    rows.add(new TagRow(finding.id(), finding.itemId(), itemName(finding.itemId()),
-                            confidence(finding.confidence()), finding.reason(),
+                    rows.add(new TagRow(finding.itemId(), itemName(finding.itemId()),
+                            finding.confidence(), finding.reason(),
                             StagedChanges.plainTag(finding.suggestedTag()), List.of(finding.itemId())));
                 }
                 for (var finding : report.brokenTags()) {
                     String bridge = finding.suggestedBridgeTag();
-                    rows.add(new TagRow(finding.id(), bridge, "#" + StagedChanges.plainTag(finding.tag()), null,
+                    rows.add(new TagRow(bridge, "#" + StagedChanges.plainTag(finding.tag()), null,
                             finding.reason() + " Used by " + finding.recipeCount() + " recipes.",
                             StagedChanges.plainTag(finding.tag()), bridge == null ? List.of() : List.of(bridge)));
                 }
@@ -524,14 +540,12 @@ public final class MatchPatchController {
             }
             case CONFLICTS -> {
                 var rows = new ArrayList<ConflictRow>();
-                for (var finding : report.recipeCollisions()) {
-                    String inputName = ITEM_ID.matcher(finding.conflictingInput())
-                            .replaceAll(id -> Matcher.quoteReplacement(itemName(id.group())));
-                    if (matches(finding.recipeA(), finding.recipeB(), itemName(finding.resultA()),
-                            itemName(finding.resultB()), finding.conflictingInput(), inputName)) {
-                        rows.add(new ConflictHeader(finding, inputName));
-                        rows.add(new CollisionRow(finding, finding.recipeA(), finding.recipeB(), finding.resultA(), finding.modA()));
-                        rows.add(new CollisionRow(finding, finding.recipeB(), finding.recipeA(), finding.resultB(), finding.modB()));
+                if (clashes == null) clashes = clashes(report.recipeCollisions());
+                for (var clash : clashes) {
+                    if (matches(clash.input()) || clash.findings().stream().anyMatch(f -> matches(f.conflictingInput()))
+                            || clash.recipes().stream().anyMatch(r -> matches(r.recipe(), itemName(r.result())))) {
+                        rows.add(new ConflictHeader(clash));
+                        clash.recipes().forEach(recipe -> rows.add(new CollisionRow(clash, recipe)));
                     }
                 }
                 for (var group : report.duplicateGroups()) {
@@ -541,7 +555,8 @@ public final class MatchPatchController {
                     }
                 }
                 conflictList.rows(rows);
-                if (!rows.contains(selectedConflict)) {
+                // A search keeps the selection: its button needs a rebuild, which would take the focus from the search box.
+                if (selectedConflict == null) {
                     select(rows.stream().filter(row -> !(row instanceof ConflictHeader)).findFirst().orElse(null));
                 }
             }
@@ -557,6 +572,60 @@ public final class MatchPatchController {
                 inspect(rows.contains(inspected) ? inspected : rows.isEmpty() ? null : rows.get(0));
             }
             case DRAFT -> { }
+        }
+    }
+
+    /** Puts recipes for one input under one heading when each of them clashes with all the others or makes the same result. */
+    private List<Clash> clashes(List<RecipeCollisionFinding> findings) {
+        var recipes = new HashMap<String, Clashing>();
+        var pairs = new LinkedHashMap<String, Map<String, RecipeCollisionFinding>>();
+        for (var finding : findings) {
+            recipes.put(finding.recipeA(), new Clashing(finding.recipeA(), finding.resultA(), finding.modA()));
+            recipes.put(finding.recipeB(), new Clashing(finding.recipeB(), finding.resultB(), finding.modB()));
+            pairs.computeIfAbsent(finding.recipeA(), key -> new LinkedHashMap<>()).put(finding.recipeB(), finding);
+            pairs.computeIfAbsent(finding.recipeB(), key -> new LinkedHashMap<>()).put(finding.recipeA(), finding);
+        }
+        var shown = new HashSet<RecipeCollisionFinding>();
+        var result = new ArrayList<Clash>();
+        for (var finding : findings) {
+            if (shown.contains(finding)) continue;
+            var members = new ArrayList<>(List.of(finding.recipeA(), finding.recipeB()));
+            var covered = new ArrayList<>(List.of(finding));
+            var candidates = new LinkedHashSet<>(pairs.get(finding.recipeA()).keySet());
+            candidates.addAll(pairs.get(finding.recipeB()).keySet());
+            for (String other : candidates) {
+                if (members.contains(other)) continue;
+                var links = pairs.get(other);
+                boolean fits = members.stream().allMatch(member -> {
+                    var link = links.get(member);
+                    if (link == null) return recipes.get(other).result().equals(recipes.get(member).result());
+                    return link.conflictingInput().equals(finding.conflictingInput());
+                });
+                if (!fits) continue;
+                members.stream().map(links::get).filter(Objects::nonNull).forEach(covered::add);
+                members.add(other);
+            }
+            shown.addAll(covered);
+            result.add(new Clash(ingredients(finding.conflictingInput()), members.stream().map(recipes::get).toList(), List.copyOf(covered)));
+        }
+        return result;
+    }
+
+    /** The preview shows where each ingredient goes, so a heading only counts them. */
+    private String ingredients(String input) {
+        var counts = new LinkedHashMap<String, Integer>();
+        ITEM_ID.matcher(input).results().forEach(id -> counts.merge(id.group(), 1, Integer::sum));
+        return counts.entrySet().stream().map(e -> (e.getValue() > 1 ? e.getValue() + "x " : "") + itemName(e.getKey()))
+                .collect(Collectors.joining(" + "));
+    }
+
+    /** Disabling the last recipe for an input would make it useless, so another one comes back. */
+    private void disable(Set<String> recipes) {
+        recipes.forEach(recipe -> staged.setRemoved(recipe, true));
+        for (var clash : clashes) {
+            var ids = clash.recipes().stream().map(Clashing::recipe).toList();
+            if (ids.stream().noneMatch(recipes::contains) || !ids.stream().allMatch(staged::isRemoved)) continue;
+            ids.stream().filter(id -> !recipes.contains(id)).findFirst().ifPresent(id -> staged.setRemoved(id, false));
         }
     }
 
@@ -592,15 +661,16 @@ public final class MatchPatchController {
         diagnosticsList.render(host, mouseX, mouseY, (row, x, y, w, hovered) -> {
             if (row.equals(inspected)) host.fill(x, y, x + w, y + ROW, 0x503B8391);
             text(row.id(), x + 4, y + 2, w - 8, WHITE);
-            text(row.kind() + "  " + row.hint(), x + 4, y + 12, w - 8, AQUA);
-            if (hovered) hoverText = tooltipLines(row.id(), row.hint());
+            String hint = diagnosticKind == null && !row.hint().equals("Item tag") ? titleCase(row.kind().name().toLowerCase(Locale.ROOT)) + ": " + row.hint()
+                    : row.hint();
+            text(hint, x + 4, y + 12, w - 8, AQUA);
+            if (hovered && (cut(row.id(), w - 8) || cut(hint, w - 8))) hoverText = tooltipLines(row.id(), row.hint());
         });
         empty(diagnosticsList, diagnosticKind == DiagnosticIndex.Kind.LOG ? "No recognized clues." : "No entries.");
         evidenceList.render(host, mouseX, mouseY, (line, x, y, w, hovered) ->
                 text(line, x + 4, y + 2, w - 8, line.startsWith("No registered") ? AMBER : WHITE));
         if (inside(mouseX, mouseY, left + mainWidth() - 64, top - 1, 64, 18)) {
-            hoverText = tooltipLines("Cycle recipes, tags, items, pack layers and loading clues.",
-                    "Save a draft and run /mp simulate to check its effects.");
+            hoverText = lines("Click to filter by type");
         }
     }
 
@@ -755,6 +825,13 @@ public final class MatchPatchController {
             label(disableRecipe, grid != null && staged.isRemoved(grid.recipeId()) ? "Enable" : "Disable");
             active(revertRecipe, !isBusy() && grid != null && staged.touches(grid.recipeId()));
         }
+        if (dropModClashes != null && selectedConflict instanceof CollisionRow collision) {
+            boolean all = dropRecipes.stream().allMatch(staged::isRemoved);
+            String text = (all ? "Re-enable " : "Drop ") + dropRecipes.size() + " from " + modName(collision.self().mod());
+            if (host.textWidth(text) + LABEL_PADDING > sideWidth) text = (all ? "Re-enable all " : "Drop all ") + dropRecipes.size();
+            label(dropModClashes, text);
+            active(dropModClashes, pending == null);
+        }
         if (resetSlot != null) {
             active(resetSlot, canEditInputs(grid) && staged.slotReplacement(grid.recipeId(), editingSlot) != null);
         }
@@ -826,16 +903,14 @@ public final class MatchPatchController {
     private void clickConflicts(double mouseX, double mouseY) {
         ConflictRow row = conflictList.rowAt(mouseX, mouseY);
         if (row != null && !(row instanceof ConflictHeader)) {
-            boolean changed = row != selectedConflict;
+            boolean changed = !row.equals(selectedConflict) || dropModClashes == null;
             select(row);
             if (changed) rebuildWidgets();
             if (mouseX < left + CHECKBOX_AREA) {
                 if (row instanceof CollisionRow collision) {
                     edit(() -> {
-                        boolean disable = !staged.isRemoved(collision.recipe());
-                        staged.setRemoved(collision.recipe(), disable);
-                        // Keep one recipe of the pair.
-                        if (disable) staged.setRemoved(collision.other(), false);
+                        if (staged.isRemoved(collision.recipe())) staged.setRemoved(collision.recipe(), false);
+                        else disable(Set.of(collision.recipe()));
                     });
                 } else if (row instanceof GroupRow group) {
                     List<String> ids = StagedChanges.itemIds(group.group());
@@ -931,13 +1006,12 @@ public final class MatchPatchController {
         }
         renderStatus(mouseX, mouseY);
         if (tabButtons.get(Tab.DIAGNOSE).hovered(mouseX, mouseY)) {
-            hoverText = tooltipLines("Inspect live ingredients, pack layers and load errors.",
-                    "/mp trace <item> follows dependencies. /mp matrix compares mods.",
-                    "Save your draft and run /mp simulate to check recipe impacts.");
+            hoverText = tooltipLines("Inspect live recipes, tags and load errors.",
+                    "More: /mp trace <item>, /mp matrix, /mp simulate");
         }
         if (tabButtons.get(Tab.DRAFT).hovered(mouseX, mouseY)) {
-            hoverText = tooltipLines("Review staged changes before applying.", "/mp report saves a compatibility report.",
-                    "Run /mp baseline before updating a pack and /mp compare afterward.");
+            hoverText = tooltipLines("Review staged changes before applying.",
+                    "/mp report lists every finding and its ID for /mp ignore.");
         }
         if (hoverItem != null || !hoverText.isEmpty()) {
             var tooltip = new ArrayList<String>();
@@ -974,6 +1048,10 @@ public final class MatchPatchController {
         if (host.textWidth(text) <= maxWidth) return text;
         String suffix = host.textWidth("...") <= maxWidth ? "..." : "";
         return text.substring(0, prefixLength(text, maxWidth - host.textWidth(suffix))) + suffix;
+    }
+
+    private boolean cut(String text, int maxWidth) {
+        return host.textWidth(text) > maxWidth;
     }
 
     private int prefixLength(String text, int maxWidth) {
@@ -1047,6 +1125,17 @@ public final class MatchPatchController {
         }
     }
 
+    /** Rows only mention a score that calls for a closer look. Tooltips always show it. */
+    private static String lowConfidence(Double score) {
+        return score == null || score >= 0.85 ? null : confidence(score);
+    }
+
+    /** The first few names, then how many more there are. */
+    private static String some(Collection<String> names, int limit) {
+        return names.stream().limit(limit).collect(Collectors.joining(", "))
+                + (names.size() > limit ? " +" + (names.size() - limit) + " more" : "");
+    }
+
     private static String confidence(double score) {
         return Math.round(score * 100) + "%";
     }
@@ -1065,7 +1154,7 @@ public final class MatchPatchController {
             checkbox(x + 3, y + 6, staged.hasTag(row.tag(), row.values()) && fixable(row), fixable(row));
             String icon = row.icon() == null ? null : cycle(List.of(row.icon()));
             drawItem(icon, x + 17, y + 3);
-            findingTitle(row.title(), showItemScores ? row.confidence() : null, x + 37, y + 2, width - 40);
+            findingTitle(row.title(), lowConfidence(row.confidence()), x + 37, y + 2, width - 40);
             boolean bridge = fixable(row) && row.values().get(0).startsWith("#");
             text(!fixable(row) ? "Empty tag with no known replacement" : bridge ? "add " + row.values().get(0)
                     : "#" + row.tag(), x + 37, y + 12, width - 40, fixable(row) ? AQUA : RED);
@@ -1073,12 +1162,10 @@ public final class MatchPatchController {
                 hoverItem = icon;
                 var recipes = recipeHints.computeIfAbsent(row.tag(), this::acceptingRecipes);
                 var details = new ArrayList<String>();
-                details.add(row.confidence() == null ? row.reason() : row.confidence() + " confidence. " + row.reason());
-                details.add("/mp ignore " + row.id());
+                details.add(row.confidence() == null ? row.reason() : confidence(row.confidence()) + " confidence. " + row.reason());
                 if (!recipes.isEmpty()) {
-                    details.add(recipes.size() + " loaded recipe(s) use this tag or a vanilla equivalent:");
-                    recipes.stream().limit(5).forEach(details::add);
-                    if (recipes.size() > 5) details.add("+" + (recipes.size() - 5) + " more");
+                    details.add("Recipes that use this tag or a vanilla equivalent: " + recipes.size());
+                    details.add(some(recipes.stream().map(this::recipeName).distinct().toList(), 3));
                 }
                 hoverText = tooltipLines(details.toArray(String[]::new));
             }
@@ -1099,7 +1186,12 @@ public final class MatchPatchController {
                 });
         grids.values().stream().filter(grid -> usesTag(grid, selector, equivalents))
                 .forEach(grid -> ids.add(grid.recipeId()));
-        return ids.stream().map(id -> itemName(grids.get(id).outputItemId()) + " (" + id + ")").toList();
+        return List.copyOf(ids);
+    }
+
+    private String recipeName(String recipe) {
+        String name = itemName(grids.get(recipe).outputItemId());
+        return name.isEmpty() ? recipe : name;
     }
 
     private boolean usesTag(RecipeGridInfo grid, String selector, Set<String> equivalents) {
@@ -1151,30 +1243,36 @@ public final class MatchPatchController {
     /** One click for "keep mod A's version": disables every recipe of the selected mod that clashes with the other mod. */
     private void initConflictControls() {
         if (!(selectedConflict instanceof CollisionRow collision)) return;
-        String mod = collision.mod();
-        String otherMod = collision.finding().modA().equals(mod) ? collision.finding().modB() : collision.finding().modA();
-        if (mod.equals(otherMod)) return;
-        var clashes = modClashes(mod, otherMod);
-        boolean all = clashes.keySet().stream().allMatch(staged::isRemoved);
-        String label = (all ? "Re-enable " : "Drop ") + clashes.size() + " from " + modName(mod);
-        if (host.textWidth(label) + 8 > sideWidth) label = (all ? "Re-enable all " : "Drop all ") + clashes.size();
-        dropModClashes = button("conflict.dropmod", label, sideX, previewY() + RECIPE_HEIGHT + 4, sideWidth, () -> {
-            edit(() -> clashes.forEach((recipe, other) -> {
-                staged.setRemoved(recipe, !all);
-                if (!all) staged.setRemoved(other, false);
-            }));
-            rebuildWidgets();
-        });
+        dropRecipes = modClashes(collision);
+        if (dropRecipes.isEmpty()) return;
+        dropModClashes = button("conflict.dropmod", "", sideX, previewY() + RECIPE_HEIGHT + 4, sideWidth, () -> edit(() -> {
+            if (dropRecipes.stream().allMatch(staged::isRemoved)) dropRecipes.forEach(recipe -> staged.setRemoved(recipe, false));
+            else disable(dropRecipes);
+        }));
     }
 
-    /** Recipes of {@code mod} that clash with a recipe of {@code otherMod}, mapped to that other recipe. */
-    private Map<String, String> modClashes(String mod, String otherMod) {
-        var clashes = new LinkedHashMap<String, String>();
-        for (var finding : payload.report().recipeCollisions()) {
-            if (finding.modA().equals(mod) && finding.modB().equals(otherMod)) clashes.put(finding.recipeA(), finding.recipeB());
-            else if (finding.modB().equals(mod) && finding.modA().equals(otherMod)) clashes.put(finding.recipeB(), finding.recipeA());
+    /** The other mods whose recipes clash with the selected recipe itself. */
+    private static Set<String> rivalMods(CollisionRow row) {
+        String recipe = row.recipe();
+        return row.clash().findings().stream().filter(f -> f.recipeA().equals(recipe) || f.recipeB().equals(recipe))
+                .map(f -> f.recipeA().equals(recipe) ? f.modB() : f.modA()).filter(mod -> !mod.equals(row.self().mod()))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+    }
+
+    /** Recipes of the selected mod that clash with its rival mods. Leaves one where the mod only clashes with itself. */
+    private Set<String> modClashes(CollisionRow row) {
+        String mod = row.self().mod();
+        var rivals = rivalMods(row);
+        var recipes = new LinkedHashSet<String>();
+        for (var f : payload.report().recipeCollisions()) {
+            if (f.modA().equals(mod) && rivals.contains(f.modB())) recipes.add(f.recipeA());
+            else if (f.modB().equals(mod) && rivals.contains(f.modA())) recipes.add(f.recipeB());
         }
-        return clashes;
+        for (var clash : clashes) {
+            var ids = clash.recipes().stream().map(Clashing::recipe).toList();
+            if (recipes.containsAll(ids)) recipes.remove(ids.get(0).equals(row.recipe()) ? ids.get(1) : ids.get(0));
+        }
+        return recipes;
     }
 
     private RecipeGridInfo selectedGrid() {
@@ -1292,7 +1390,7 @@ public final class MatchPatchController {
             if (finding != null) checkbox(x + 3, y + 6, staged.hasRewrite(finding), fixable(finding));
             String icon = itemIcon(row.result());
             drawItem(icon, x + 17, y + 3);
-            findingTitle(itemName(row.result()), finding == null || !showRecipeScores ? null : confidence(finding.confidence()),
+            findingTitle(itemName(row.result()), finding == null ? null : lowConfidence(finding.confidence()),
                     x + 37, y + 2, width - 40);
             String details = finding == null || grouped.contains(finding) ? row.id()
                     : itemName(finding.hardcodedItem()) + " -> #" + StagedChanges.plainTag(finding.suggestedTag());
@@ -1305,8 +1403,7 @@ public final class MatchPatchController {
                 if (mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) hoverItem = icon;
                 hoverText = tooltipLines(row.id(), finding == null ? null
                                 : confidence(finding.confidence()) + " confidence. " + finding.reason(),
-                        finding != null && !fixable(finding) ? "This recipe has no editable source." : null,
-                        finding == null ? null : "/mp ignore " + finding.id());
+                        finding != null && !fixable(finding) ? "This recipe has no editable source." : null);
             }
         });
         empty(recipeList, "No recipes to review.");
@@ -1530,44 +1627,51 @@ public final class MatchPatchController {
 
     private void renderConflicts(int mouseX, int mouseY) {
         conflictList.render(host, mouseX, mouseY, (row, x, y, width, hovered) -> {
-            if (row == selectedConflict) {
+            if (row.equals(selectedConflict)) {
                 outline(x, y, width, ROW, GOLD);
             }
             if (row instanceof ConflictHeader header) {
-                text("Same input, different result", x + 3, y + 2, width - 6, GOLD);
-                text(header.input(), x + 3, y + 12, width - 6, GRAY);
-                if (hovered) hoverText = tooltipLines(header.finding().reason(), header.input(),
-                        "/mp ignore " + header.finding().id());
+                var clash = header.clash();
+                text(clash.input(), x + 3, y + 2, width - 6, GOLD);
+                text(titleCase(WoodOrigins.path(clash.findings().get(0).recipeType())) + ", "
+                        + clash.recipes().stream().map(Clashing::result).distinct().count() + " different results", x + 3, y + 12, width - 6, GRAY);
+                if (hovered) {
+                    var details = new LinkedHashSet<String>();
+                    if (cut(clash.input(), width - 6)) details.add(clash.input());
+                    clash.findings().forEach(finding -> details.add(finding.reason()));
+                    hoverText = tooltipLines(details.toArray(String[]::new));
+                }
             } else if (row instanceof CollisionRow collision) {
                 boolean removed = staged.isRemoved(collision.recipe());
                 checkbox(x + 3, y + 6, removed, true);
-                String icon = cycle(List.of(collision.result()));
+                String icon = cycle(List.of(collision.self().result()));
                 drawItem(icon, x + 17, y + 3);
-                text(itemName(collision.result()) + " (" + collision.mod() + ")", x + 37, y + 2, width - 40,
+                text(itemName(collision.self().result()) + " (" + collision.self().mod() + ")", x + 37, y + 2, width - 40,
                         removed ? GRAY : WHITE);
-                text((removed ? "Disabled: " : "Disable ") + collision.recipe(), x + 37, y + 12, width - 40,
+                text((removed ? "Disabled: " : "") + collision.recipe(), x + 37, y + 12, width - 40,
                         removed ? RED : GRAY);
                 if (hovered && mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) hoverItem = icon;
-                else if (hovered) hoverText = lines(collision.recipe());
+                else if (hovered && mouseX < x + CHECKBOX_AREA) {
+                    hoverText = lines(removed ? "Enable this recipe" : "Disable this recipe");
+                } else if (hovered && cut(collision.recipe(), width - 40)) hoverText = tooltipLines(collision.recipe());
             } else if (row instanceof GroupRow group) {
                 renderGroupRow(group.group(), x, y, width, hovered, mouseX);
             }
         });
         empty(conflictList, "No recipe conflicts or duplicate items.");
         if (selectedConflict instanceof CollisionRow collision) {
-            int y = renderRecipe(collision.recipe(), collision.result(), null, mouseX, mouseY);
+            int y = renderRecipe(collision.recipe(), collision.self().result(), null, mouseX, mouseY);
             if (dropModClashes != null) {
                 y += 22;
                 if (inside(mouseX, mouseY, sideX, previewY() + RECIPE_HEIGHT + 4, sideWidth, 18)) {
-                    String other = collision.finding().modA().equals(collision.mod()) ? collision.finding().modB()
-                            : collision.finding().modA();
-                    hoverText = tooltipLines("Disables every " + modName(collision.mod()) + " recipe that makes the same"
-                            + " thing from the same inputs as a " + modName(other) + " recipe, keeping " + modName(other)
-                            + "'s.",
-                            "Click again to undo.");
+                    String others = rivalMods(collision).stream().map(this::modName).collect(Collectors.joining(" or "));
+                    hoverText = tooltipLines("Disables every " + modName(collision.self().mod())
+                            + " recipe that takes the same input as a recipe from " + others + ".", "Click again to undo.");
                 }
             }
-            wrapped(collision.finding().reason(), sideX, y, sideWidth, bottom, GRAY);
+            wrapped(collision.clash().findings().stream()
+                    .filter(f -> f.recipeA().equals(collision.recipe()) || f.recipeB().equals(collision.recipe()))
+                    .map(RecipeCollisionFinding::reason).distinct().collect(Collectors.joining("\n")), sideX, y, sideWidth, bottom, GRAY);
         } else if (selectedConflict instanceof GroupRow group) {
             renderGroup(group.group(), mouseX, mouseY);
         }
@@ -1589,7 +1693,7 @@ public final class MatchPatchController {
         text("#" + StagedChanges.plainTag(group.suggestedTag()), textX, y + 12, x + width - textX - 2, AQUA);
         if (hovered && hoverItem == null) {
             hoverText = tooltipLines("Check this to put all " + group.items().size() + " items in #"
-                    + StagedChanges.plainTag(group.suggestedTag()), "/mp ignore " + group.id());
+                    + StagedChanges.plainTag(group.suggestedTag()));
         }
     }
 
@@ -1605,11 +1709,9 @@ public final class MatchPatchController {
         boolean installed = unifiable(group);
         String preferred = installed ? staged.preferredMod(group) : null;
         int y = top + 19;
-        text("Almost Unified: " + (auInstalled ? "installed" : "not installed"), sideX, y, sideWidth,
-                auInstalled ? GREEN : RED);
         wrapped(installed ? "Click the mod whose item recipes should make."
-                : auInstalled ? "Almost Unified ignores this tag." : "Install it to pick one mod's item.",
-                sideX, y + LINE, sideWidth, y + 33, GRAY);
+                : auInstalled ? "Almost Unified ignores this tag." : "Almost Unified (not installed) can pick one mod's item.",
+                sideX, y, sideWidth, y + 33, GRAY);
         groupList.render(host, mouseX, mouseY, (item, x, rowY, width, hovered) -> {
             String icon = cycle(List.of(item.id()));
             drawItem(icon, x + 2, rowY + 3);
@@ -1687,10 +1789,10 @@ public final class MatchPatchController {
 
     /** Returns null when no mod is in the wanted state. */
     private static String coverageLine(String label, WoodMatrix matrix, Map<String, Integer> coverage, boolean covered) {
-        String mods = matrix.decorMods().stream()
+        var mods = matrix.decorMods().stream()
                 .filter(decor -> (coverage.getOrDefault(decor.modId(), 0) > 0) == covered)
-                .map(WoodMatrix.DecorMod::name).collect(Collectors.joining(", "));
-        return mods.isEmpty() ? null : label + mods;
+                .map(WoodMatrix.DecorMod::name).toList();
+        return mods.isEmpty() ? null : label + some(mods, 8);
     }
 
     private void renderEntries(int mouseX, int mouseY) {
@@ -1712,11 +1814,11 @@ public final class MatchPatchController {
             checkbox(x + indent, y + 2, enabled, pending == null);
             text(row.label(), x + indent + 14, y + 3, width - indent - 16, header || enabled ? WHITE : GRAY);
             if (hovered) {
-                hoverText = lines(row.label(), header ? "Toggle all blocks" : null);
+                hoverText = header ? lines("Toggle all blocks") : cut(row.label(), width - indent - 16) ? lines(row.label()) : List.of();
             }
         });
         if (entryList.rows().isEmpty()) {
-            wrapped(!installed ? "Every Compat is not installed."
+            wrapped(!installed ? "Not installed."
                             : !payload.everyCompat().fileExists()
                             ? "Start the game once with Every Compat to create its config."
                             : "Every Compat lists no blocks.", sideX + 6, entryList.y() + 6, sideWidth - 12, bottom, GRAY);
@@ -1743,10 +1845,19 @@ public final class MatchPatchController {
         }
         reviewList.render(host, mouseX, mouseY, (change, rowX, y, width, hovered) -> {
             text(change.label(), rowX + 4, y + 2, width - 8, WHITE);
-            text("Before: " + change.before(), rowX + 4, y + 12, width - 8, GRAY);
-            text("After: " + change.after(), rowX + 4, y + 22, width - 8, GREEN);
-            if (hovered) hoverText = tooltipLines(change.label(), "Before: " + change.before(),
-                    "After: " + change.after());
+            String before = change.before().equals(StagedChanges.NO_PATCH) ? "" : change.before() + " -> ";
+            int beforeWidth = Math.min(host.textWidth(before), Math.max((width - 8) / 2, width - 8 - host.textWidth(change.after())));
+            text(before, rowX + 4, y + 12, beforeWidth, GRAY);
+            text(change.after(), rowX + 4 + beforeWidth, y + 12, width - 8 - beforeWidth, GREEN);
+            if (hovered && !change.details().isEmpty()) {
+                var details = new ArrayList<>(change.details().subList(0, Math.min(12, change.details().size())));
+                if (change.details().size() > 12) details.add("+" + (change.details().size() - 12) + " more");
+                if (cut(change.label(), width - 8)) details.add(0, change.label());
+                hoverText = tooltipLines(details.toArray(String[]::new));
+            } else if (hovered && (cut(change.label(), width - 8) || cut(before, beforeWidth)
+                    || cut(change.after(), width - 8 - beforeWidth))) {
+                hoverText = tooltipLines(change.label(), "Before: " + change.before(), "After: " + change.after());
+            }
         });
         empty(reviewList, "No changes since apply.");
     }
@@ -1762,7 +1873,7 @@ public final class MatchPatchController {
                 textX += 19;
             }
             text(entry.text(), textX, y + 5, x + width - textX - 2, WHITE);
-            if (hovered) hoverText = lines(entry.text(), "Click to remove");
+            if (hovered && cut(entry.text(), x + width - textX - 2)) hoverText = tooltipLines(entry.text());
         });
         empty(stagedList, "Nothing is staged.");
     }
