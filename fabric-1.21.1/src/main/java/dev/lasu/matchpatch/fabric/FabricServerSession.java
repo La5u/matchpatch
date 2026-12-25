@@ -337,11 +337,13 @@ public final class FabricServerSession {
             case APPLY, CONFIRM_APPLY, UNDO, RESET, IMPORT_PROJECT -> scan();
             default -> ensureScanned();
         }
+        ActionResponse conflict = request.conflict(applier.state(snapshot));
+        if (conflict != null) return conflict;
         return switch (request.type()) {
             case APPLY, CONFIRM_APPLY -> apply(request);
             case SAVE_DRAFT -> {
                 DraftStore.saveDraft(workspace.directory(), draft(request));
-                yield new ActionResponse(true, "Draft saved.", false, payload(null));
+                yield new ActionResponse(true, "Draft saved.", false, null);
             }
             case CLEAR_DRAFT -> {
                 DraftStore.clearDraft(workspace.directory());

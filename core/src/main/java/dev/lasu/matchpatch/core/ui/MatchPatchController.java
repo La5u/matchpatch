@@ -16,6 +16,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -25,6 +26,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Owns shared screen state and custom drawing. The host owns native widgets and their input dispatch. */
 public final class MatchPatchController {
@@ -59,7 +61,15 @@ public final class MatchPatchController {
     private record TagRow(String id, String icon, String title, String confidence, String reason,
                           String tag, List<String> values) {}
 
-    private record RecipeRow(String id, String result, HardcodedRecipeFinding finding) {}
+    private sealed interface RecipeListRow permits RecipeHeader, RecipeRow {
+        String id();
+    }
+
+    /** Heads the recipes that share one suggested replacement. */
+    private record RecipeHeader(String id, String item, String tag, List<HardcodedRecipeFinding> findings)
+            implements RecipeListRow {}
+
+    private record RecipeRow(String id, String result, HardcodedRecipeFinding finding) implements RecipeListRow {}
     private record PickerRow(String id, String name) {}
     private record SlotBox(int index, int x, int y) {}
 
@@ -84,7 +94,7 @@ public final class MatchPatchController {
     private Map<String, List<String>> stagedMembers = Map.of();
     private List<PickerRow> pickerCatalog;
     private final ScrollList<TagRow> itemList = new ScrollList<>(ROW);
-    private final ScrollList<RecipeRow> recipeList = new ScrollList<>(ROW);
+    private final ScrollList<RecipeListRow> recipeList = new ScrollList<>(ROW);
     private final ScrollList<PickerRow> pickerList = new ScrollList<>(ROW);
     private final ScrollList<ConflictRow> conflictList = new ScrollList<>(ROW);
     private final ScrollList<DuplicateGroup.Item> groupList = new ScrollList<>(ROW);
@@ -104,6 +114,9 @@ public final class MatchPatchController {
     private OpenUiPayload payload;
     private Tab tab = Tab.ITEMS;
     private RecipeRow selectedRecipe;
+    private final Set<HardcodedRecipeFinding> grouped = new HashSet<>();
+    private boolean showItemScores;
+    private boolean showRecipeScores;
     private Integer editingSlot;
     private String pickerQuery = "";
     private ConflictRow selectedConflict;
@@ -463,6 +476,9 @@ public final class MatchPatchController {
 
     private void filter() {
         AuditReport report = payload.report();
+        // A score that every finding shares says nothing in a row. Tooltips always show it.
+        showItemScores = report.untaggedLookalikes().stream().map(f -> confidence(f.confidence())).distinct().count() > 1;
+        showRecipeScores = report.hardcodedRecipes().stream().map(f -> confidence(f.confidence())).distinct().count() > 1;
         switch (tab) {
             case ITEMS -> {
                 var rows = new ArrayList<TagRow>();
@@ -500,9 +516,10 @@ public final class MatchPatchController {
                     rows.sort(java.util.Comparator.comparingInt(row -> row.id().equals(query) ? 0
                             : query.equals(row.result()) ? 1 : 2));
                 }
-                recipeList.rows(rows);
-                if (!rows.contains(selectedRecipe)) {
-                    selectedRecipe = rows.isEmpty() ? null : rows.get(0);
+                var shown = groupRecipes(rows, query);
+                recipeList.rows(shown);
+                if (!shown.contains(selectedRecipe)) {
+                    selectedRecipe = recipeRows().findFirst().orElse(null);
                 }
             }
             case CONFLICTS -> {
@@ -630,6 +647,50 @@ public final class MatchPatchController {
         });
     }
 
+    /** Exact search matches stay on top. Recipes with the same replacement follow under one heading, then the rest. */
+    private List<RecipeListRow> groupRecipes(List<RecipeRow> rows, String query) {
+        var top = new ArrayList<RecipeListRow>();
+        var rest = new ArrayList<RecipeListRow>();
+        var groups = new LinkedHashMap<String, List<RecipeRow>>();
+        for (var row : rows) {
+            if (!query.isEmpty() && (row.id().equals(query) || query.equals(row.result()))) {
+                top.add(row);
+            } else if (row.finding() == null) {
+                rest.add(row);
+            } else {
+                groups.computeIfAbsent(replacementText(row.finding()), key -> new ArrayList<>()).add(row);
+            }
+        }
+        grouped.clear();
+        var singles = new ArrayList<RecipeListRow>();
+        groups.forEach((id, members) -> {
+            if (members.size() == 1) {
+                singles.addAll(members);
+                return;
+            }
+            var findings = members.stream().map(RecipeRow::finding).toList();
+            top.add(new RecipeHeader(id, findings.get(0).hardcodedItem(),
+                    StagedChanges.plainTag(findings.get(0).suggestedTag()), findings));
+            top.addAll(members);
+            grouped.addAll(findings);
+        });
+        top.addAll(singles);
+        top.addAll(rest);
+        return top;
+    }
+
+    private static String replacementText(HardcodedRecipeFinding finding) {
+        return finding.hardcodedItem() + " -> #" + StagedChanges.plainTag(finding.suggestedTag());
+    }
+
+    private Stream<RecipeRow> recipeRows() {
+        return recipeList.rows().stream().filter(RecipeRow.class::isInstance).map(RecipeRow.class::cast);
+    }
+
+    private Stream<HardcodedRecipeFinding> fixableRecipes() {
+        return recipeRows().map(RecipeRow::finding).filter(this::fixable);
+    }
+
     private boolean fixable(TagRow row) {
         return !row.values().isEmpty();
     }
@@ -641,7 +702,7 @@ public final class MatchPatchController {
     private boolean allSelected() {
         return tab == Tab.ITEMS
                 ? itemList.rows().stream().filter(this::fixable).allMatch(row -> staged.hasTag(row.tag(), row.values()))
-                : recipeList.rows().stream().map(RecipeRow::finding).filter(this::fixable).allMatch(staged::hasRewrite);
+                : fixableRecipes().allMatch(staged::hasRewrite);
     }
 
     private void toggleAll() {
@@ -650,7 +711,7 @@ public final class MatchPatchController {
             if (tab == Tab.ITEMS) {
                 itemList.rows().stream().filter(this::fixable).forEach(row -> staged.setTag(row.tag(), row.values(), add));
             } else {
-                recipeList.rows().stream().map(RecipeRow::finding).filter(this::fixable).forEach(finding -> staged.setRewrite(finding, add));
+                fixableRecipes().forEach(finding -> staged.setRewrite(finding, add));
             }
         });
     }
@@ -678,7 +739,7 @@ public final class MatchPatchController {
         }
         if (selectAll != null) {
             boolean any = tab == Tab.ITEMS ? itemList.rows().stream().anyMatch(this::fixable)
-                    : recipeList.rows().stream().map(RecipeRow::finding).anyMatch(this::fixable);
+                    : fixableRecipes().findAny().isPresent();
             active(selectAll, any && pending == null);
             label(selectAll, any && allSelected() ? "Clear shown" : "Select shown");
         }
@@ -1004,7 +1065,7 @@ public final class MatchPatchController {
             checkbox(x + 3, y + 6, staged.hasTag(row.tag(), row.values()) && fixable(row), fixable(row));
             String icon = row.icon() == null ? null : cycle(List.of(row.icon()));
             drawItem(icon, x + 17, y + 3);
-            findingTitle(row.title(), row.confidence(), x + 37, y + 2, width - 40);
+            findingTitle(row.title(), showItemScores ? row.confidence() : null, x + 37, y + 2, width - 40);
             boolean bridge = fixable(row) && row.values().get(0).startsWith("#");
             text(!fixable(row) ? "Empty tag with no known replacement" : bridge ? "add " + row.values().get(0)
                     : "#" + row.tag(), x + 37, y + 12, width - 40, fixable(row) ? AQUA : RED);
@@ -1134,8 +1195,16 @@ public final class MatchPatchController {
     }
 
     private void clickRecipes(double mouseX, double mouseY) {
-        RecipeRow row = recipeList.rowAt(mouseX, mouseY);
-        if (row != null) {
+        RecipeListRow clicked = recipeList.rowAt(mouseX, mouseY);
+        if (clicked instanceof RecipeHeader header) {
+            var fixable = header.findings().stream().filter(this::fixable).toList();
+            if (mouseX < left + CHECKBOX_AREA && !fixable.isEmpty()) {
+                boolean add = !fixable.stream().allMatch(staged::hasRewrite);
+                edit(() -> fixable.forEach(finding -> staged.setRewrite(finding, add)));
+            }
+            return;
+        }
+        if (clicked instanceof RecipeRow row) {
             selectedRecipe = row;
             if (editingSlot != null) closePicker();
             if (mouseX < left + CHECKBOX_AREA && fixable(row.finding())) {
@@ -1212,21 +1281,26 @@ public final class MatchPatchController {
     }
 
     private void renderRecipes(int mouseX, int mouseY) {
-        recipeList.render(host, mouseX, mouseY, (row, x, y, width, hovered) -> {
+        recipeList.render(host, mouseX, mouseY, (listRow, x, y, width, hovered) -> {
+            if (listRow instanceof RecipeHeader header) {
+                renderRecipeHeader(header, x, y, width, hovered);
+                return;
+            }
+            var row = (RecipeRow) listRow;
             HardcodedRecipeFinding finding = row.finding();
             if (row.equals(selectedRecipe)) outline(x, y, width, ROW, GOLD);
             if (finding != null) checkbox(x + 3, y + 6, staged.hasRewrite(finding), fixable(finding));
             String icon = itemIcon(row.result());
             drawItem(icon, x + 17, y + 3);
-            findingTitle(itemName(row.result()), finding == null ? null : confidence(finding.confidence()),
+            findingTitle(itemName(row.result()), finding == null || !showRecipeScores ? null : confidence(finding.confidence()),
                     x + 37, y + 2, width - 40);
-            String details = finding == null ? row.id()
+            String details = finding == null || grouped.contains(finding) ? row.id()
                     : itemName(finding.hardcodedItem()) + " -> #" + StagedChanges.plainTag(finding.suggestedTag());
             if (staged.isRemoved(row.id())) {
                 details = "Disabled - " + row.id();
             }
             text(details, x + 37, y + 12, width - 40, staged.isRemoved(row.id()) ? 0xFFFF5555
-                    : finding == null && staged.touches(row.id()) ? GOLD : fixable(finding) ? AQUA : GRAY);
+                    : finding == null && staged.touches(row.id()) ? GOLD : fixable(finding) && !grouped.contains(finding) ? AQUA : GRAY);
             if (hovered) {
                 if (mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) hoverItem = icon;
                 hoverText = tooltipLines(row.id(), finding == null ? null
@@ -1246,6 +1320,21 @@ public final class MatchPatchController {
                 wrapped(confidence(finding.confidence()) + " confidence. " + finding.reason(),
                         sideX, y, sideWidth, bottom, GRAY);
             }
+        }
+    }
+
+    private void renderRecipeHeader(RecipeHeader header, int x, int y, int width, boolean hovered) {
+        host.fill(x, y, x + width, y + ROW, 0x30FFFFFF);
+        long fixable = header.findings().stream().filter(this::fixable).count();
+        long selected = header.findings().stream().filter(this::fixable).filter(staged::hasRewrite).count();
+        checkbox(x + 3, y + 6, fixable > 0 && selected == fixable, fixable > 0);
+        drawItem(itemIcon(header.item()), x + 17, y + 3);
+        text(itemName(header.item()) + " -> #" + header.tag(), x + 37, y + 2, width - 40, AQUA);
+        text(header.findings().size() + " recipes" + (selected > 0 ? ", " + selected + " selected" : ""),
+                x + 37, y + 12, width - 40, GRAY);
+        if (hovered) {
+            hoverText = tooltipLines(header.id(), fixable == 0 ? "These recipes have no editable source."
+                    : "Use the checkbox to " + (selected == fixable ? "clear " : "select ") + fixable + " recipes.");
         }
     }
 

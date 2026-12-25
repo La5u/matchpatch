@@ -15,17 +15,21 @@ import dev.lasu.matchpatch.core.server.PersistentPackApplier;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Everything that the next apply would leave active. An apply replaces the previous plan, so this starts from the
  * applied plan and keeps fixes that the live report no longer lists.
  */
 final class StagedChanges {
+    private static final String SLOT = "Slot ";
+
     private record RewriteKey(String recipe, String item, Integer slot) {
         static RewriteKey of(PatchPlan.RecipeRewrite rewrite) {
             return new RewriteKey(rewrite.recipeId(), rewrite.slotIndex() == null && rewrite.hasInput()
@@ -46,9 +50,12 @@ final class StagedChanges {
     private List<String> ignoredTags;
     private String format = "datapack";
     private OpenUiPayload payload;
+    /** The active patch that the staged plan started from. A companion save refreshes the payload but not this. */
+    private String revision;
 
     void load(OpenUiPayload next) {
         payload = next;
+        revision = next.applyState().revision();
         var draft = next.draft();
         loadPlan(draft != null && draft.plan() != null ? draft.plan() : next.applyState().plan());
         clearCompanions();
@@ -287,7 +294,7 @@ final class StagedChanges {
 
     ActionRequest request(ActionType type, String projectName) {
         return new ActionRequest(type, plan(), new EveryCompatEdits(woodTypes, entries),
-                new AlmostUnifiedEdits(modPriorities, ignoredTags), format, projectName);
+                new AlmostUnifiedEdits(modPriorities, ignoredTags), format, projectName, revision);
     }
 
     int tagCount() {
@@ -361,13 +368,24 @@ final class StagedChanges {
                         after.isRemoved(id) ? "Disabled" : "Enabled"));
                 if (after.isRemoved(id)) continue;
             }
+            // Slots that change the same way share one row.
+            var fields = new LinkedHashMap<Change, List<String>>();
             for (String field : union(oldEdits.keySet(), newEdits.keySet())) {
                 Edit oldEdit = oldEdits.get(field);
                 Edit newEdit = newEdits.get(field);
                 String from = oldEdit == null ? newEdit.original() : oldEdit.value();
                 String to = newEdit == null ? oldEdit.original() : newEdit.value();
-                if (!from.equals(to)) changes.add(new Change(id + " / " + field, from, to));
+                if (from.equals(to)) continue;
+                boolean slot = field.startsWith(SLOT);
+                fields.computeIfAbsent(new Change(slot ? SLOT : field, from, to), key -> new ArrayList<>())
+                        .add(slot ? field.substring(SLOT.length()) : field);
             }
+            fields.forEach((change, names) -> {
+                String field = !change.label().equals(SLOT) ? change.label() : names.size() == 1 ? SLOT + names.get(0)
+                        : "Slots " + names.stream().sorted(Comparator.comparingInt(Integer::parseInt))
+                                .collect(Collectors.joining(", "));
+                changes.add(new Change(id + " / " + field, change.before(), change.after()));
+            });
             if (changes.size() > start) direct.add(id);
         }
         int tagRecipes = 0;
@@ -410,7 +428,7 @@ final class StagedChanges {
             if (rewrite.hasInput() && (grid == null || (rewrite.slotIndex() == null
                     && grid.slots3x3().stream().noneMatch(slot -> slot.contains(rewrite.fromItem()))))) {
                 String original = rewrite.fromItem() == null || rewrite.fromItem().isBlank() ? "Empty" : rewrite.fromItem();
-                String field = rewrite.slotIndex() == null ? "Input " + original : "Slot " + (rewrite.slotIndex() + 1);
+                String field = rewrite.slotIndex() == null ? "Input " + original : SLOT + (rewrite.slotIndex() + 1);
                 fields.put(field, new Edit(original, rewrite.replacement()));
             }
             if (rewrite.outputCountOverride() != null) {
@@ -425,7 +443,7 @@ final class StagedChanges {
                 List<String> original = grid.slots3x3().get(i);
                 List<String> edited = editedSlot(grid, i);
                 if (!edited.equals(original)) {
-                    fields.put("Slot " + (i + 1), new Edit(original.isEmpty() ? "Empty" : String.join(" or ", original),
+                    fields.put(SLOT + (i + 1), new Edit(original.isEmpty() ? "Empty" : String.join(" or ", original),
                             String.join(" or ", edited)));
                 }
             }

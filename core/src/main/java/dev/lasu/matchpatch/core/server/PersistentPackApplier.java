@@ -56,10 +56,14 @@ public final class PersistentPackApplier implements PackApplier {
 
     public PersistentPackApplier(Path game, Path worldDatapacks, RegistrySnapshot snapshot, Reload reload) throws IOException {
         this.game = game.toRealPath();
-        this.worldPack = worldDatapacks.toAbsolutePath().normalize().resolve(PACK_NAME);
+        // Launchers can pass a symlinked game directory. Resolve only that part, so links below it are still refused.
+        Path givenGame = game.toAbsolutePath().normalize();
+        Path datapacks = worldDatapacks.toAbsolutePath().normalize();
+        if (datapacks.startsWith(givenGame)) datapacks = this.game.resolve(givenGame.relativize(datapacks));
+        this.worldPack = datapacks.resolve(PACK_NAME);
         this.snapshot = snapshot;
         this.reload = reload;
-        Path worldDir = worldDatapacks.toAbsolutePath().normalize().getParent();
+        Path worldDir = datapacks.getParent();
         this.stateRoot = worldDir == null ? this.game : worldDir;
         saved = Saved.of(null, null, false);
         Path stateFile = stateRoot.resolve(STATE_FILE);
@@ -114,6 +118,15 @@ public final class PersistentPackApplier implements PackApplier {
         }
         for (var entry : candidatesToMigrate.entrySet()) {
             moveState(entry.getValue(), game, entry.getKey());
+        }
+    }
+
+    /** Whether a generated pack is the one in this world's datapacks folder, however each path is spelled. */
+    public static boolean isWorldPack(Path pack, Path worldDatapacks) {
+        try {
+            return pack.endsWith(PACK_NAME) && Files.isSameFile(pack.getParent(), worldDatapacks);
+        } catch (IOException e) {
+            return false;
         }
     }
 

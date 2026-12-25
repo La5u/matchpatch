@@ -39,8 +39,8 @@ final class NeoForgePackApplier {
         var selected = new LinkedHashSet<>(repository.getSelectedIds());
         var available = repository.getAvailableIds();
         selected.retainAll(available);
-        if (pack != null && pack.equals(server.getWorldPath(LevelResource.DATAPACK_DIR)
-                .toAbsolutePath().normalize().resolve(PersistentPackApplier.PACK_NAME))) {
+        if (pack != null && PersistentPackApplier.isWorldPack(pack,
+                server.getWorldPath(LevelResource.DATAPACK_DIR))) {
             String id = "file/" + PersistentPackApplier.PACK_NAME;
             if (!available.contains(id)) {
                 throw new IllegalStateException("Minecraft did not discover datapack " + pack);

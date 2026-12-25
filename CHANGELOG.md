@@ -4,6 +4,14 @@
 
 - Added a read-only, command-only **Fabric 26.2** alpha (`fabric-26.2`, `0.1.0-alpha.1`, Java 25, Fabric Loader `>=0.20.1`, Fabric API) with operator-only `/mp` / `/matchpatch` diagnostics (`status`/`scan`, `diagnose`, `trace`, `sources`, `matrix`, `conflicts`), automatic cache invalidation on successful datapack reload, and chat-length capping (no GUI workbench or disk/datapack writes yet).
 
+## 0.1.1
+
+- Recipes that share a suggested replacement now sit under one heading with a checkbox for the whole group.
+- Confidence scores show in the lists only when they differ. Tooltips always show them.
+- Review shows one row for recipe slots that change the same way.
+- Apply, Undo and Reset are refused when the active patch changed after the screen was opened, so one operator's old screen cannot silently replace another's fixes. Update both the server and the client for this.
+- Fixed Apply failing when the launcher passes a symlinked game folder.
+
 ## 0.1.0
 
 - Initial release for Forge 1.20.1, NeoForge 1.21.1, Fabric 1.20.1 and Fabric 1.21.1.

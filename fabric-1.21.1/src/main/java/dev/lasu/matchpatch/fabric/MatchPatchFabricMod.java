@@ -139,7 +139,7 @@ public final class MatchPatchFabricMod implements ModInitializer {
         try {
             send(server, player, FabricChunkPayload.RESPONSE, response, response.message());
         } catch (IllegalArgumentException e) {
-            String message = response.message() + " The refreshed editor data exceeds the network limit.";
+            String message = response.message() + " The refreshed editor data exceeds the network limit. Reopen /mp to refresh.";
             send(server, player, FabricChunkPayload.RESPONSE, new ActionResponse(response.ok(), message,
                     response.restartRequired(), null), message);
         }

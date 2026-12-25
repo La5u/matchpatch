@@ -146,7 +146,7 @@ class MatchPatchControllerTest {
     void findingsShowDetectorConfidenceAndReason() {
         controller.render(55, 55);
         assertTrue(String.join(" ", host.tooltip).contains("100% confidence. This plank is missing its tag."));
-        assertTrue(host.text.contains("100%"));
+        assertFalse(host.text.contains("100%"));
         assertTrue(host.tooltip.contains("/mp ignore tag"));
         host.press("tab.recipes");
         controller.render(55, 55);
@@ -225,6 +225,113 @@ class MatchPatchControllerTest {
         assertTrue(restored.changes().contains(new StagedChanges.Change("#" + TAG + " / " + MODDED, "Added by patch", "No patch")));
         assertTrue(restored.changes().contains(new StagedChanges.Change("test:convert / Conversion",
                 OAK + " -> " + MODDED + " x2", "No conversion")));
+    }
+
+    private static HardcodedRecipeFinding finding(String recipe, String item, double score, boolean fixable) {
+        return new HardcodedRecipeFinding("fix:" + recipe, recipe, "test", "minecraft:crafting_shaped", recipe, 1,
+                item, TAG, "wood", score, "Reason.", fixable, null);
+    }
+
+    private void open(List<HardcodedRecipeFinding> findings) {
+        var old = payload.report();
+        var report = new AuditReport(old.mcVersion(), old.loader(), old.tagNamespace(), old.summary(), List.of(),
+                findings, List.of(), old.woodMatrix(), List.of(), List.of(), List.of());
+        controller = new MatchPatchController(host, new OpenUiPayload(report, payload.applyState(), null,
+                payload.everyCompat(), payload.almostUnified(), true, "World", "datapack", payload.recipeGrids()));
+        controller.init(432, 270);
+        host.press("tab.recipes");
+        host.text.clear();
+        controller.render(0, 0);
+    }
+
+    @Test
+    void recipesWithTheSameReplacementShareOneHeading() {
+        open(List.of(finding("test:a", OAK, 1, true), finding("test:lone", MODDED, 1, true),
+                finding("test:b", OAK, 1, true), finding("test:locked", OAK, 1, false)));
+        assertEquals(1, host.text.stream().filter(line -> line.startsWith(OAK + " ->")).count());
+        assertEquals(1, host.text.stream().filter(line -> line.startsWith("Fir Planks ->")).count());
+        assertTrue(host.text.contains("3 recipes"));
+        assertTrue(host.text.containsAll(List.of("test:a", "test:b", "test:locked")));
+        assertEquals("test:a", controller.selectedRecipeId());
+        int x = 12, header = 55, row = 22;
+        controller.mouseClicked(x + 30, header, 0);
+        assertEquals(0, controller.stagedCount());
+        assertEquals("test:a", controller.selectedRecipeId());
+        controller.mouseClicked(x, header + row, 0);
+        host.text.clear();
+        controller.render(0, 0);
+        assertTrue(host.text.contains("3 recipes, 1 selected"));
+        controller.mouseClicked(x, header, 0);
+        assertEquals(2, controller.stagedCount());
+        controller.mouseClicked(x, header, 0);
+        assertEquals(0, controller.stagedCount());
+        host.textBoxes.get("search").accept("test:b");
+        assertEquals("test:b", controller.selectedRecipeId());
+    }
+
+    @Test
+    void scoresShowInRowsOnlyWhenTheyDiffer() {
+        open(List.of(finding("test:a", OAK, 0.92, true), finding("test:b", OAK, 0.92, true)));
+        assertFalse(host.text.contains("92%"));
+        open(List.of(finding("test:a", OAK, 0.92, true), finding("test:b", OAK, 0.7, true)));
+        assertTrue(host.text.containsAll(List.of("92%", "70%")));
+        host.textBoxes.get("search").accept("test:a");
+        host.text.clear();
+        controller.render(0, 0);
+        assertTrue(host.text.contains("92%"));
+    }
+
+    @Test
+    void applyCarriesTheRevisionOfTheLoadedPatch() {
+        host.press("selectShown");
+        host.press("tab.draft");
+        host.press("action.apply");
+        var sent = dev.lasu.matchpatch.core.net.PayloadCodec.decodeGzip(
+                dev.lasu.matchpatch.core.net.PayloadCodec.encodeGzip(host.request), ActionRequest.class);
+        assertNull(sent.conflict(payload.applyState()));
+        var plan = new PatchPlan("1.20.1", "forge", "test", List.of(new PatchPlan.TagAddition(TAG, List.of(MODDED))),
+                List.of(new PatchPlan.RecipeRewrite(RECIPE, OAK, TAG, 4)), List.of());
+        var changed = new ApplyState(plan, true, "world", "datapack", true, List.of());
+        assertFalse(sent.conflict(changed).ok());
+        var copy = dev.lasu.matchpatch.core.net.PayloadCodec.decodeGzip(
+                dev.lasu.matchpatch.core.net.PayloadCodec.encodeGzip(changed), ApplyState.class);
+        assertEquals(changed.revision(), copy.revision());
+        assertNull(new ActionRequest(ActionType.UNDO, null, null, null, null, null).conflict(changed));
+        assertNull(new ActionRequest(ActionType.SAVE_DRAFT, null, null, null, null, null, "old").conflict(changed));
+    }
+
+    @Test
+    void savingConfigsDoesNotMakeAnOldPlanLookCurrent() {
+        var plan = new PatchPlan("1.20.1", "forge", "test", List.of(new PatchPlan.TagAddition(TAG, List.of(MODDED))),
+                List.of(), List.of());
+        var changed = new ApplyState(plan, true, "world", "datapack", true, List.of());
+        var next = new OpenUiPayload(payload.report(), changed, null, payload.everyCompat(), payload.almostUnified(),
+                true, "World", "datapack", payload.recipeGrids());
+        var staged = new StagedChanges();
+        staged.load(payload);
+        staged.companionsSaved(next);
+        assertFalse(staged.request(ActionType.APPLY, "test").conflict(changed).ok());
+        staged.load(next);
+        assertNull(staged.request(ActionType.APPLY, "test").conflict(changed));
+    }
+
+    @Test
+    void reviewMergesOnlySlotsThatChangeTheSameWay() {
+        var grid = payload.recipeGrids().get(0);
+        var staged = new StagedChanges();
+        staged.load(payload);
+        staged.setRewrite(payload.report().hardcodedRecipes().get(0), true);
+        staged.setOutputCount(RECIPE, 3);
+        var slots = new StagedChanges.Change(RECIPE + " / Slots 1, 2", OAK, "#" + TAG);
+        var output = new StagedChanges.Change(RECIPE + " / Output", "x2", "x3");
+        var merged = staged.review(Map.of(RECIPE, grid));
+        assertEquals(2, merged.changes().size());
+        assertTrue(merged.changes().containsAll(List.of(slots, output)));
+        assertEquals(1, merged.directRecipes());
+        staged.setSlot(RECIPE, 1, OAK, "item:" + MODDED);
+        assertTrue(staged.review(Map.of(RECIPE, grid)).changes().containsAll(List.of(output,
+                new StagedChanges.Change(RECIPE + " / Slot 1", OAK, "#" + TAG),
+                new StagedChanges.Change(RECIPE + " / Slot 2", OAK, MODDED))));
     }
 
     @Test

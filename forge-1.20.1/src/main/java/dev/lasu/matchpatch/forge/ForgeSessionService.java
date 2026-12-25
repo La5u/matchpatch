@@ -355,6 +355,8 @@ final class ForgeSessionService {
             }
             case UNDO -> {
                 scan();
+                ActionResponse conflict = request.conflict(applier.state(snapshot));
+                if (conflict != null) yield conflict;
                 ApplyResult result = applier.undo();
                 use(applier.refreshedSnapshot());
                 yield refreshed("Undid the last pack apply. " + describe(result), false);
@@ -369,9 +371,19 @@ final class ForgeSessionService {
             }
             case RESET -> {
                 scan();
+                ActionResponse conflict = request.conflict(applier.state(snapshot));
+                if (conflict != null) yield conflict;
                 ApplyResult result = applier.reset();
                 use(applier.refreshedSnapshot());
-                boolean restored = restoreCompanions();
+                boolean restored;
+                try {
+                    restored = restoreCompanions();
+                } catch (IOException | RuntimeException e) {
+                    // The pack is already reset, so the screen still needs the new state.
+                    LOGGER.error("Match & Patch companion config restore failed", e);
+                    yield new ActionResponse(false, "Removed every applied fix, but the companion config restore failed: "
+                            + describe(e), false, payload());
+                }
                 yield refreshed((restored ? "Removed every applied fix and restored companion configs. "
                         : "Removed every applied fix. ") + describe(result), companionsChanged());
             }
@@ -401,6 +413,8 @@ final class ForgeSessionService {
         }
         scan();
         ApplyState state = applier.state(snapshot);
+        ActionResponse conflict = request.conflict(state);
+        if (conflict != null) return conflict;
         String message = "";
         if (plan != null && !(state.plan() == null && isEmpty(plan))) {
             List<RecipeCollisionFinding> collisions = PlanCollisionChecker.check(applier.exportSnapshot(snapshot), plan);

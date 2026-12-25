@@ -118,7 +118,24 @@ public final class UiSyncPayload {
     }
 
     public record ActionRequest(ActionType type, PatchPlan plan, EveryCompatEdits everyCompatEdits,
-                                AlmostUnifiedEdits almostUnifiedEdits, String format, String projectName) {}
+                                AlmostUnifiedEdits almostUnifiedEdits, String format, String projectName,
+                                String revision) {
+        private static final Set<ActionType> REPLACES_PATCH =
+                Set.of(ActionType.APPLY, ActionType.CONFIRM_APPLY, ActionType.UNDO, ActionType.RESET);
+
+        /** Commands carry no revision: they act on whatever is active. */
+        public ActionRequest(ActionType type, PatchPlan plan, EveryCompatEdits everyCompatEdits,
+                             AlmostUnifiedEdits almostUnifiedEdits, String format, String projectName) {
+            this(type, plan, everyCompatEdits, almostUnifiedEdits, format, projectName, null);
+        }
+
+        /** A refusal when the patch changed after the sender's screen loaded, or null. */
+        public ActionResponse conflict(ApplyState current) {
+            if (revision == null || !REPLACES_PATCH.contains(type) || revision.equals(current.revision())) return null;
+            return new ActionResponse(false, "The active patch changed after you opened this screen. "
+                    + "Reopen /mp to load it. Unsaved edits here will be lost.", false, null);
+        }
+    }
 
     public record ActionResponse(boolean ok, String message, boolean restartRequired,
                                  OpenUiPayload refreshedPayload, boolean confirmApply) {

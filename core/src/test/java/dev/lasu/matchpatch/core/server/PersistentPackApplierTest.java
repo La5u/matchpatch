@@ -122,6 +122,35 @@ class PersistentPackApplierTest {
     }
 
     @Test
+    void appliesThroughASymlinkedGameDirectoryButRefusesLinksInsideIt() throws Exception {
+        Path real = Files.createDirectories(game.resolve("real"));
+        Path link = Files.createSymbolicLink(game.resolve("link"), real);
+        Path datapacks = Files.createDirectories(link.resolve(WORLD));
+        var source = recipe("item", "minecraft:cod", 1);
+        var before = snapshot(false, source);
+        var live = new AtomicReference<>(snapshot(false, recipe("tag", "forge:fish", 2)));
+        var packs = new java.util.ArrayList<Path>();
+        var applier = new PersistentPackApplier(link, datapacks, before, pack -> {
+            packs.add(pack);
+            return live.get();
+        });
+        var plan = plan(List.of(), List.of(new PatchPlan.RecipeRewrite(source.id(), "minecraft:cod", "forge:fish", 2)), List.of());
+        assertTrue(applier.apply("datapack", plan).ok());
+        assertTrue(Files.exists(real.resolve(PACK + RECIPE)));
+        assertTrue(PersistentPackApplier.isWorldPack(packs.get(0), datapacks));
+        live.set(before);
+        applier.undo();
+        assertFalse(Files.exists(real.resolve(PACK + RECIPE)));
+
+        Path outside = Files.createDirectories(game.resolve("outside"));
+        Files.createSymbolicLink(real.resolve("linked"), outside);
+        var linked = Files.createDirectories(link.resolve("linked/datapacks"));
+        assertThrows(Exception.class, () -> new PersistentPackApplier(link, linked, before, pack -> live.get())
+                .apply("datapack", plan));
+        assertFalse(Files.exists(outside.resolve("datapacks/" + PersistentPackApplier.PACK_NAME)));
+    }
+
+    @Test
     void discoversTargetsAndMovesBetweenWorldGlobalAndKubeJs() throws Exception {
         Files.createDirectories(game.resolve("config/paxi/datapacks"));
         Files.createDirectories(game.resolve("config/openloader/data"));
