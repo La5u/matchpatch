@@ -790,11 +790,23 @@ class MatchPatchControllerTest {
         staged.entries().stream().filter(entry -> entry.text().contains("#forge:chairs + ")).findFirst().orElseThrow().remove().run();
         assertEquals(List.of(), staged.plan().tagAdditions());
         assertFalse(staged.matchesActivePatch());
+        staged.setRewrite(linked, true);
+        assertEquals(List.of(), staged.plan().tagAdditions());
         staged.load(withReport(List.of(linked), staged.plan()));
         assertEquals(List.of(), staged.plan().tagAdditions());
         assertTrue(staged.matchesActivePatch());
         staged.restore(applied);
         assertEquals(1, staged.plan().tagAdditions().size());
+    }
+
+    @Test
+    void addingAndRemovingAnOrdinaryTagItemLeavesNothingStaged() {
+        var staged = new StagedChanges();
+        staged.load(payload);
+        var before = staged.snapshot();
+        staged.setTag(TAG, List.of(MODDED), true);
+        staged.entries().get(0).remove().run();
+        assertEquals(before, staged.snapshot());
     }
 
     @Test

@@ -225,7 +225,11 @@ final class StagedChanges {
     }
 
     private void decline(String tag, Collection<String> items) {
-        if (!items.isEmpty()) declined.computeIfAbsent(tag, key -> new LinkedHashSet<>()).addAll(items);
+        for (var addition : implied.values()) {
+            if (!addition.tag().equals(tag)) continue;
+            var members = addition.items().stream().filter(items::contains).toList();
+            if (!members.isEmpty()) declined.computeIfAbsent(tag, key -> new LinkedHashSet<>()).addAll(members);
+        }
     }
 
     private static void copy(Map<String, Map<String, Boolean>> from, Map<String, Map<String, Boolean>> to) {
@@ -271,8 +275,9 @@ final class StagedChanges {
     void setRewrite(HardcodedRecipeFinding finding, boolean staged) {
         var key = new RewriteKey(finding.recipeId(), finding.hardcodedItem(), null);
         if (staged) {
+            if (rewrites.containsKey(key)) return;
             declined.remove(plainTag(finding.suggestedTag()));
-            rewrites.putIfAbsent(key, new PatchPlan.RecipeRewrite(finding.recipeId(), finding.hardcodedItem(),
+            rewrites.put(key, new PatchPlan.RecipeRewrite(finding.recipeId(), finding.hardcodedItem(),
                     plainTag(finding.suggestedTag()), null));
         } else {
             rewrites.remove(key);

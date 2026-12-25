@@ -636,7 +636,7 @@ public final class MatchPatchController {
                 for (var finding : report.brokenTags()) {
                     String bridge = finding.suggestedBridgeTag();
                     rows.add(new TagRow(bridge, "#" + StagedChanges.plainTag(finding.tag()), null,
-                            finding.reason() + " Used by " + finding.recipeCount() + " recipes.",
+                            finding.reason() + " " + usedBy(finding.recipeCount()) + ".",
                             StagedChanges.plainTag(finding.tag()), bridge == null ? List.of() : List.of(bridge)));
                 }
                 rows.removeIf(row -> !matches(row.title(), row.icon(), row.tag()));
@@ -1463,12 +1463,18 @@ public final class MatchPatchController {
                 if (mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) {
                     hoverItem = icon;
                 } else {
-                    int uses = recipeHints.computeIfAbsent(row.tag(), this::acceptingRecipes).size();
-                    hoverText = tooltipLines(row.reason(), uses == 0 ? null : "Used by " + uses + (uses == 1 ? " recipe" : " recipes"));
+                    // The reason of a broken tag already has the count, including recipes without a grid.
+                    int uses = row.confidence() == null ? 0
+                            : recipeHints.computeIfAbsent(row.tag(), this::acceptingRecipes).size();
+                    hoverText = tooltipLines(row.reason(), uses == 0 ? null : usedBy(uses));
                 }
             }
         });
         empty(itemList, "Every item is tagged.");
+    }
+
+    private static String usedBy(int recipes) {
+        return "Used by " + recipes + (recipes == 1 ? " recipe" : " recipes");
     }
 
     /** Enabled recipes with the tag itself as an input. A recipe that names one item of the tag is not among them. */
