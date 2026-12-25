@@ -143,18 +143,44 @@ class MatchPatchControllerTest {
     }
 
     @Test
-    void findingsShowDetectorConfidenceAndReason() {
+    void tooltipsOnlySayWhatTheScreenDoesNot() {
         controller.render(55, 55);
-        assertTrue(String.join(" ", host.tooltip).contains("100% confidence. This plank is missing its tag."));
-        assertFalse(host.text.contains("100%"));
+        assertEquals(List.of("This plank is missing its tag.", "Used by 1 recipe"), host.tooltip);
         host.press("tab.recipes");
-        controller.render(55, 55);
-        assertTrue(String.join(" ", host.tooltip).contains("100% confidence. Uses a specific plank."));
+        host.tooltip = List.of();
+        controller.render(200, 55);
+        assertTrue(host.tooltip.size() <= 1, host.tooltip.toString());
+        assertFalse(host.text.stream().anyMatch(line -> line.contains("100%")));
         host.press("tab.draft");
+        host.tooltip = List.of();
         controller.render(380, 15);
-        assertTrue(String.join(" ", host.tooltip).contains("/mp report"));
+        assertEquals(List.of(), host.tooltip);
         controller.render(300, 53);
         assertTrue(String.join(" ", host.tooltip).contains("/mp target"));
+    }
+
+    @Test
+    void shortcutsSearchSaveAndCopy() {
+        assertTrue(controller.keyPressed('F', 2, "f"));
+        assertEquals("search", host.focused);
+        host.textBoxes.get("search").accept("nothing matches this");
+        controller.render(200, 55);
+        assertFalse(controller.keyPressed('C', 2, "c"));
+        assertTrue(controller.mouseClicked(30, 35, 1));
+        controller.render(200, 55);
+        assertTrue(controller.keyPressed('C', 2, "c"));
+        assertEquals(MODDED, host.clipboard);
+        host.press("tab.recipes");
+        controller.render(200, 55);
+        controller.keyPressed('C', 2, "c");
+        assertEquals(RECIPE, host.clipboard);
+        host.press("tab.draft");
+        assertFalse(controller.keyPressed('F', 2, "f"));
+        controller.keyPressed('S', 2, "s");
+        assertEquals(ActionType.SAVE_DRAFT, host.request.type());
+        host.request = null;
+        controller.keyPressed('S', 2, "s");
+        assertNull(host.request, "one save at a time");
     }
 
     @Test
@@ -166,7 +192,7 @@ class MatchPatchControllerTest {
         assertTrue(host.text.contains("1 recipe"));
         assertTrue(host.text.contains("0 direct, 1 via tags"));
         assertTrue(host.text.contains("Added by patch"));
-        assertTrue(String.join(" ", host.tooltip).contains("reference changed tags"));
+        assertTrue(String.join(" ", host.tooltip).contains("Hidden inputs"));
         controller.mouseClicked(22, 56, 0);
         assertEquals(1, controller.stagedCount());
         assertNull(host.request);
@@ -321,6 +347,108 @@ class MatchPatchControllerTest {
     private OpenUiPayload answer(PatchPlan active, DraftState draft) {
         return new OpenUiPayload(payload.report(), new ApplyState(active, true, "world", "datapack", true, List.of()), draft,
                 payload.everyCompat(), payload.almostUnified(), true, "World", "datapack", payload.recipeGrids(), false);
+    }
+
+    private String status() {
+        host.text.clear();
+        controller.render(0, 0);
+        return host.text.toString();
+    }
+
+    private void undoEdit() {
+        assertTrue(controller.keyPressed('Z', 2, "z"));
+    }
+
+    private void redoEdit() {
+        assertTrue(controller.keyPressed('Y', 2, "y"));
+    }
+
+    @Test
+    void ctrlZAndCtrlYWalkThroughEveryEdit() {
+        host.press("tab.recipes");
+        int start = controller.stagedCount();
+        for (int i = 0; i < 40; i++) host.press("output.plus");
+        host.press("tab.wood");
+        controller.mouseClicked(16, 60, 0);
+        int all = controller.stagedCount();
+        assertTrue(all > start);
+        assertTrue(status().contains("not saved"));
+        for (int i = 0; i < 41; i++) undoEdit();
+        assertEquals(start, controller.stagedCount());
+        assertFalse(status().contains("not saved"));
+        undoEdit();
+        assertEquals("No more edits to undo.", controller.statusMessage());
+        for (int i = 0; i < 41; i++) redoEdit();
+        assertEquals(all, controller.stagedCount());
+        redoEdit();
+        assertEquals("No edits to redo.", controller.statusMessage());
+        host.press("tab.draft");
+        host.press("action.apply");
+        assertEquals(42, host.request.plan().recipeRewrites().get(0).outputCountOverride());
+        // Nothing moves while the server works.
+        undoEdit();
+        assertEquals(all, controller.stagedCount());
+    }
+
+    @Test
+    void aNewEditForgetsRedoAndKeyNamesFollowTheKeyboardLayout() {
+        host.press("tab.recipes");
+        host.press("output.plus");
+        // A German keyboard reports its Z key with the code of Y.
+        controller.keyPressed('Y', 2, "z");
+        assertEquals(0, controller.stagedCount());
+        controller.keyPressed('Z', 2 | 1, null);
+        assertEquals(1, controller.stagedCount());
+        undoEdit();
+        assertFalse(controller.keyPressed('Z', 2 | 4, "z"));
+        assertFalse(controller.keyPressed('Z', 0, "z"));
+        host.press("recipe.disable");
+        redoEdit();
+        assertEquals("No edits to redo.", controller.statusMessage());
+        assertEquals(1, controller.stagedCount());
+    }
+
+    @Test
+    void undoingEditsWorksAcrossApplyAndClearDraft() {
+        host.press("tab.recipes");
+        host.press("output.plus");
+        host.press("output.plus");
+        host.press("tab.draft");
+        host.press("action.apply");
+        var active = host.request.plan();
+        controller.onActionResponse(new ActionResponse(true, "", false, answer(active, null)));
+        assertFalse(status().contains("not saved"));
+        undoEdit();
+        assertTrue(status().contains("not saved"));
+        host.press("action.save_draft");
+        assertEquals(3, host.request.plan().recipeRewrites().get(0).outputCountOverride());
+        controller.onActionResponse(new ActionResponse(true, "", false, null));
+        assertFalse(status().contains("not saved"));
+        redoEdit();
+        assertTrue(status().contains("not saved"));
+        undoEdit();
+        assertFalse(status().contains("not saved"));
+
+        host.press("action.clear_draft");
+        controller.onActionResponse(new ActionResponse(true, "", false, answer(active, null)));
+        undoEdit();
+        host.press("action.save_draft");
+        assertEquals(3, host.request.plan().recipeRewrites().get(0).outputCountOverride());
+    }
+
+    @Test
+    void undoSkipsStepsThatSavedCompanionSettingsMadeEmpty() {
+        host.press("tab.recipes");
+        host.press("output.plus");
+        host.press("tab.wood");
+        controller.mouseClicked(16, 60, 0);
+        assertEquals(2, controller.stagedCount());
+        host.press("action.save_companion_config");
+        controller.onActionResponse(new ActionResponse(true, "", false, answer(null, null)));
+        assertEquals(1, controller.stagedCount());
+        undoEdit();
+        assertEquals(0, controller.stagedCount());
+        assertFalse(status().contains("not saved"));
     }
 
     @Test
@@ -689,7 +817,7 @@ class MatchPatchControllerTest {
     void pickerStagesOneSlotAndTheStepperStagesOutputOnly() {
         host.press("tab.recipes");
         controller.render(SLOT_X, SLOT_Y);
-        assertTrue(host.tooltip.contains("Click slot to edit manually"));
+        assertTrue(host.tooltip.contains("Click to edit"));
         assertTrue(controller.mouseClicked(SLOT_X, SLOT_Y, 0));
         host.assertButtonLabelsFit();
         assertTrue(host.textBoxes.containsKey("slot.search"));
@@ -716,8 +844,8 @@ class MatchPatchControllerTest {
 
     @Test
     void recipePreviewCyclesThroughLiveAndNewlyStagedTagMembers() {
-        controller.render(25, 53);
-        assertTrue(host.tooltip.stream().anyMatch(line -> line.contains(RECIPE)));
+        controller.render(200, 53);
+        assertTrue(host.tooltip.stream().anyMatch(line -> line.equals("Used by 1 recipe")));
         controller.mouseClicked(25, 53, 0);
         host.press("tab.recipes");
 
@@ -726,7 +854,7 @@ class MatchPatchControllerTest {
         host.time = 1200;
         controller.render(SLOT_X, SLOT_Y);
         assertEquals(MODDED, host.icons.get("283,76"));
-        assertTrue(host.tooltip.contains("Suggested: #" + TAG));
+        assertEquals(List.of("Fir Planks", MODDED, "Suggested: #" + TAG, "Click to edit"), host.tooltip);
         assertTrue(host.fills.contains("282,75,-22016")); // Gold slot border
     }
 
@@ -803,6 +931,8 @@ class MatchPatchControllerTest {
         final List<String> fills = new ArrayList<>();
         List<String> tooltip = List.of();
         ActionRequest request;
+        String focused;
+        String clipboard;
         long time;
         int scissorDepth;
         int registryLookups;
@@ -855,6 +985,8 @@ class MatchPatchControllerTest {
         @Override public void setButtonLabel(String id, String label) { buttons.get(id).label = label; }
         @Override public void setButtonActive(String id, boolean active) { buttons.get(id).active = active; }
         @Override public void setTextBoxValue(String id, String value) { textBoxes.get(id).accept(value); }
+        @Override public void focusTextBox(String id) { focused = id; }
+        @Override public void copyToClipboard(String text) { clipboard = text; }
         @Override public void sendAction(ActionRequest request) { this.request = request; }
         @Override public void closeScreen() {}
         @Override public long nowMillis() { return time; }

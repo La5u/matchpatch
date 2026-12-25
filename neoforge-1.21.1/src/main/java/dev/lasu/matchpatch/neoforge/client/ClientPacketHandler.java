@@ -1,12 +1,17 @@
 package dev.lasu.matchpatch.neoforge.client;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.logging.LogUtils;
 import dev.lasu.matchpatch.core.net.PayloadCodec;
 import dev.lasu.matchpatch.core.net.UiSyncPayload;
 import dev.lasu.matchpatch.neoforge.NeoForgeNetwork;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
+import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
@@ -24,13 +29,26 @@ public final class ClientPacketHandler {
     /** The screen waiting for an answer; responses for any other screen go to chat. Render thread only. */
     private static MatchPatchScreen requester;
 
+    /** Unbound by default, so it cannot take a key another mod uses. */
+    private static final KeyMapping OPEN_KEY = new KeyMapping("key.matchpatch.open", InputConstants.UNKNOWN.getValue(),
+            "key.categories.matchpatch");
+
     private ClientPacketHandler() {}
 
-    public static void registerClientEvents() {
+    public static void registerClientEvents(IEventBus modBus) {
+        modBus.addListener((RegisterKeyMappingsEvent event) -> event.register(OPEN_KEY));
+        NeoForge.EVENT_BUS.addListener((ClientTickEvent.Post event) -> openWhenPressed());
         NeoForge.EVENT_BUS.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> {
             ASSEMBLERS.clear();
             requester = null;
         });
+    }
+
+    private static void openWhenPressed() {
+        while (OPEN_KEY.consumeClick()) {
+            var player = Minecraft.getInstance().player;
+            if (player != null) player.connection.sendCommand("mp");
+        }
     }
 
     public static void onChunk(NeoForgeNetwork.Chunk chunk, IPayloadContext context) {

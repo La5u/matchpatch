@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import org.lwjgl.glfw.GLFW;
 
 public final class MatchPatchScreen extends Screen implements UiHost {
     private final MatchPatchController controller;
@@ -80,7 +81,8 @@ public final class MatchPatchScreen extends Screen implements UiHost {
     }
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        return super.keyPressed(keyCode, scanCode, modifiers) || controller.keyPressed(keyCode);
+        return super.keyPressed(keyCode, scanCode, modifiers)
+                || controller.keyPressed(keyCode, modifiers, GLFW.glfwGetKeyName(keyCode, scanCode));
     }
     @Override
     public boolean mouseClicked(double x, double y, int button) {
@@ -189,6 +191,15 @@ public final class MatchPatchScreen extends Screen implements UiHost {
     @Override
     public void setButtonActive(String id, boolean active) {
         buttons.get(id).active = active;
+    }
+    @Override
+    public void focusTextBox(String id) {
+        EditBox box = textBoxes.get(id);
+        if (box != null) setFocused(box);
+    }
+    @Override
+    public void copyToClipboard(String text) {
+        minecraft.keyboardHandler.setClipboard(text);
     }
     @Override
     public void setTextBoxValue(String id, String value) {

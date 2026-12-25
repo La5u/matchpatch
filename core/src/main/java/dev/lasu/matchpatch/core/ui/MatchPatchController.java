@@ -11,7 +11,9 @@ import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionType;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.OpenUiPayload;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.RecipeGridInfo;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
@@ -50,6 +52,7 @@ public final class MatchPatchController {
     private static final int AMBER = 0xFFD2A860;
 
     private static final String EC_DISABLE_WARNING = "Disabled entries hide from tabs/recipes after restart";
+    private static final String NO_SOURCE = "No editable source.";
     private static final String DEDICATED_WARNING =
             "Dedicated server: copy config/ changes to clients before restarting or clients will be kicked.";
     private static final Pattern ITEM_ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9_./-]+");
@@ -132,6 +135,11 @@ public final class MatchPatchController {
     private String projectName = "";
     private ActionType pending;
     private boolean dirty;
+    private static final int MAX_STEPS = 500;
+    private final Deque<StagedChanges.Snapshot> edits = new ArrayDeque<>();
+    private final Deque<StagedChanges.Snapshot> undone = new ArrayDeque<>();
+    /** What is staged when nothing is unsaved, or null when even the loaded state is unsaved. */
+    private StagedChanges.Snapshot clean;
     private boolean hasDraft;
     /** Edits that saving only the companion config leaves unsaved. */
     private boolean planDirty;
@@ -174,11 +182,15 @@ public final class MatchPatchController {
 
     private String hoverItem;
     private List<String> hoverText = List.of();
+    /** What Ctrl+C copies: the recipe, item or tag under the mouse. */
+    private String hoverId;
+    private int searchWidth;
 
     public MatchPatchController(UiHost host, OpenUiPayload payload) {
         this.host = host;
         use(payload);
         staged.load(payload);
+        clean = staged.snapshot();
         if (staged.draftOutdated()) say(DRAFT_OUTDATED, GOLD);
     }
 
@@ -210,22 +222,31 @@ public final class MatchPatchController {
         }
         say(response.message(), confirmApply ? GOLD : response.ok() ? GREEN : RED);
         if (response.refreshedPayload() != null) {
+            var before = staged.snapshot();
             use(response.refreshedPayload());
             if (action == ActionType.SAVE_COMPANION_CONFIG || action == ActionType.UNDO_COMPANION_CONFIG) {
                 boolean saved = response.ok() && action == ActionType.SAVE_COMPANION_CONFIG;
                 staged.companionsAnswered(payload, saved);
-                if (staged.everyCompatCount() + staged.almostUnifiedCount() == 0) dirty = planDirty;
+                if (staged.everyCompatCount() + staged.almostUnifiedCount() == 0) {
+                    dirty = planDirty;
+                    if (clean != null) clean = clean.with(staged.snapshot().companions());
+                }
             } else {
                 staged.load(payload);
                 // Undo and reset load what the server has, so nothing is unsaved even when a part of them failed.
                 dirty = !response.ok() && action != ActionType.UNDO && action != ActionType.RESET;
                 // When only the companion write failed, the staged plan is already the active one.
                 planDirty = dirty && !staged.matchesActivePatch();
+                clean = dirty ? null : staged.snapshot();
+                // A successful Apply loads what was staged, so it is no step of its own.
+                boolean applied = response.ok() && (action == ActionType.APPLY || action == ActionType.CONFIRM_APPLY);
+                if (!applied) remember(before);
                 if (staged.draftOutdated()) say((message + " " + DRAFT_OUTDATED).strip(), response.ok() ? GOLD : RED);
             }
         } else if (response.ok() && action == ActionType.SAVE_DRAFT) {
             dirty = false;
             planDirty = false;
+            clean = staged.snapshot();
             hasDraft = true;
         }
         if (response.revision() != null) staged.revision(response.revision());
@@ -271,11 +292,48 @@ public final class MatchPatchController {
         confirmApply = false;
         var plan = staged.plan();
         String format = staged.format();
+        var before = staged.snapshot();
         change.run();
+        remember(before);
         dirty = true;
         planDirty |= !plan.equals(staged.plan()) || !format.equals(staged.format());
         closeWarned = false;
         resetArmed = false;
+        changed();
+        updateButtons();
+        host.playClickSound();
+    }
+
+    /** Adds an undo step unless nothing changed. */
+    private void remember(StagedChanges.Snapshot before) {
+        if (before.equals(staged.snapshot())) return;
+        undone.clear();
+        push(edits, before);
+    }
+
+    private static void push(Deque<StagedChanges.Snapshot> steps, StagedChanges.Snapshot step) {
+        steps.push(steps.isEmpty() ? step : step.sharing(steps.peek()));
+        if (steps.size() > MAX_STEPS) steps.removeLast();
+    }
+
+    /** Ctrl+Z and Ctrl+Y only change what is staged, so they also work across Apply, Clear Draft and Reset. */
+    private void step(Deque<StagedChanges.Snapshot> from, Deque<StagedChanges.Snapshot> to, String empty) {
+        if (pending != null) return;
+        var before = staged.snapshot();
+        // A step can match the current state after companion settings were saved.
+        while (!from.isEmpty() && staged.snapshot().equals(before)) staged.restore(from.pop());
+        var now = staged.snapshot();
+        if (now.equals(before)) {
+            say(empty, GRAY);
+            return;
+        }
+        push(to, before);
+        dirty = clean == null || !clean.equals(now);
+        planDirty = clean == null || !clean.samePlan(now);
+        confirmApply = false;
+        closeWarned = false;
+        resetArmed = false;
+        say("", GRAY);
         changed();
         updateButtons();
         host.playClickSound();
@@ -412,7 +470,7 @@ public final class MatchPatchController {
     }
 
     private void initSearch() {
-        int searchWidth = tab == Tab.DIAGNOSE ? mainWidth() - 68 : tab == Tab.WOOD ? mainWidth() : Math.min(220, contentWidth - 90);
+        searchWidth = tab == Tab.DIAGNOSE ? mainWidth() - 68 : tab == Tab.WOOD ? mainWidth() : Math.min(220, contentWidth - 90);
         host.addTextBox("search", left + 1, top + 1, searchWidth - 2, 14, "Search...",
                 searches.getOrDefault(tab, ""), text -> {
                     searches.put(tab, text);
@@ -641,8 +699,7 @@ public final class MatchPatchController {
 
     private void inspect(DiagnosticIndex.Row row) {
         inspected = row;
-        var lines = row == null ? List.of("Search a recipe ID, item or #tag.", "Cycle All to filter by category.",
-                "Use /mp matrix or /mp sources for pack reports.") : diagnostics.details(row);
+        var lines = row == null ? List.<String>of() : diagnostics.details(row);
         evidenceList.rows(lines.stream().flatMap(line -> wrap(line, evidenceList.rowWidth() - 8).stream()).toList());
         evidenceList.scrollTo(0);
     }
@@ -674,14 +731,12 @@ public final class MatchPatchController {
             String hint = diagnosticKind == null && !row.hint().equals("Item tag") ? titleCase(row.kind().name().toLowerCase(Locale.ROOT)) + ": " + row.hint()
                     : row.hint();
             text(hint, x + 4, y + 12, w - 8, AQUA);
+            if (hovered) hoverId = row.id();
             if (hovered && (cut(row.id(), w - 8) || cut(hint, w - 8))) hoverText = tooltipLines(row.id(), row.hint());
         });
         empty(diagnosticsList, diagnosticKind == DiagnosticIndex.Kind.LOG ? "No recognized clues." : "No entries.");
         evidenceList.render(host, mouseX, mouseY, (line, x, y, w, hovered) ->
                 text(line, x + 4, y + 2, w - 8, line.startsWith("No registered") ? AMBER : WHITE));
-        if (inside(mouseX, mouseY, left + mainWidth() - 64, top - 1, 64, 18)) {
-            hoverText = lines("Click to filter by type");
-        }
     }
 
     private void select(ConflictRow row) {
@@ -853,12 +908,49 @@ public final class MatchPatchController {
         }
     }
 
-    /** Call after native widgets have had a chance to handle the key. */
+    /**
+     * Call after native widgets have had a chance to handle the key. The key name is what the user's keyboard layout
+     * prints on it, or null: key codes alone would swap Z and Y on German keyboards.
+     */
+    public boolean keyPressed(int keyCode, int modifiers, String keyName) {
+        boolean control = (modifiers & (2 | 8)) != 0 && (modifiers & 4) == 0; // Ctrl or Command, without Alt
+        if (control) {
+            char key = keyName != null && keyName.matches("[a-zA-Z]") ? Character.toUpperCase(keyName.charAt(0)) : (char) keyCode;
+            boolean shift = (modifiers & 1) != 0;
+            if (key == 'Z' && !shift) {
+                step(edits, undone, "No more edits to undo.");
+                return true;
+            }
+            if (key == 'Y' || key == 'Z') {
+                step(undone, edits, "No edits to redo.");
+                return true;
+            }
+            if (key == 'F' && hasSearch()) {
+                host.focusTextBox("search");
+                return true;
+            }
+            if (key == 'S') {
+                if (pending == null) send(ActionType.SAVE_DRAFT);
+                return true;
+            }
+            if (key == 'C' && hoverId != null) {
+                host.copyToClipboard(hoverId);
+                say("Copied " + hoverId, GRAY);
+                return true;
+            }
+        }
+        return keyPressed(keyCode);
+    }
+
     public boolean keyPressed(int keyCode) {
         if (keyCode != 256) return false; // Escape
         if (editingSlot != null) closePicker();
         else onClose();
         return true;
+    }
+
+    private boolean hasSearch() {
+        return tab != Tab.DRAFT && editingSlot == null;
     }
 
     private void onClose() {
@@ -874,6 +966,12 @@ public final class MatchPatchController {
 
     /** Call after native widgets have had a chance to handle the click. */
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (button == 1 && hasSearch() && inside(mouseX, mouseY, left, top, searchWidth, 16)) {
+            searches.put(tab, "");
+            rebuildWidgets();
+            host.focusTextBox("search");
+            return true;
+        }
         if (button != 0) {
             return false;
         }
@@ -935,7 +1033,7 @@ public final class MatchPatchController {
             if (item != null && !item.modId().equals(staged.preferredMod(group.group()))) {
                 edit(() -> {
                     if (!staged.prefer(group.group(), item.modId())) {
-                        say("minecraft always stays first in Almost Unified, so the vanilla item still wins here.", GOLD);
+                        say("Almost Unified always prefers vanilla items.", GOLD);
                     }
                 });
             }
@@ -1005,6 +1103,7 @@ public final class MatchPatchController {
     public void render(int mouseX, int mouseY) {
         hoverItem = null;
         hoverText = List.of();
+        hoverId = null;
         panel();
         switch (tab) {
             case ITEMS -> renderItems(mouseX, mouseY);
@@ -1015,17 +1114,13 @@ public final class MatchPatchController {
             case DRAFT -> renderDraft(mouseX, mouseY);
         }
         renderStatus(mouseX, mouseY);
-        if (tabButtons.get(Tab.DIAGNOSE).hovered(mouseX, mouseY)) {
-            hoverText = tooltipLines("Inspect live recipes, tags and load errors.",
-                    "More: /mp trace <item>, /mp matrix, /mp simulate");
-        }
-        if (tabButtons.get(Tab.DRAFT).hovered(mouseX, mouseY)) {
-            hoverText = tooltipLines("Review staged changes before applying.",
-                    "/mp report lists every finding and its ID for /mp ignore.");
+        if (serverButtons.get(ActionType.UNDO).hovered(mouseX, mouseY)) {
+            hoverText = lines("Undoes Apply. Ctrl+Z undoes edits.");
         }
         if (hoverItem != null || !hoverText.isEmpty()) {
             var tooltip = new ArrayList<String>();
             if (hoverItem != null) {
+                hoverId = hoverItem;
                 tooltip.add(itemName(hoverItem));
                 tooltip.add(hoverItem);
             }
@@ -1135,7 +1230,7 @@ public final class MatchPatchController {
         }
     }
 
-    /** Rows only mention a score that calls for a closer look. Tooltips always show it. */
+    /** Rows only mention a score that calls for a closer look. */
     private static String lowConfidence(Double score) {
         return score == null || score >= 0.85 ? null : confidence(score);
     }
@@ -1166,18 +1261,16 @@ public final class MatchPatchController {
             drawItem(icon, x + 17, y + 3);
             findingTitle(row.title(), lowConfidence(row.confidence()), x + 37, y + 2, width - 40);
             boolean bridge = fixable(row) && row.values().get(0).startsWith("#");
-            text(!fixable(row) ? "Empty tag with no known replacement" : bridge ? "add " + row.values().get(0)
+            text(!fixable(row) ? "Empty tag, no known fix" : bridge ? "add " + row.values().get(0)
                     : "#" + row.tag(), x + 37, y + 12, width - 40, fixable(row) ? AQUA : RED);
             if (hovered) {
-                hoverItem = icon;
-                var recipes = recipeHints.computeIfAbsent(row.tag(), this::acceptingRecipes);
-                var details = new ArrayList<String>();
-                details.add(row.confidence() == null ? row.reason() : confidence(row.confidence()) + " confidence. " + row.reason());
-                if (!recipes.isEmpty()) {
-                    details.add("Recipes that use this tag or a vanilla equivalent: " + recipes.size());
-                    details.add(some(recipes.stream().map(this::recipeName).distinct().toList(), 3));
+                hoverId = icon == null ? "#" + row.tag() : icon;
+                if (mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) {
+                    hoverItem = icon;
+                } else {
+                    int uses = recipeHints.computeIfAbsent(row.tag(), this::acceptingRecipes).size();
+                    hoverText = tooltipLines(row.reason(), uses == 0 ? null : "Used by " + uses + (uses == 1 ? " recipe" : " recipes"));
                 }
-                hoverText = tooltipLines(details.toArray(String[]::new));
             }
         });
         empty(itemList, "Every item is tagged.");
@@ -1197,11 +1290,6 @@ public final class MatchPatchController {
         grids.values().stream().filter(grid -> usesTag(grid, selector, equivalents))
                 .forEach(grid -> ids.add(grid.recipeId()));
         return List.copyOf(ids);
-    }
-
-    private String recipeName(String recipe) {
-        String name = itemName(grids.get(recipe).outputItemId());
-        return name.isEmpty() ? recipe : name;
     }
 
     private boolean usesTag(RecipeGridInfo grid, String selector, Set<String> equivalents) {
@@ -1410,10 +1498,10 @@ public final class MatchPatchController {
             text(details, x + 37, y + 12, width - 40, staged.isRemoved(row.id()) ? 0xFFFF5555
                     : finding == null && staged.touches(row.id()) ? GOLD : fixable(finding) && !grouped.contains(finding) ? AQUA : GRAY);
             if (hovered) {
+                hoverId = row.id();
                 if (mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) hoverItem = icon;
-                hoverText = tooltipLines(row.id(), finding == null ? null
-                                : confidence(finding.confidence()) + " confidence. " + finding.reason(),
-                        finding != null && !fixable(finding) ? "This recipe has no editable source." : null);
+                else hoverText = tooltipLines(details.equals(row.id()) && !cut(details, width - 40) ? null : row.id(),
+                        finding != null && !fixable(finding) ? NO_SOURCE : null);
             }
         });
         empty(recipeList, "No recipes to review.");
@@ -1424,7 +1512,8 @@ public final class MatchPatchController {
             int y = renderRecipe(selectedRecipe.id(), selectedRecipe.result(), finding, mouseX, mouseY);
             if (finding != null) {
                 y = renderSuggestion(finding, y, mouseX, mouseY);
-                wrapped(confidence(finding.confidence()) + " confidence. " + finding.reason(),
+                String score = lowConfidence(finding.confidence());
+                wrapped((score == null ? "" : score + " confidence. ") + finding.reason(),
                         sideX, y, sideWidth, bottom, GRAY);
             }
         }
@@ -1440,8 +1529,9 @@ public final class MatchPatchController {
         text(header.findings().size() + " recipes" + (selected > 0 ? ", " + selected + " selected" : ""),
                 x + 37, y + 12, width - 40, GRAY);
         if (hovered) {
-            hoverText = tooltipLines(header.id(), fixable == 0 ? "These recipes have no editable source."
-                    : "Use the checkbox to " + (selected == fixable ? "clear " : "select ") + fixable + " recipes.");
+            hoverId = "#" + header.tag();
+            hoverText = tooltipLines(cut(itemName(header.item()) + " -> #" + header.tag(), width - 40) ? header.id() : null,
+                    fixable == 0 ? NO_SOURCE : null);
         }
     }
 
@@ -1455,7 +1545,9 @@ public final class MatchPatchController {
         drawItem(cycle(List.of(target)), sideX + 38, y);
         text(target, sideX + 58, y + 5, sideWidth - 58, AQUA);
         if (inside(mouseX, mouseY, sideX, y, sideWidth, 18)) {
-            hoverText = tooltipLines("Current: " + from, (stagedTarget == null ? "Suggested: " : "Staged: ") + target);
+            hoverId = target;
+            if (mouseX < sideX + 20) hoverItem = itemIcon(from);
+            else if (cut(target, sideWidth - 58)) hoverText = tooltipLines(target);
         }
         return y + 20;
     }
@@ -1468,7 +1560,7 @@ public final class MatchPatchController {
         String state = replacement == null ? "Current: " + describe(current) : "Staged: " + replacement;
         text(state, sideX, top + 29, sideWidth, replacement == null ? GRAY : GOLD);
         if (inside(mouseX, mouseY, sideX, top + 29, sideWidth, LINE)) {
-            hoverText = tooltipLines("Current: " + describe(current), replacement == null ? null : state);
+            hoverText = tooltipLines(cut(state, sideWidth) ? state : null, replacement == null ? null : "Was: " + describe(current));
         }
         pickerList.render(host, mouseX, mouseY, (row, x, y, width, hovered) -> {
             if (row.id().equals(replacement)) outline(x, y, width, ROW, GOLD);
@@ -1476,8 +1568,12 @@ public final class MatchPatchController {
             drawItem(icon, x + 3, y + 3);
             text(row.name(), x + 23, y + (row.name().equals(row.id()) ? 7 : 2), width - 26, WHITE);
             if (!row.name().equals(row.id())) text(row.id(), x + 23, y + 12, width - 26, GRAY);
-            if (hovered) hoverText = lines(row.name(), row.name().equals(row.id()) ? null : row.id(),
-                    "Click to stage this replacement");
+            if (hovered) {
+                hoverId = row.id();
+                if (cut(row.name(), width - 26) || cut(row.id(), width - 26)) {
+                    hoverText = lines(row.name(), row.name().equals(row.id()) ? null : row.id());
+                }
+            }
         });
         if (pickerList.rows().isEmpty()) text("No matching items or tags.", sideX + 4, pickerList.y() + 5, sideWidth - 8, GRAY);
     }
@@ -1514,7 +1610,10 @@ public final class MatchPatchController {
         text(itemName(result), sideX, y, sideWidth, WHITE);
         String shape = grid == null ? "" : WoodOrigins.path(String.valueOf(grid.recipeType()));
         text(shape.isEmpty() ? recipe : titleCase(shape), sideX, y + LINE, sideWidth, GRAY);
-        if (inside(mouseX, mouseY, sideX, y, sideWidth, 2 * LINE)) hoverText = lines(recipe);
+        if (inside(mouseX, mouseY, sideX, y, sideWidth, 2 * LINE)) {
+            hoverId = recipe;
+            hoverText = lines(recipe);
+        }
         if (grid == null) {
             return wrapped("No preview is available for this recipe.", sideX, previewY(), sideWidth, bottom, GRAY) + 2;
         }
@@ -1535,8 +1634,7 @@ public final class MatchPatchController {
         host.drawString("x" + count, outX, outY + 19, 0xFF303030, false);
         if (inside(mouseX, mouseY, outX - 1, outY - 1, 18, 18)) {
             hoverItem = itemIcon(grid.outputItemId());
-            hoverText = lines("Output count: " + grid.outputCount(),
-                    count == grid.outputCount() ? null : "Staged count: " + count);
+            hoverText = lines(count == grid.outputCount() ? null : "Was: x" + grid.outputCount());
         }
         if (staged.isRemoved(recipe)) {
             host.fill(x + 1, y + 1, x + RECIPE_WIDTH - 1, y + RECIPE_HEIGHT - 1, 0xA0000000);
@@ -1559,13 +1657,13 @@ public final class MatchPatchController {
         var replacements = new LinkedHashSet<String>();
         if (exact != null) {
             shown.add(exact);
-            replacements.add("Staged: " + exact);
+            replacements.add(exact);
         } else {
             for (String candidate : candidates) {
                 String stagedTarget = staged.replacement(grid.recipeId(), candidate);
                 if (stagedTarget != null) {
                     shown.add(stagedTarget);
-                    replacements.add("Staged: " + candidate + " -> " + stagedTarget);
+                    replacements.add(stagedTarget);
                 } else if (finding != null && candidate.equals(finding.hardcodedItem())) {
                     String target = "#" + StagedChanges.plainTag(finding.suggestedTag());
                     shown.add(target);
@@ -1581,15 +1679,18 @@ public final class MatchPatchController {
         if (inside(mouseX, mouseY, slot.x() - 1, slot.y() - 1, 18, 18)) {
             hoverItem = icon;
             var details = new ArrayList<String>();
-            details.add("Current: " + describe(candidates));
-            details.addAll(replacements);
-            if (editable) details.add(canEditInputs(grid) ? "Click slot to edit manually" : "Slot editing unavailable");
+            // The item itself is already named above, so only tags and lists add something.
+            replacements.stream().filter(value -> !value.equals(icon)).forEach(details::add);
+            boolean changed = exact != null || candidates.stream().anyMatch(id -> staged.replacement(grid.recipeId(), id) != null);
+            if (changed) details.add("Was: " + describe(candidates));
+            else if (replacements.isEmpty() && !candidates.equals(List.of(String.valueOf(icon)))) details.add(describe(candidates));
+            if (editable && canEditInputs(grid)) details.add("Click to edit");
             hoverText = tooltipLines(details.toArray(String[]::new));
         }
     }
 
     private static String describe(List<String> candidates) {
-        return candidates.isEmpty() ? "Empty" : String.join(" or ", candidates);
+        return candidates.isEmpty() ? "Empty" : some(candidates, 3);
     }
 
     private void drawSlot(int x, int y, boolean changed) {
@@ -1646,10 +1747,7 @@ public final class MatchPatchController {
                 text(titleCase(WoodOrigins.path(clash.findings().get(0).recipeType())) + ", "
                         + clash.recipes().stream().map(Clashing::result).distinct().count() + " different results", x + 3, y + 12, width - 6, GRAY);
                 if (hovered) {
-                    var details = new LinkedHashSet<String>();
-                    if (cut(clash.input(), width - 6)) details.add(clash.input());
-                    clash.findings().forEach(finding -> details.add(finding.reason()));
-                    hoverText = tooltipLines(details.toArray(String[]::new));
+                    if (cut(clash.input(), width - 6)) hoverText = tooltipLines(clash.input());
                 }
             } else if (row instanceof CollisionRow collision) {
                 boolean removed = staged.isRemoved(collision.recipe());
@@ -1660,9 +1758,10 @@ public final class MatchPatchController {
                         removed ? GRAY : WHITE);
                 text((removed ? "Disabled: " : "") + collision.recipe(), x + 37, y + 12, width - 40,
                         removed ? RED : GRAY);
+                if (hovered) hoverId = collision.recipe();
                 if (hovered && mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) hoverItem = icon;
                 else if (hovered && mouseX < x + CHECKBOX_AREA) {
-                    hoverText = lines(removed ? "Enable this recipe" : "Disable this recipe");
+                    hoverText = lines(removed ? "Enable" : "Disable");
                 } else if (hovered && cut(collision.recipe(), width - 40)) hoverText = tooltipLines(collision.recipe());
             } else if (row instanceof GroupRow group) {
                 renderGroupRow(group.group(), x, y, width, hovered, mouseX);
@@ -1675,8 +1774,9 @@ public final class MatchPatchController {
                 y += 22;
                 if (inside(mouseX, mouseY, sideX, previewY() + RECIPE_HEIGHT + 4, sideWidth, 18)) {
                     String others = rivalMods(collision).stream().map(this::modName).collect(Collectors.joining(" or "));
-                    hoverText = tooltipLines("Disables every " + modName(collision.self().mod())
-                            + " recipe that takes the same input as a recipe from " + others + ".", "Click again to re-enable them.");
+                    if (!dropRecipes.stream().allMatch(staged::isRemoved)) {
+                        hoverText = tooltipLines("Disables recipes that clash with " + others);
+                    }
                 }
             }
             wrapped(collision.clash().findings().stream()
@@ -1702,8 +1802,9 @@ public final class MatchPatchController {
                 x + width - textX - 2, WHITE);
         text("#" + StagedChanges.plainTag(group.suggestedTag()), textX, y + 12, x + width - textX - 2, AQUA);
         if (hovered && hoverItem == null) {
-            hoverText = tooltipLines("Check this to put all " + group.items().size() + " items in #"
-                    + StagedChanges.plainTag(group.suggestedTag()));
+            String tag = "#" + StagedChanges.plainTag(group.suggestedTag());
+            hoverId = tag;
+            if (cut(tag, x + width - textX - 2)) hoverText = tooltipLines(tag);
         }
     }
 
@@ -1737,8 +1838,7 @@ public final class MatchPatchController {
             }
             if (hovered) {
                 hoverItem = icon;
-                if (installed) hoverText = lines((item.modId().equals(preferred) ? "Preferred: " : "Prefer ") + item.modId(),
-                        "This order applies to every item both mods share.");
+                if (installed) hoverText = lines("Applies to every item both mods share");
             }
         });
     }
@@ -1789,11 +1889,12 @@ public final class MatchPatchController {
         text(label, iconX + 20, y + 5, countX - iconX - 26, enabled ? WHITE : GRAY);
         if (hovered) {
             if (mouseX >= iconX && mouseX < iconX + 16) hoverItem = icon;
-            String toggleHint = toggle && mouseX < x + CHECKBOX_AREA
-                    ? (enabled ? "Disable Every Compat for this wood" : "Enable Every Compat for this wood") : null;
-            hoverText = tooltipLines(hoverItem == null ? (mod.isEmpty() ? wood.name() : wood.name() + " (" + mod + ")") : null,
-                    coverageLine("Covered: ", matrix, coverage, true),
-                    coverageLine("Missing: ", matrix, coverage, false), toggleHint);
+            hoverId = wood.woodId();
+            // Name whichever mods make the shorter list.
+            boolean listCovered = covered > 0 && covered < total - covered;
+            hoverText = toggle && mouseX < x + CHECKBOX_AREA ? lines((enabled ? "Disable" : "Enable") + " in Every Compat")
+                    : tooltipLines(cut(label, countX - iconX - 26) ? label : null,
+                            coverageLine(listCovered ? "Covered: " : "Missing: ", matrix, coverage, listCovered));
         }
     }
 
@@ -1811,8 +1912,7 @@ public final class MatchPatchController {
         int headingWidth = save == null ? sideWidth : sideWidth - 78;
         text("Every Compat", sideX, top + 4, headingWidth, WHITE);
         if (save != null && save.hovered(mouseX, mouseY)) {
-            hoverText = tooltipLines("Writes companion settings. Apply also saves them.",
-                    host.isLocalServer() ? null : DEDICATED_WARNING);
+            hoverText = tooltipLines(host.isLocalServer() ? null : DEDICATED_WARNING);
         }
         if (staged.disablesEveryCompat()) {
             wrapped(EC_DISABLE_WARNING, sideX, top + 19, sideWidth, entryList.y(), AMBER);
@@ -1824,7 +1924,7 @@ public final class MatchPatchController {
             checkbox(x + indent, y + 2, enabled, pending == null);
             text(row.label(), x + indent + 14, y + 3, width - indent - 16, header || enabled ? WHITE : GRAY);
             if (hovered) {
-                hoverText = header ? lines("Toggle all blocks") : cut(row.label(), width - indent - 16) ? lines(row.label()) : List.of();
+                hoverText = cut(row.label(), width - indent - 16) ? lines(row.label()) : List.of();
             }
         });
         if (entryList.rows().isEmpty()) {
@@ -1849,9 +1949,7 @@ public final class MatchPatchController {
         text(total, x, top, available, WHITE);
         text(review.directRecipes() + " direct, " + review.tagRecipes() + " via tags", x, top + LINE, available, AQUA);
         if (inside(mouseX, mouseY, x, top, available, 2 * LINE)) {
-            hoverText = tooltipLines("Applied fixes -> draft", review.directRecipes() + " recipes edited directly.",
-                    review.tagRecipes() + " other recipe grids reference changed tags. "
-                            + "This estimate excludes hidden inputs and indirect tag links.");
+            hoverText = lines("Estimate. Hidden inputs are not counted.");
         }
         reviewList.render(host, mouseX, mouseY, (change, rowX, y, width, hovered) -> {
             text(change.label(), rowX + 4, y + 2, width - 8, WHITE);
@@ -1871,7 +1969,7 @@ public final class MatchPatchController {
                 hoverText = tooltipLines(details.toArray(String[]::new));
             } else if (hovered && (cut(change.label(), width - 8) || cut(before, beforeWidth)
                     || cut(change.after(), width - 8 - beforeWidth))) {
-                hoverText = tooltipLines(change.label(), "Before: " + change.before(), "After: " + change.after());
+                hoverText = tooltipLines(change.label(), before + change.after());
             }
         });
         empty(reviewList, "No changes since apply.");
@@ -1879,7 +1977,6 @@ public final class MatchPatchController {
 
     private void renderStaged(int mouseX, int mouseY) {
         text("Staged (" + stagedTotal + ")", left + 56, top, mainWidth() - 56, WHITE);
-        text("Click to remove", left + 56, top + LINE, mainWidth() - 56, GRAY);
         stagedList.render(host, mouseX, mouseY, (entry, x, y, width, hovered) -> {
             host.drawString("x", x + 4, y + 4, hovered ? RED : GRAY, true);
             int textX = x + 14;
@@ -1896,14 +1993,13 @@ public final class MatchPatchController {
     private void renderDraftSettings(int mouseX, int mouseY) {
         if (formatButton != null) {
             if (!payload.kubeJsInstalled() && formatButton.hovered(mouseX, mouseY)) {
-                hoverText = lines("Install KubeJS to use its format.");
+                hoverText = lines("Needs KubeJS");
             }
             String target = staged.format().equals("kubejs") ? "To: kubejs/" : "To: " + payload.targetDescription();
             int targetY = formatButton.y() + 20;
             text(target, sideX, targetY, sideWidth, GRAY);
             if (inside(mouseX, mouseY, sideX, targetY, sideWidth, LINE)) {
-                hoverText = tooltipLines(target, "/mp target lists datapack destinations.",
-                        "Select one with /mp target <id> and reopen /mp.");
+                hoverText = tooltipLines(cut(target, sideWidth) ? target : null, "Change with /mp target");
             }
         }
         Widget lastButton = serverButtons.getOrDefault(ActionType.UNDO_COMPANION_CONFIG,

@@ -1,5 +1,6 @@
 package dev.lasu.matchpatch.forge.client;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.logging.LogUtils;
 import dev.lasu.matchpatch.core.net.PayloadCodec;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionResponse;
@@ -7,10 +8,14 @@ import dev.lasu.matchpatch.core.net.UiSyncPayload.OpenUiPayload;
 import dev.lasu.matchpatch.forge.ChunkAssembler;
 import dev.lasu.matchpatch.forge.ForgeNetwork;
 import net.minecraft.ChatFormatting;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
+import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import org.slf4j.Logger;
 
 /** Called on the network thread, so large payloads are decoded without freezing the game. */
@@ -22,10 +27,26 @@ public final class ClientPacketHandler {
     /** The screen that sent the request in flight. Only used on the client thread. */
     private static MatchPatchScreen awaiting;
 
+    /** Unbound by default, so it cannot take a key another mod uses. */
+    private static final KeyMapping OPEN_KEY = new KeyMapping("key.matchpatch.open", InputConstants.UNKNOWN.getValue(),
+            "key.categories.matchpatch");
+
     private ClientPacketHandler() {}
 
     public static void registerClientEvents() {
         MinecraftForge.EVENT_BUS.addListener(ClientPacketHandler::onLoggingOut);
+        MinecraftForge.EVENT_BUS.addListener((TickEvent.ClientTickEvent event) -> {
+            if (event.phase == TickEvent.Phase.END) openWhenPressed();
+        });
+        FMLJavaModLoadingContext.get().getModEventBus()
+                .addListener((RegisterKeyMappingsEvent event) -> event.register(OPEN_KEY));
+    }
+
+    private static void openWhenPressed() {
+        while (OPEN_KEY.consumeClick()) {
+            var player = Minecraft.getInstance().player;
+            if (player != null) player.connection.sendCommand("mp");
+        }
     }
 
     private static void onLoggingOut(ClientPlayerNetworkEvent.LoggingOut event) {

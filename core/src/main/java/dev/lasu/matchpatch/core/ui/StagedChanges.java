@@ -31,7 +31,7 @@ import java.util.stream.Collectors;
 final class StagedChanges {
     private static final String SLOT = "Slot ";
 
-    private record RewriteKey(String recipe, String item, Integer slot) {
+    record RewriteKey(String recipe, String item, Integer slot) {
         static RewriteKey of(PatchPlan.RecipeRewrite rewrite) {
             return new RewriteKey(rewrite.recipeId(), rewrite.slotIndex() == null && rewrite.hasInput()
                     ? rewrite.fromItem() : null, rewrite.slotIndex());
@@ -53,6 +53,61 @@ final class StagedChanges {
     private OpenUiPayload payload;
     /** The active patch that the staged plan started from. A companion save refreshes the payload but not this. */
     private String revision;
+
+    /** A copy of everything staged. Two snapshots are equal when applying them would do the same. */
+    record Snapshot(Map<String, Set<String>> tags, Map<RewriteKey, PatchPlan.RecipeRewrite> rewrites,
+                    Set<String> removals, Set<PatchPlan.CustomConversion> conversions, String format,
+                    Companions companions) {
+        boolean samePlan(Snapshot other) {
+            return tags.equals(other.tags) && rewrites.equals(other.rewrites) && removals.equals(other.removals)
+                    && conversions.equals(other.conversions) && format.equals(other.format);
+        }
+
+        Snapshot with(Companions next) {
+            return new Snapshot(tags, rewrites, removals, conversions, format, next);
+        }
+
+        /** Undo steps mostly differ in one part, so they share the others. */
+        Snapshot sharing(Snapshot other) {
+            return new Snapshot(tags.equals(other.tags) ? other.tags : tags,
+                    rewrites.equals(other.rewrites) ? other.rewrites : rewrites,
+                    removals.equals(other.removals) ? other.removals : removals,
+                    conversions.equals(other.conversions) ? other.conversions : conversions, format,
+                    companions.equals(other.companions) ? other.companions : companions);
+        }
+    }
+
+    record Companions(Map<String, Map<String, Boolean>> woodTypes, Map<String, Map<String, Boolean>> entries,
+                      List<String> modPriorities, List<String> ignoredTags) {}
+
+    Snapshot snapshot() {
+        var tagCopy = new LinkedHashMap<String, Set<String>>();
+        tags.forEach((tag, items) -> tagCopy.put(tag, new LinkedHashSet<>(items)));
+        var woodCopy = new LinkedHashMap<String, Map<String, Boolean>>();
+        copy(woodTypes, woodCopy);
+        var entryCopy = new LinkedHashMap<String, Map<String, Boolean>>();
+        copy(entries, entryCopy);
+        return new Snapshot(tagCopy, new LinkedHashMap<>(rewrites), new LinkedHashSet<>(removals),
+                new LinkedHashSet<>(conversions), format, new Companions(woodCopy, entryCopy, modPriorities, ignoredTags));
+    }
+
+    void restore(Snapshot snapshot) {
+        tags.clear();
+        snapshot.tags().forEach((tag, items) -> tags.put(tag, new LinkedHashSet<>(items)));
+        rewrites.clear();
+        rewrites.putAll(snapshot.rewrites());
+        removals.clear();
+        removals.addAll(snapshot.removals());
+        conversions.clear();
+        conversions.addAll(snapshot.conversions());
+        format = snapshot.format();
+        clearCompanions();
+        copy(snapshot.companions().woodTypes(), woodTypes);
+        copy(snapshot.companions().entries(), entries);
+        modPriorities = snapshot.companions().modPriorities();
+        ignoredTags = snapshot.companions().ignoredTags();
+        dropSavedCompanions();
+    }
 
     void load(OpenUiPayload next) {
         payload = next;

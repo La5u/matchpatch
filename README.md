@@ -20,7 +20,9 @@ Drop the JAR for your loader and Minecraft version into `mods/`:
 - **Fabric 1.20.1:** `matchpatch-fabric-1.20.1-0.1.1.jar` *(requires Fabric API)*
 - **Fabric 1.21.1:** `matchpatch-fabric-1.21.1-0.1.1.jar` *(requires Fabric API)*
 
-Run `/matchpatch` (or `/mp`, requires operator level 2) in singleplayer or multiplayer to open the native in-game workbench.
+Run `/matchpatch` (or `/mp`, requires operator level 2) in singleplayer or multiplayer to open the native in-game workbench, or set a key for it in Controls.
+
+Ctrl+Z and Ctrl+Y undo and redo edits, Ctrl+F searches, Ctrl+S saves the draft and Ctrl+C copies the ID under the mouse.
 
 ### Fabric 26.2 read-only alpha (command-only)
 
@@ -55,7 +57,7 @@ For a dry run, stage changes and press **Save** before using `/mp simulate`. It 
 
 ## Reviewing fixes
 
-Open **Draft → Review** to compare the applied plan with staged changes. The count separates directly edited recipes from other visible recipe grids using changed tags. Hidden inputs and indirect tag links can affect additional recipes. Hover an item or recipe suggestion to see the detector's reasoning. The confidence score comes from detection rules. It has no probability calibration.
+Open **Draft → Review** to compare the applied plan with staged changes. The count separates directly edited recipes from other visible recipe grids using changed tags. Hidden inputs and indirect tag links can affect additional recipes. Hover an item or select a recipe to see the detector's reasoning. The confidence score, shown below 85%, comes from detection rules. It has no probability calibration.
 
 ## Checking a pack update
 

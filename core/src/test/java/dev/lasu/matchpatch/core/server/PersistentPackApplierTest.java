@@ -12,6 +12,7 @@ import org.junit.jupiter.api.io.TempDir;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -104,7 +105,7 @@ class PersistentPackApplierTest {
         reopened.undo();
         assertEquals(a, reopened.state(live.get()).plan());
         assertFalse(Files.exists(game.resolve(PACK + "data/example/recipes/obsolete.json")));
-        assertFalse(reopened.state(live.get()).canUndo());
+        assertTrue(reopened.state(live.get()).canUndo());
         live.set(snapshot(false, source));
         reopened.apply("datapack", "world", plan(List.of(addition), List.of(), List.of()));
         assertFalse(Files.exists(game.resolve(PACK + RECIPE)));
@@ -119,6 +120,36 @@ class PersistentPackApplierTest {
         assertFalse(Files.exists(game.resolve(PACK + TAG)));
         assertEquals("keep", Files.readString(unrelated));
         assertEquals(7, reloads.get());
+    }
+
+    @Test
+    void undoesEveryApplyOneByOneAfterAReopen() throws Exception {
+        var source = recipe("item", "minecraft:cod", 1);
+        var fish = List.of("minecraft:cod", "example:item0", "example:item1", "example:item2", "example:item3", "example:item4");
+        var live = new AtomicReference<>(snapshot(false, fish, source));
+        PersistentPackApplier.Reload reload = pack -> live.get();
+        var applier = new PersistentPackApplier(game, game.resolve(WORLD), live.get(), reload);
+        var plans = new ArrayList<PatchPlan>();
+        var contents = new ArrayList<String>();
+        for (int i = 1; i <= 5; i++) {
+            var items = new ArrayList<String>();
+            for (int n = 0; n < i; n++) items.add("example:item" + n);
+            plans.add(plan(List.of(new PatchPlan.TagAddition("forge:fish", items)), List.of(), List.of()));
+            applier.apply("datapack", plans.get(i - 1));
+            contents.add(Files.readString(game.resolve(PACK + TAG)));
+        }
+        var reopened = new PersistentPackApplier(game, game.resolve(WORLD), live.get(), reload);
+        for (int i = 3; i >= 0; i--) {
+            assertTrue(reopened.undo().warnings().isEmpty());
+            assertEquals(plans.get(i), reopened.state(live.get()).plan());
+            assertEquals(contents.get(i), Files.readString(game.resolve(PACK + TAG)));
+        }
+        assertTrue(reopened.state(live.get()).canUndo());
+        reopened.undo();
+        assertNull(reopened.state(live.get()).plan());
+        assertFalse(Files.exists(game.resolve(PACK + TAG)));
+        assertFalse(reopened.state(live.get()).canUndo());
+        assertThrows(IllegalArgumentException.class, reopened::undo);
     }
 
     @Test

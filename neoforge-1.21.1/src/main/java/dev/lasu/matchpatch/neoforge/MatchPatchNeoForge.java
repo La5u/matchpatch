@@ -28,7 +28,7 @@ public final class MatchPatchNeoForge {
             if (out != null) NeoForgeSessionService.get(event.getServer()).selfTest(out);
         });
         if (FMLEnvironment.dist.isClient()) {
-            dev.lasu.matchpatch.neoforge.client.ClientPacketHandler.registerClientEvents();
+            dev.lasu.matchpatch.neoforge.client.ClientPacketHandler.registerClientEvents(modBus);
         }
     }
 

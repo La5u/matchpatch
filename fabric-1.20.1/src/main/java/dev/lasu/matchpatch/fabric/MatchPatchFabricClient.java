@@ -1,14 +1,18 @@
 package dev.lasu.matchpatch.fabric;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.logging.LogUtils;
 import dev.lasu.matchpatch.core.net.PayloadCodec;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionRequest;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionResponse;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.OpenUiPayload;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.ChatFormatting;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.chat.Component;
@@ -23,6 +27,10 @@ public final class MatchPatchFabricClient implements ClientModInitializer {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final Map<ClientPacketListener, Inbox> INBOXES = new ConcurrentHashMap<>();
 
+    /** Unbound by default, so it cannot take a key another mod uses. */
+    private static final KeyMapping OPEN_KEY = new KeyMapping("key.matchpatch.open", InputConstants.UNKNOWN.getValue(),
+            "key.categories.matchpatch");
+
     private static final class Inbox {
         final ChunkAssembler open = new ChunkAssembler(FabricNetwork.MAX_CHUNKS, PayloadCodec.MAX_JSON_BYTES);
         final ChunkAssembler result = new ChunkAssembler(FabricNetwork.MAX_CHUNKS, PayloadCodec.MAX_JSON_BYTES);
@@ -32,6 +40,8 @@ public final class MatchPatchFabricClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        KeyBindingHelper.registerKeyBinding(OPEN_KEY);
+        ClientTickEvents.END_CLIENT_TICK.register(client -> openWhenPressed());
         ClientPlayConnectionEvents.INIT.register((handler, client) -> INBOXES.put(handler, new Inbox()));
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             var inbox = INBOXES.remove(handler);
@@ -85,6 +95,13 @@ public final class MatchPatchFabricClient implements ClientModInitializer {
                 }
             }
         });
+    }
+
+    private static void openWhenPressed() {
+        while (OPEN_KEY.consumeClick()) {
+            var player = Minecraft.getInstance().player;
+            if (player != null) player.connection.sendCommand("mp");
+        }
     }
 
     static void sendAction(Minecraft client, MatchPatchScreen screen, ActionRequest request) {

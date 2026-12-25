@@ -7,11 +7,15 @@
 ## 0.1.1
 
 - Recipes that share a suggested replacement now sit under one heading with a checkbox for the whole group.
-- Lists show a confidence score only below 85%. Tooltips always show it.
+- The confidence score only appears below 85%.
 - Review shows one row per tag and one for recipe slots that change the same way. Hover a tag to see the items.
 - Conflicts puts all recipes that fight over the same input under one heading. You can now disable any number of them as long as one stays, and **Drop** covers every rival mod in the group.
-- Shorter tooltips and readable labels in Diagnose. `/mp report` lists the IDs for `/mp ignore`.
+- Far less text: tooltips no longer repeat what the screen already shows. Readable labels in Diagnose.
 - Changes are refused when the patch, draft, destination or companion settings changed after the screen was opened, so one operator's old screen cannot silently replace another's work. Update both the server and the client for this.
+- **Ctrl+Z** and **Ctrl+Y** undo and redo edits in the menu, up to 500 steps, including across Apply, Clear Draft and Reset.
+- **Ctrl+F** searches, **Ctrl+S** saves the draft and **Ctrl+C** copies the ID under the mouse. Right-click a search box to clear it.
+- Added a key binding that opens the menu. It has no key until you set one in Controls.
+- **Undo** now goes back through the last 100 Applies instead of one, even after a restart.
 - Apply, Undo and Reset keep a copy of generated files you edited by hand, in the world's `.matchpatch/edited/`.
 - Undoing companion configs keeps your staged settings.
 - Opening a draft that was saved for a different patch now shows a warning.

@@ -109,7 +109,8 @@ public final class MatchPatchScreen extends Screen implements UiHost {
 
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        return super.keyPressed(keyCode, scanCode, modifiers) || controller.keyPressed(keyCode);
+        return super.keyPressed(keyCode, scanCode, modifiers)
+                || controller.keyPressed(keyCode, modifiers, GLFW.glfwGetKeyName(keyCode, scanCode));
     }
 
     @Override
@@ -206,6 +207,15 @@ public final class MatchPatchScreen extends Screen implements UiHost {
     @Override public void setButtonLabel(String id, String label) { buttons.get(id).setMessage(Component.literal(label)); }
     @Override public void setButtonActive(String id, boolean active) { buttons.get(id).active = active; }
 
+    @Override
+    public void focusTextBox(String id) {
+        EditBox box = textBoxes.get(id);
+        if (box != null) setFocused(box);
+    }
+    @Override
+    public void copyToClipboard(String text) {
+        minecraft.keyboardHandler.setClipboard(text);
+    }
     @Override
     public void setTextBoxValue(String id, String value) {
         updatingTextBox = true;

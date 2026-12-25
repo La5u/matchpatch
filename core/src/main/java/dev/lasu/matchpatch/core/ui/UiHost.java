@@ -29,6 +29,8 @@ public interface UiHost {
     void setButtonLabel(String id, String label);
     void setButtonActive(String id, boolean active);
     void setTextBoxValue(String id, String value);
+    void focusTextBox(String id);
+    void copyToClipboard(String text);
 
     void sendAction(UiSyncPayload.ActionRequest request);
     void closeScreen();

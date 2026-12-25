@@ -31,6 +31,7 @@ public final class PersistentPackApplier implements PackApplier {
     private static final String STATE_FILE = ".matchpatch/state.json";
     private static final String GLOBAL_STATE_FILE = ".matchpatch/global-state.json";
     private static final String EDITED = ".matchpatch/edited/";
+    private static final int MAX_OLDER_STEPS = 99;
     private static final Gson JSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
     @FunctionalInterface
@@ -40,12 +41,39 @@ public final class PersistentPackApplier implements PackApplier {
 
     private record Revision(PatchPlan plan, String format, String target, String generatedPack,
                             Map<String, String> files, Map<String, RecipeInfo> originals) {}
+    /** An undo step behind the previous revision. Its files are generated again when it becomes the previous one. */
+    private record Step(PatchPlan plan, String format, String target) {
+        private static Step of(Revision revision) {
+            return revision == null ? new Step(null, null, null)
+                    : new Step(revision.plan(), revision.format(), revision.target());
+        }
+    }
+
+    /** {@code older} lists the steps before {@code previous}, newest first. */
     private record Saved(PatchPlan plan, PatchPlan previousPlan, String format, String target,
-                         List<String> writtenFiles, Revision active, Revision previous, boolean canUndo) {
-        private static Saved of(Revision active, Revision previous, boolean canUndo) {
+                         List<String> writtenFiles, Revision active, Revision previous, boolean canUndo,
+                         List<Step> older) {
+        private Saved {
+            older = older == null ? List.of() : List.copyOf(older);
+        }
+
+        private static Saved of(Revision active, Revision previous, boolean canUndo, List<Step> older) {
             return new Saved(active == null ? null : active.plan(), previous == null ? null : previous.plan(),
                     active == null ? null : active.format(), active == null ? null : active.target(),
-                    List.copyOf(files(active).keySet()), active, previous, canUndo);
+                    List.copyOf(files(active).keySet()), active, previous, canUndo, older);
+        }
+
+        /** The same undo steps with another active revision. */
+        private Saved withActive(Revision next) {
+            return of(next, previous, canUndo, older);
+        }
+
+        /** A new active revision that can be undone to the current one. */
+        private Saved then(Revision next) {
+            var steps = new ArrayList<Step>();
+            if (canUndo) steps.add(Step.of(previous));
+            steps.addAll(older);
+            return of(next, active, true, steps.subList(0, Math.min(steps.size(), MAX_OLDER_STEPS)));
         }
     }
 
@@ -67,7 +95,7 @@ public final class PersistentPackApplier implements PackApplier {
         this.reload = reload;
         Path worldDir = datapacks.getParent();
         this.stateRoot = worldDir == null ? this.game : worldDir;
-        saved = Saved.of(null, null, false);
+        saved = Saved.of(null, null, false, List.of());
         Path stateFile = stateRoot.resolve(STATE_FILE);
         Path legacyFile = checkedPath(STATE_FILE);
         migrateGlobalState(stateFile, legacyFile);
@@ -151,9 +179,9 @@ public final class PersistentPackApplier implements PackApplier {
      */
     private Saved adoptLegacy(Saved legacy, Path legacyFile) throws IOException {
         if (!ownedHere(legacy.active()) || global(legacy.active())) {
-            return Saved.of(null, null, false);
+            return Saved.of(null, null, false, List.of());
         }
-        Saved adopted = ownedHere(legacy.previous()) ? legacy : Saved.of(legacy.active(), null, false);
+        Saved adopted = ownedHere(legacy.previous()) ? legacy : Saved.of(legacy.active(), null, false, List.of());
         writeState(adopted);
         Files.deleteIfExists(legacyFile);
         return adopted;
@@ -271,6 +299,35 @@ public final class PersistentPackApplier implements PackApplier {
 
     @Override
     public synchronized ApplyResult apply(String format, String target, PatchPlan plan) {
+        RegistrySnapshot source = exportSnapshot(snapshot);
+        List<String> warnings = DatapackExporter.rewriteWarnings(source, plan);
+        Revision revision = generate(source, format, target, plan);
+        var files = revision.files();
+        Revision active = saved.active();
+        boolean sameOutput = active == null ? files.isEmpty()
+                : files.equals(active.files()) && format.equals(active.format()) && revision.target().equals(active.target());
+        if (sameOutput && (!onDisk(files) || !verify(snapshot, revision).failures().isEmpty())) {
+            // Someone deleted or edited a managed file: rewrite it, but keep the real undo target.
+            return change(saved.withActive(revision), warnings);
+        }
+        if (sameOutput) {
+            // Same bytes on disk: skip the write and /reload, and keep the real undo target.
+            if (active != null && !active.plan().equals(plan)) {
+                Saved next = saved.withActive(revision);
+                try {
+                    writeState(next);
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e.getMessage(), e);
+                }
+                saved = next;
+            }
+            return new ApplyResult(true, saved.writtenFiles(), false, null, warnings, ApplyResult.NO_CHANGES);
+        }
+        return change(saved.then(revision), warnings);
+    }
+
+    /** Generates the files for a plan without writing them. */
+    private Revision generate(RegistrySnapshot source, String format, String target, PatchPlan plan) {
         if (!snapshot.mcVersion().equals(plan.mcVersion())) {
             throw new IllegalArgumentException("The patch plan targets a different Minecraft version");
         }
@@ -285,8 +342,6 @@ public final class PersistentPackApplier implements PackApplier {
             throw new IllegalArgumentException("Apply target is unavailable for " + format + ": " + target);
         }
 
-        RegistrySnapshot source = exportSnapshot(snapshot);
-        List<String> warnings = DatapackExporter.rewriteWarnings(source, plan);
         Map<String, String> files = new LinkedHashMap<>();
         Path generatedPack = null;
         switch (format) {
@@ -313,29 +368,8 @@ public final class PersistentPackApplier implements PackApplier {
         plan.customConversions().forEach(conversion -> touched.add(conversion.id()));
         Map<String, RecipeInfo> originals = source.recipes().stream().filter(recipe -> touched.contains(recipe.id()))
                 .collect(Collectors.toMap(RecipeInfo::id, recipe -> recipe));
-        Revision revision = new Revision(plan, format, target, generatedPack == null ? null : displayPath(generatedPack),
+        return new Revision(plan, format, target, generatedPack == null ? null : displayPath(generatedPack),
                 files, originals);
-        Revision active = saved.active();
-        boolean sameOutput = active == null ? files.isEmpty()
-                : files.equals(active.files()) && format.equals(active.format()) && target.equals(active.target());
-        if (sameOutput && (!onDisk(files) || !verify(snapshot, revision).failures().isEmpty())) {
-            // Someone deleted or edited a managed file: rewrite it, but keep the real undo target.
-            return change(Saved.of(revision, saved.previous(), saved.canUndo()), warnings);
-        }
-        if (sameOutput) {
-            // Same bytes on disk: skip the write and /reload, and keep the real undo target.
-            if (active != null && !active.plan().equals(plan)) {
-                Saved next = Saved.of(revision, saved.previous(), saved.canUndo());
-                try {
-                    writeState(next);
-                } catch (IOException e) {
-                    throw new UncheckedIOException(e.getMessage(), e);
-                }
-                saved = next;
-            }
-            return new ApplyResult(true, saved.writtenFiles(), false, null, warnings, ApplyResult.NO_CHANGES);
-        }
-        return change(Saved.of(revision, saved.active(), true), warnings);
     }
 
     /** True when every managed file exists on disk with exactly the generated bytes. */
@@ -362,12 +396,26 @@ public final class PersistentPackApplier implements PackApplier {
         Revision previous = ownedHere(saved.previous()) ? saved.previous() : null;
         List<String> warnings = previous == null ? List.of()
                 : DatapackExporter.rewriteWarnings(exportSnapshot(snapshot), previous.plan());
-        return change(Saved.of(previous, null, false), warnings);
+        // The step before that becomes the next undo target.
+        var older = saved.older();
+        if (older.isEmpty()) return change(Saved.of(previous, null, false, List.of()), warnings);
+        Step step = older.get(0);
+        Saved next;
+        try {
+            Revision target = step.plan() == null ? null
+                    : generate(exportSnapshot(snapshot), step.format(), step.target(), step.plan());
+            next = Saved.of(previous, target, true, older.subList(1, older.size()));
+        } catch (IllegalArgumentException e) {
+            warnings = new ArrayList<>(warnings);
+            warnings.add("Older undo steps no longer fit this modpack and were dropped: " + e.getMessage());
+            next = Saved.of(previous, null, false, List.of());
+        }
+        return change(next, warnings);
     }
 
     @Override
     public synchronized ApplyResult reset() {
-        return change(Saved.of(null, null, false), List.of());
+        return change(Saved.of(null, null, false, List.of()), List.of());
     }
 
     /** Recheck a saved revision against the latest scan without writing files or triggering a reload. */

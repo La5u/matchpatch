@@ -1,13 +1,17 @@
 package dev.lasu.matchpatch.fabric;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.logging.LogUtils;
 import dev.lasu.matchpatch.core.net.PayloadCodec;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionRequest;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionResponse;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.OpenUiPayload;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import org.slf4j.Logger;
@@ -26,17 +30,29 @@ public final class MatchPatchFabricClient implements ClientModInitializer {
                 return thread;
             });
     private static final FabricChunkPayload.Assembler DOWNLOAD = new FabricChunkPayload.Assembler(FabricChunkPayload.S2C);
+    /** Unbound by default, so it cannot take a key another mod uses. */
+    private static final KeyMapping OPEN_KEY = new KeyMapping("key.matchpatch.open", InputConstants.UNKNOWN.getValue(),
+            "key.categories.matchpatch");
     // Client thread only.
     private static MatchPatchScreen requester;
 
     @Override
     public void onInitializeClient() {
+        KeyBindingHelper.registerKeyBinding(OPEN_KEY);
+        ClientTickEvents.END_CLIENT_TICK.register(client -> openWhenPressed());
         ClientPlayNetworking.registerGlobalReceiver(FabricChunkPayload.S2C, MatchPatchFabricClient::receive);
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> {
             DOWNLOAD.reset();
             requester = null;
             DECODER.getQueue().clear();
         }));
+    }
+
+    private static void openWhenPressed() {
+        while (OPEN_KEY.consumeClick()) {
+            var player = Minecraft.getInstance().player;
+            if (player != null) player.connection.sendCommand("mp");
+        }
     }
 
     private static void receive(FabricChunkPayload chunk, ClientPlayNetworking.Context context) {
