@@ -637,6 +637,25 @@ class MatchPatchControllerTest {
     }
 
     @Test
+    void enterShowsTheRowThatItToggles() {
+        var many = new ArrayList<HardcodedRecipeFinding>();
+        for (int i = 10; i < 60; i++) many.add(finding("test:r" + i, OAK, 1, true));
+        open(many);
+        for (int i = 0; i < 10; i++) controller.arrowPressed(267);
+        for (int i = 0; i < 2; i++) controller.arrowPressed(265);
+        String selected = controller.selectedRecipeId();
+        for (Runnable away : List.<Runnable>of(() -> host.press("sort"), () -> controller.mouseScrolled(30, 100, 100))) {
+            away.run();
+            controller.keyPressed(257, 0, null);
+            host.text.clear();
+            host.fills.clear();
+            controller.render(0, 0);
+            assertEquals(selected, controller.selectedRecipeId());
+            assertTrue(host.fills.stream().anyMatch(fill -> fill.startsWith("10,") && fill.endsWith("," + 0xFFFFAA00)), "selected row is hidden: " + host.fills);
+        }
+    }
+
+    @Test
     void keysAndSortingWorkOnEmptyLists() {
         for (String tab : List.of("items", "recipes", "conflicts", "wood", "diagnose")) {
             host.press("tab." + tab);
@@ -726,6 +745,8 @@ class MatchPatchControllerTest {
         assertTrue(controller.statusMessage().contains("waiting for the server"));
         controller.onActionResponse(new ActionResponse(false, "Failed.", false, null));
         assertFalse(closes());
+        host.press("action.save_draft");
+        assertFalse(closes());
         assertTrue(closes());
     }
 
@@ -755,6 +776,34 @@ class MatchPatchControllerTest {
         staged.setRewrite(linked, false);
         staged.setRewrite(linked, true);
         assertEquals(before.tagAdditions(), staged.plan().tagAdditions());
+    }
+
+    @Test
+    void aRemovedTagItemStaysRemovedWhenItsRewriteIsActive() {
+        var linked = new HardcodedRecipeFinding("fix", "test:a", "test", "minecraft:crafting_shaped", "test:a", 1,
+                RECIPE, "forge:chairs", "wood", 1, "Reason.", true, payload.report().duplicateGroups().get(0).id());
+        var staged = new StagedChanges();
+        staged.load(withReport(List.of(linked), null));
+        staged.setRewrite(linked, true);
+        staged.load(withReport(List.of(), staged.plan()));
+        var applied = staged.snapshot();
+        staged.entries().stream().filter(entry -> entry.text().contains("#forge:chairs + ")).findFirst().orElseThrow().remove().run();
+        assertEquals(List.of(), staged.plan().tagAdditions());
+        assertFalse(staged.matchesActivePatch());
+        staged.load(withReport(List.of(linked), staged.plan()));
+        assertEquals(List.of(), staged.plan().tagAdditions());
+        assertTrue(staged.matchesActivePatch());
+        staged.restore(applied);
+        assertEquals(1, staged.plan().tagAdditions().size());
+    }
+
+    @Test
+    void disabledRecipesDoNotCountAsUsingATag() {
+        host.press("tab.recipes");
+        host.press("recipe.disable");
+        host.press("tab.items");
+        controller.render(55, 55);
+        assertEquals(List.of("This plank is missing its tag."), host.tooltip);
     }
 
     private OpenUiPayload withReport(List<HardcodedRecipeFinding> findings, PatchPlan active) {

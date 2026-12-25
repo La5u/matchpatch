@@ -14,7 +14,7 @@
 - Changes are refused when the patch, draft, destination or companion settings changed after the screen was opened, so one operator's old screen cannot silently replace another's work. Update both the server and the client for this.
 - **Ctrl+Z** and **Ctrl+Y** undo and redo edits in the menu, up to 500 steps, including across Apply, Clear Draft and Reset.
 - **Ctrl+F** searches, **Ctrl+S** saves the draft and **Ctrl+C** copies the ID under the mouse. Right-click a search box to clear it.
-- Shift+click selects a range, the arrow keys and Enter work in every list, and Items and Recipes can be sorted by name or mod.
+- Shift+click selects a range, the arrow keys and Enter work in the main list of each tab, and Items and Recipes can be sorted by name or mod.
 - The menu reopens on the tab you used last.
 - Added a key binding that opens the menu. It has no key until you set one in Controls.
 - **Undo** now goes back through the last 100 Applies instead of one, even after a restart.

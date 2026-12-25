@@ -43,6 +43,8 @@ final class StagedChanges {
 
     private final Map<String, Set<String>> tags = new LinkedHashMap<>();
     private final Map<RewriteKey, PatchPlan.RecipeRewrite> rewrites = new LinkedHashMap<>();
+    /** Tag members taken out by hand. A rewrite must not add them again. */
+    private final Map<String, Set<String>> declined = new LinkedHashMap<>();
     private final Set<String> removals = new LinkedHashSet<>();
     private final List<PatchPlan.CustomConversion> conversions = new ArrayList<>();
     private final Map<String, Map<String, Boolean>> woodTypes = new LinkedHashMap<>();
@@ -60,21 +62,22 @@ final class StagedChanges {
     private String revision;
 
     /** A copy of everything staged. Two snapshots are equal when applying them would do the same. */
-    record Snapshot(Map<String, Set<String>> tags, Map<RewriteKey, PatchPlan.RecipeRewrite> rewrites,
+    record Snapshot(Map<String, Set<String>> tags, Map<String, Set<String>> declined, Map<RewriteKey, PatchPlan.RecipeRewrite> rewrites,
                     Set<String> removals, Set<PatchPlan.CustomConversion> conversions, String format,
                     Companions companions) {
         boolean samePlan(Snapshot other) {
-            return tags.equals(other.tags) && rewrites.equals(other.rewrites) && removals.equals(other.removals)
+            return tags.equals(other.tags) && declined.equals(other.declined) && rewrites.equals(other.rewrites) && removals.equals(other.removals)
                     && conversions.equals(other.conversions) && format.equals(other.format);
         }
 
         Snapshot with(Companions next) {
-            return new Snapshot(tags, rewrites, removals, conversions, format, next);
+            return new Snapshot(tags, declined, rewrites, removals, conversions, format, next);
         }
 
         /** Undo steps mostly differ in one part, so they share the others. */
         Snapshot sharing(Snapshot other) {
             return new Snapshot(tags.equals(other.tags) ? other.tags : tags,
+                    declined.equals(other.declined) ? other.declined : declined,
                     rewrites.equals(other.rewrites) ? other.rewrites : rewrites,
                     removals.equals(other.removals) ? other.removals : removals,
                     conversions.equals(other.conversions) ? other.conversions : conversions, format,
@@ -86,19 +89,19 @@ final class StagedChanges {
                       List<String> modPriorities, List<String> ignoredTags) {}
 
     Snapshot snapshot() {
-        var tagCopy = new LinkedHashMap<String, Set<String>>();
-        tags.forEach((tag, items) -> tagCopy.put(tag, new LinkedHashSet<>(items)));
         var woodCopy = new LinkedHashMap<String, Map<String, Boolean>>();
         copy(woodTypes, woodCopy);
         var entryCopy = new LinkedHashMap<String, Map<String, Boolean>>();
         copy(entries, entryCopy);
-        return new Snapshot(tagCopy, new LinkedHashMap<>(rewrites), new LinkedHashSet<>(removals),
+        return new Snapshot(copy(tags), copy(declined), new LinkedHashMap<>(rewrites), new LinkedHashSet<>(removals),
                 new LinkedHashSet<>(conversions), format, new Companions(woodCopy, entryCopy, modPriorities, ignoredTags));
     }
 
     void restore(Snapshot snapshot) {
         tags.clear();
-        snapshot.tags().forEach((tag, items) -> tags.put(tag, new LinkedHashSet<>(items)));
+        tags.putAll(copy(snapshot.tags()));
+        declined.clear();
+        declined.putAll(copy(snapshot.declined()));
         rewrites.clear();
         rewrites.putAll(snapshot.rewrites());
         removals.clear();
@@ -196,6 +199,7 @@ final class StagedChanges {
 
     private void loadPlan(PatchPlan plan) {
         tags.clear();
+        declined.clear();
         rewrites.clear();
         removals.clear();
         conversions.clear();
@@ -205,8 +209,23 @@ final class StagedChanges {
         plan.tagAdditions().forEach(addition -> setTag(addition.tag(), addition.items(), true));
         plan.recipeRewrites().forEach(rewrite ->
                 rewrites.put(RewriteKey.of(rewrite), rewrite));
+        // A saved plan already lists every tag member it needs, so a missing one was taken out.
+        implied.forEach((key, addition) -> {
+            if (rewrites.containsKey(key)) decline(addition.tag(), addition.items().stream()
+                    .filter(item -> !hasTag(addition.tag(), List.of(item))).toList());
+        });
         removals.addAll(plan.recipeRemovals());
         conversions.addAll(plan.customConversions());
+    }
+
+    private static Map<String, Set<String>> copy(Map<String, Set<String>> from) {
+        var result = new LinkedHashMap<String, Set<String>>();
+        from.forEach((tag, items) -> result.put(tag, new LinkedHashSet<>(items)));
+        return result;
+    }
+
+    private void decline(String tag, Collection<String> items) {
+        if (!items.isEmpty()) declined.computeIfAbsent(tag, key -> new LinkedHashSet<>()).addAll(items);
     }
 
     private static void copy(Map<String, Map<String, Boolean>> from, Map<String, Map<String, Boolean>> to) {
@@ -226,7 +245,16 @@ final class StagedChanges {
         String id = plainTag(tag);
         if (staged) {
             tags.computeIfAbsent(id, key -> new LinkedHashSet<>()).addAll(items);
+            if (declined.containsKey(id)) {
+                declined.get(id).removeAll(Set.copyOf(items));
+                if (declined.get(id).isEmpty()) declined.remove(id);
+            }
         } else if (tags.containsKey(id)) {
+            PatchPlan active = payload.applyState().plan();
+            if (active != null) {
+                active.tagAdditions().stream().filter(addition -> addition.tag().equals(id)).forEach(addition ->
+                        decline(id, addition.items().stream().filter(items::contains).toList()));
+            }
             tags.get(id).removeAll(Set.copyOf(items));
             if (tags.get(id).isEmpty()) tags.remove(id);
         }
@@ -243,6 +271,7 @@ final class StagedChanges {
     void setRewrite(HardcodedRecipeFinding finding, boolean staged) {
         var key = new RewriteKey(finding.recipeId(), finding.hardcodedItem(), null);
         if (staged) {
+            declined.remove(plainTag(finding.suggestedTag()));
             rewrites.putIfAbsent(key, new PatchPlan.RecipeRewrite(finding.recipeId(), finding.hardcodedItem(),
                     plainTag(finding.suggestedTag()), null));
         } else {
@@ -391,9 +420,11 @@ final class StagedChanges {
         implied.forEach((key, addition) -> {
             // These rewrites use a tag that only works once the duplicate items are in it.
             if (("#" + addition.tag()).equals(replacement(key.recipe(), key.item())) && !isRemoved(key.recipe())) {
-                additions.computeIfAbsent(addition.tag(), tag -> new LinkedHashSet<>()).addAll(addition.items());
+                additions.computeIfAbsent(addition.tag(), tag -> new LinkedHashSet<>()).addAll(addition.items().stream()
+                        .filter(item -> !declined.getOrDefault(addition.tag(), Set.of()).contains(item)).toList());
             }
         });
+        additions.values().removeIf(Set::isEmpty);
         return new PatchPlan(report.mcVersion(), report.loader(), PersistentPackApplier.PACK_NAME,
                 additions.entrySet().stream()
                         .map(entry -> new PatchPlan.TagAddition(entry.getKey(), List.copyOf(entry.getValue()))).toList(),
@@ -625,7 +656,10 @@ final class StagedChanges {
     List<Entry> entries() {
         var result = new ArrayList<Entry>();
         tags.forEach((tag, items) -> items.forEach(item -> result.add(new Entry(item, "#" + tag + " + " + item,
-                () -> setTag(tag, List.of(item), false)))));
+                () -> {
+                    setTag(tag, List.of(item), false);
+                    decline(tag, List.of(item));
+                }))));
         rewrites.forEach((key, rewrite) -> {
             String slot = key.slot() == null ? "" : " slot " + (key.slot() + 1);
             String input = rewrite.hasInput() ? (rewrite.fromItem() == null ? "Empty" : rewrite.fromItem())

@@ -424,17 +424,21 @@ public final class PersistentPackApplier implements PackApplier {
             target = restore(older.get(0), source);
             older = older.subList(1, older.size());
         } else {
-            target = ownedHere(saved.previous()) ? saved.previous() : null;
+            if (!ownedHere(saved.previous())) throw otherWorld();
+            target = saved.previous();
         }
         List<String> warnings = target == null ? List.of() : DatapackExporter.rewriteWarnings(source, target.plan());
         return change(Saved.of(target, null, !older.isEmpty(), older, !older.isEmpty()), warnings);
     }
 
+    /** Its files must not appear in this world, and dropping the step would lose that world's history. */
+    private static IllegalArgumentException otherWorld() {
+        return new IllegalArgumentException("The previous patch belongs to another world. Undo it there, or use Reset All.");
+    }
+
     private Revision restore(Step step, RegistrySnapshot source) {
-        // A pack that belongs to another world must not appear in this one.
-        if (step.plan() == null || "world".equals(step.target()) && !displayPath(worldPack).equals(step.generatedPack())) {
-            return null;
-        }
+        if (step.plan() == null) return null;
+        if ("world".equals(step.target()) && !displayPath(worldPack).equals(step.generatedPack())) throw otherWorld();
         try {
             return generate(source, step.format(), step.target(), step.plan());
         } catch (IllegalArgumentException e) {

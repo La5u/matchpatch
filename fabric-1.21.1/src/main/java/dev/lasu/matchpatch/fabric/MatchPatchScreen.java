@@ -87,11 +87,10 @@ public final class MatchPatchScreen extends Screen implements UiHost {
 
     @Override
     public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (super.mouseClicked(mouseX, mouseY, button)) {
-            return true;
-        }
-        setFocused(null);
-        return controller.mouseClicked(mouseX, mouseY, button);
+        boolean handled = super.mouseClicked(mouseX, mouseY, button);
+        // A button that rebuilt the menu is gone by now, but vanilla focuses it anyway.
+        if (!handled || !children().contains(getFocused())) setFocused(null);
+        return handled || controller.mouseClicked(mouseX, mouseY, button);
     }
     @Override
     public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {

@@ -304,6 +304,7 @@ public final class MatchPatchController {
             type = ActionType.CONFIRM_APPLY;
         }
         confirmApply = false;
+        closeWarned = false;
         try {
             pending = type;
             say(switch (type) {
@@ -526,6 +527,8 @@ public final class MatchPatchController {
                 view.sort = view.sort.next();
                 activeLists().get(0).scrollTo(0);
                 rebuildWidgets();
+                if (tab == Tab.ITEMS) itemList.reveal(selectedItem);
+                else recipeList.reveal(selectedRecipe);
             });
             selectAll = button("selectShown", "", left + searchWidth + 76, top - 1, 84, this::toggleAll);
         } else if (tab == Tab.WOOD && (payload.everyCompat().installed() || payload.almostUnified().installed())) {
@@ -1067,17 +1070,29 @@ public final class MatchPatchController {
         if (editingSlot != null || host.isTextBoxFocused()) return false;
         switch (tab) {
             case ITEMS -> {
-                if (selectedItem != null && itemList.rows().contains(selectedItem)) toggleItem(selectedItem);
+                if (selectedItem != null && itemList.rows().contains(selectedItem)) {
+                    itemList.reveal(selectedItem);
+                    toggleItem(selectedItem);
+                }
             }
             case RECIPES -> {
-                if (selectedRecipe != null) toggleRecipe(selectedRecipe);
+                if (selectedRecipe != null) {
+                    recipeList.reveal(selectedRecipe);
+                    toggleRecipe(selectedRecipe);
+                }
             }
             case CONFLICTS -> {
-                if (selectedConflict != null && conflictList.rows().contains(selectedConflict)) toggleConflict(selectedConflict);
+                if (selectedConflict != null && conflictList.rows().contains(selectedConflict)) {
+                    conflictList.reveal(selectedConflict);
+                    toggleConflict(selectedConflict);
+                }
             }
             case WOOD -> {
                 var row = selectedWoodSet();
-                if (row != null) toggleWood(row);
+                if (row != null) {
+                    woodList.reveal(row);
+                    toggleWood(row);
+                }
             }
             case DIAGNOSE -> diagnosticAction();
             case DRAFT -> {
@@ -1456,10 +1471,10 @@ public final class MatchPatchController {
         empty(itemList, "Every item is tagged.");
     }
 
-    /** Recipes with the tag itself as an input. A recipe that names one item of the tag is not among them. */
+    /** Enabled recipes with the tag itself as an input. A recipe that names one item of the tag is not among them. */
     private List<String> acceptingRecipes(String tag) {
         String selector = "#" + tag;
-        return grids.values().stream().filter(grid -> usesTag(grid, selector)).map(RecipeGridInfo::recipeId).toList();
+        return grids.values().stream().filter(grid -> !staged.isRemoved(grid.recipeId()) && usesTag(grid, selector)).map(RecipeGridInfo::recipeId).toList();
     }
 
     private boolean usesTag(RecipeGridInfo grid, String selector) {

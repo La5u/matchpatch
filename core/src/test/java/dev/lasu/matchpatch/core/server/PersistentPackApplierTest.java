@@ -179,6 +179,27 @@ class PersistentPackApplierTest {
     }
 
     @Test
+    void undoRefusesToTakeOverAnotherWorldsHistory() throws Exception {
+        Files.createDirectories(game.resolve("config/paxi/datapacks"));
+        var live = snapshot(false, FISH);
+        var a = new PersistentPackApplier(game, game.resolve(WORLD), live, pack -> live);
+        a.apply("datapack", "world", fishPlan(1));
+        a.apply("datapack", "world", fishPlan(2));
+        a.apply("datapack", "config/paxi/datapacks", fishPlan(3));
+        a.apply("datapack", "config/paxi/datapacks", fishPlan(1));
+        var b = new PersistentPackApplier(game, game.resolve("other/datapacks"), live, pack -> live);
+        b.undo();
+        assertEquals(fishPlan(3), b.state(live).plan());
+        assertTrue(assertThrows(IllegalArgumentException.class, b::undo).getMessage().contains("another world"));
+        assertEquals(fishPlan(3), b.state(live).plan());
+        a = new PersistentPackApplier(game, game.resolve(WORLD), live, pack -> live);
+        a.undo();
+        assertEquals(fishPlan(2), a.state(live).plan());
+        a.undo();
+        assertEquals(fishPlan(1), a.state(live).plan());
+    }
+
+    @Test
     void anUndoStepThatNoLongerFitsIsKeptUntilItFitsAgain() throws Exception {
         var live = new AtomicReference<>(snapshot(true, FISH));
         var applier = new PersistentPackApplier(game, game.resolve(WORLD), live.get(), pack -> live.get());
@@ -368,7 +389,9 @@ class PersistentPackApplierTest {
         assertTrue(second.apply("kubejs", plan).unchanged());
         assertTrue(Files.exists(global));
         assertFalse(Files.exists(old));
-        second.undo();
+        assertThrows(IllegalArgumentException.class, second::undo);
+        assertEquals(plan, second.state(live).plan());
+        second.reset();
         assertNull(second.state(live).plan());
         assertFalse(Files.exists(game.resolve("kubejs/server_scripts/matchpatch_generated.js")));
         assertFalse(Files.exists(worldA.resolve("matchpatch_generated")));
