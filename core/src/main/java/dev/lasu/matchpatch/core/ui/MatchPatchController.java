@@ -299,6 +299,9 @@ public final class MatchPatchController {
     private void say(String text, int color) {
         message = text == null ? "" : text;
         messageColor = color;
+        // Any newer message replaces the reset warning, so the next click must warn again.
+        resetArmed = false;
+        if (serverButtons.containsKey(ActionType.RESET)) label(serverButtons.get(ActionType.RESET), "Reset All");
     }
 
     private void send(ActionType type) {
@@ -340,7 +343,7 @@ public final class MatchPatchController {
         dirty = true;
         planDirty |= !plan.equals(staged.plan()) || !format.equals(staged.format());
         closeWarned = false;
-        resetArmed = false;
+        if (resetArmed) say("", GRAY);
         changed();
         updateButtons();
         host.playClickSound();
@@ -374,7 +377,6 @@ public final class MatchPatchController {
         planDirty = clean == null || !clean.samePlan(now);
         confirmApply = false;
         closeWarned = false;
-        resetArmed = false;
         say("", GRAY);
         changed();
         updateButtons();
@@ -450,7 +452,7 @@ public final class MatchPatchController {
         disableRecipe = null;
         revertRecipe = null;
         dropModClashes = null;
-        resetArmed = false;
+        if (resetArmed) say("", GRAY);
 
         int tabWidth = contentWidth / Tab.values().length;
         for (Tab value : Tab.values()) {
@@ -579,8 +581,9 @@ public final class MatchPatchController {
                         resetArmed = false;
                         send(ActionType.RESET);
                     } else {
+                        say("Erases all fixes and undo history.", GOLD);
                         resetArmed = true;
-                        say("Click Reset All again to erase all fixes and undo history.", GOLD);
+                        label(serverButtons.get(ActionType.RESET), "Confirm?");
                     }
                 }));
         if (payload.canUndoCompanionConfig()) {
@@ -616,7 +619,7 @@ public final class MatchPatchController {
             case DIAGNOSE -> List.of(diagnosticsList, evidenceList);
             case ITEMS -> List.of(itemList);
             case RECIPES -> editingSlot == null ? List.of(recipeList) : List.of(recipeList, pickerList);
-            case CONFLICTS -> selectedConflict instanceof GroupRow ? List.of(conflictList, groupList) : List.of(conflictList);
+            case CONFLICTS -> shownConflict() instanceof GroupRow ? List.of(conflictList, groupList) : List.of(conflictList);
             case WOOD -> List.of(woodList, entryList);
             case DRAFT -> reviewing ? List.of(reviewList) : List.of(stagedList);
         };
@@ -862,6 +865,8 @@ public final class MatchPatchController {
     private static final Pattern ID = Pattern.compile("#?[a-z0-9_.-]+:[a-z0-9_./-]+");
     private static final Pattern SLOT_CHANGE = Pattern.compile("(.+) / (Slots? [0-9, ]+|Input .+)");
     private static final int DETAIL_LINES = 18;
+    /** Only the x at the start of a staged row removes it. */
+    private static final int REMOVE_AREA = 14;
 
     /** Leaves out the namespaces that nearly every tag has. Tooltips and Ctrl+C keep the full ID. */
     private static String shortTag(String tag) {
@@ -908,7 +913,8 @@ public final class MatchPatchController {
                 String names = recipes.stream().map(this::recipeName).distinct().collect(Collectors.joining(", "));
                 var details = new ArrayList<String>();
                 if (!state) details.add(change.before() + " -> " + change.after());
-                details.addAll(labels.get(key));
+                if (recipes.size() == 1) details.addAll(labels.get(key));
+                else details.addAll(byMod(recipes));
                 rows.add(new ReviewRow(state ? null : change.before().split(" or ")[0],
                         state ? change.after() : readable(change.before(), null) + " -> " + readable(change.after(), null),
                         recipes.size() == 1 ? names : recipes.size() + " recipes: " + names, "", List.copyOf(details)));
@@ -925,6 +931,14 @@ public final class MatchPatchController {
                     change.before().equals(StagedChanges.NO_PATCH) ? "" : change.before() + " -> ", change.after(), List.copyOf(details)));
         }
         return rows;
+    }
+
+    /** One line per mod, so a long list of recipes does not repeat the mod's ID. */
+    private static List<String> byMod(Collection<String> recipes) {
+        var mods = new LinkedHashMap<String, List<String>>();
+        recipes.forEach(id -> mods.computeIfAbsent(id.substring(0, id.indexOf(':') + 1), k -> new ArrayList<>())
+                .add(id.substring(id.indexOf(':') + 1)));
+        return mods.entrySet().stream().map(mod -> mod.getKey() + " " + some(mod.getValue(), 16)).toList();
     }
 
     /** Names the mod once per heading. Only recipes that look the same get their ID. */
@@ -1070,7 +1084,7 @@ public final class MatchPatchController {
             String text = (all ? "Re-enable " : "Drop ") + dropRecipes.size() + " from " + modName(collision.self().mod());
             if (host.textWidth(text) + LABEL_PADDING > sideWidth) text = (all ? "Re-enable all " : "Drop all ") + dropRecipes.size();
             label(dropModClashes, text);
-            active(dropModClashes, pending == null);
+            active(dropModClashes, pending == null && shownConflict() != null);
         }
         if (resetSlot != null) {
             active(resetSlot, canEditInputs(grid) && staged.slotReplacement(grid.recipeId(), editingSlot) != null);
@@ -1314,7 +1328,7 @@ public final class MatchPatchController {
             case DRAFT -> {
                 if (reviewing) return true;
                 var entry = stagedList.rowAt(mouseX, mouseY);
-                if (entry != null) {
+                if (entry != null && mouseX < stagedList.x() + REMOVE_AREA) {
                     edit(entry.remove());
                 }
             }
@@ -1331,7 +1345,7 @@ public final class MatchPatchController {
             if (mouseX < left + CHECKBOX_AREA) toggleConflict(row);
             return;
         }
-        if (selectedConflict instanceof GroupRow group && unifiable(group.group())) {
+        if (shownConflict() instanceof GroupRow group && unifiable(group.group())) {
             var item = groupList.rowAt(mouseX, mouseY);
             if (item != null && !item.modId().equals(staged.preferredMod(group.group()))) {
                 edit(() -> {
@@ -1632,6 +1646,11 @@ public final class MatchPatchController {
     }
 
     /** One click for "keep mod A's version": disables every recipe of the selected mod that clashes with the other mod. */
+    /** The selected conflict, or null while the search hides it. */
+    private ConflictRow shownConflict() {
+        return conflictList.rows().contains(selectedConflict) ? selectedConflict : null;
+    }
+
     private void initConflictControls() {
         if (!(selectedConflict instanceof CollisionRow collision)) return;
         dropRecipes = modClashes(collision);
@@ -2066,7 +2085,7 @@ public final class MatchPatchController {
             }
         });
         empty(conflictList, "No recipe conflicts or duplicate items.");
-        if (selectedConflict instanceof CollisionRow collision) {
+        if (shownConflict() instanceof CollisionRow collision) {
             int y = renderRecipe(collision.recipe(), collision.self().result(), null, mouseX, mouseY);
             if (dropModClashes != null) {
                 y += 22;
@@ -2080,7 +2099,7 @@ public final class MatchPatchController {
             wrapped(collision.clash().findings().stream()
                     .filter(f -> f.recipeA().equals(collision.recipe()) || f.recipeB().equals(collision.recipe()))
                     .map(RecipeCollisionFinding::reason).distinct().collect(Collectors.joining("\n")), sideX, y, sideWidth, bottom, GRAY);
-        } else if (selectedConflict instanceof GroupRow group) {
+        } else if (shownConflict() instanceof GroupRow group) {
             renderGroup(group.group(), mouseX, mouseY);
         }
     }
@@ -2293,8 +2312,8 @@ public final class MatchPatchController {
     private void renderStaged(int mouseX, int mouseY) {
         text("Staged (" + stagedTotal + ")", left + 56, top, mainWidth() - 56, WHITE);
         stagedList.render(host, mouseX, mouseY, (entry, x, y, width, hovered) -> {
-            host.drawString("x", x + 4, y + 4, hovered ? RED : GRAY, true);
-            int textX = x + 14;
+            host.drawString("x", x + 4, y + 4, hovered && mouseX < x + REMOVE_AREA ? RED : GRAY, true);
+            int textX = x + REMOVE_AREA;
             if (entry.icon() != null) {
                 drawItem(cycle(List.of(entry.icon())), textX, y + 1);
                 textX += 19;

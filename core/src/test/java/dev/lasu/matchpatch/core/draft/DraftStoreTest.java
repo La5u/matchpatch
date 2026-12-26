@@ -65,6 +65,31 @@ class DraftStoreTest {
     }
 
     @Test
+    void exportNeverReplacesAnotherProject() throws Exception {
+        Path projects = dir.resolve("projects");
+        Path first = DraftStore.exportProject(projects, "pack", draft("kubejs"));
+        assertEquals(first, DraftStore.exportProject(projects, "pack", draft("kubejs")));
+        Path second = DraftStore.exportProject(projects, "pa ck", draft("datapack"));
+        assertEquals(projects.resolve("pack-2.matchpatch.json"), second);
+        assertEquals(draft("kubejs"), DraftStore.importProject(first));
+        assertEquals(draft("datapack"), DraftStore.importProject(second));
+        Files.writeString(first, "broken");
+        assertEquals(second, DraftStore.exportProject(projects, "pack", draft("datapack")));
+        assertEquals("broken", Files.readString(first));
+    }
+
+    @Test
+    void neverChangesADraftThroughALinkedStateFolder() throws Exception {
+        Path other = dir.resolve("other/.matchpatch");
+        DraftStore.saveDraft(other, draft("kubejs"));
+        Path linked = Files.createDirectories(dir.resolve("world")).resolve(".matchpatch");
+        Files.createSymbolicLink(linked, other);
+        assertThrows(IOException.class, () -> DraftStore.saveDraft(linked, draft("datapack")));
+        assertThrows(IOException.class, () -> DraftStore.clearDraft(linked));
+        assertEquals(Optional.of(draft("kubejs")), DraftStore.loadDraft(other));
+    }
+
+    @Test
     void listsOnlyProjectsThatCanBeImportedByName() throws Exception {
         Path projects = dir.resolve("projects");
         assertEquals(List.of(), DraftStore.listProjects(projects));

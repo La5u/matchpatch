@@ -4,6 +4,16 @@
 
 - Added a read-only, command-only **Fabric 26.2** alpha (`fabric-26.2`, `0.1.0-alpha.1`, Java 25, Fabric Loader `>=0.20.1`, Fabric API) with operator-only `/mp` / `/matchpatch` diagnostics (`status`/`scan`, `diagnose`, `trace`, `sources`, `matrix`, `conflicts`), automatic cache invalidation on successful datapack reload, and chat-length capping (no GUI workbench or disk/datapack writes yet).
 
+## 0.1.3
+
+- Fixed **Undo** refusing to go back past an Apply that removed every fix. It said the patch belonged to another world.
+- **Export** no longer replaces a project with the same name. It adds a number instead.
+- Draft and report files are no longer written through a linked `.matchpatch` folder, which could change another world.
+- **Reset All** now asks on the button itself, and any edit cancels it.
+- In Draft, only the x removes a row.
+- In Conflicts, **Drop** is off while the search hides the selected recipe.
+- Review tooltips list recipes by mod instead of repeating the mod ID on every line.
+
 ## 0.1.2
 
 - Lists show names instead of long IDs. The mod is named once per heading, and hovering a row still shows the full ID.

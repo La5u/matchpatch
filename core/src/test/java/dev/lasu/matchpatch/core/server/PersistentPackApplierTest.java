@@ -179,6 +179,35 @@ class PersistentPackApplierTest {
     }
 
     @Test
+    void undoGoesBackThroughAnApplyThatRemovedEveryFix() throws Exception {
+        for (boolean oldState : List.of(false, true)) {
+            String world = oldState ? "old/datapacks" : WORLD;
+            var live = snapshot(false, FISH);
+            var applier = new PersistentPackApplier(game, game.resolve(world), live, pack -> live);
+            for (int items : List.of(1, 0, 2, 3)) {
+                applier.apply("datapack", "world", items == 0 ? plan(List.of(), List.of(), List.of()) : fishPlan(items));
+            }
+            Path state = game.resolve(world).resolveSibling(".matchpatch/state.json");
+            if (oldState) {
+                String json = Files.readString(state);
+                String stripped = json.replaceAll(",\\s*\"world\": *\"[^\"]*matchpatch_generated\"", "");
+                assertNotEquals(json, stripped);
+                Files.writeString(state, stripped);
+            }
+            applier = new PersistentPackApplier(game, game.resolve(world), live, pack -> live);
+            applier.undo();
+            assertEquals(fishPlan(2), applier.state(live).plan());
+            applier.undo();
+            assertFalse(Files.exists(game.resolve(world).resolve("matchpatch_generated/" + TAG)));
+            applier.undo();
+            assertEquals(fishPlan(1), applier.state(live).plan());
+            applier.undo();
+            assertNull(applier.state(live).plan());
+            assertFalse(applier.state(live).canUndo());
+        }
+    }
+
+    @Test
     void undoRefusesToTakeOverAnotherWorldsHistory() throws Exception {
         Files.createDirectories(game.resolve("config/paxi/datapacks"));
         var live = snapshot(false, FISH);

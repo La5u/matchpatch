@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "matchpatch",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "name": "Match & Patch",
   "description": "Audits live modpack registries for cross-mod compatibility gaps and applies Datapack or KubeJS fixes from an in-game screen.",
   "authors": ["La5u"],

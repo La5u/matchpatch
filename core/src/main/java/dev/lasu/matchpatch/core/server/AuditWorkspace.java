@@ -238,6 +238,7 @@ public final class AuditWorkspace {
     }
 
     private String write(String file, String text) throws IOException {
+        DraftStore.requireOwnFolder(directory);
         DatapackExporter.writeToDirectory(directory, Map.of(file, text));
         return "Saved in this world's .matchpatch/" + file;
     }

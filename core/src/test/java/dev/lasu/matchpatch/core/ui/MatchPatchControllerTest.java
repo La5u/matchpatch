@@ -290,8 +290,9 @@ class MatchPatchControllerTest {
         openConflicts(clash("a", "b"), clash("b", "c"));
         assertEquals(2, host.text.stream().filter("Smelting, 2 different results"::equals).count());
         host.textBoxes.get("search").accept("c:egg");
-        assertTrue(host.buttons.get("conflict.dropmod").active);
+        assertFalse(host.buttons.get("conflict.dropmod").active, "acts on a row that the search hides");
         host.textBoxes.get("search").accept("");
+        assertTrue(host.buttons.get("conflict.dropmod").active);
         controller.mouseClicked(60, 78, 0);
         host.press("conflict.dropmod");
         host.press("action.apply");
@@ -535,6 +536,42 @@ class MatchPatchControllerTest {
         assertFalse(host.text.stream().anyMatch(line -> line.contains("not saved")));
     }
 
+    @Test
+    void resetAsksOnItsButtonAndAnyEditCancelsIt() {
+        host.press("tab.recipes");
+        host.press("selectShown");
+        host.press("action.apply");
+        controller.onActionResponse(new ActionResponse(true, "", false, answer(host.request.plan(), null)));
+        host.press("tab.draft");
+        host.press("action.reset");
+        assertEquals("Confirm?", host.buttons.get("action.reset").label);
+        host.press("format");
+        controller.keyPressed('Z', 2, "z");
+        assertEquals("Reset All", host.buttons.get("action.reset").label);
+        host.press("action.reset");
+        assertNotEquals(ActionType.RESET, host.request.type());
+        host.press("tab.items");
+        host.press("tab.draft");
+        assertEquals("Reset All", host.buttons.get("action.reset").label);
+        host.press("action.reset");
+        host.press("action.reset");
+        assertEquals(ActionType.RESET, host.request.type());
+    }
+
+    @Test
+    void onlyTheCrossRemovesAStagedRow() {
+        host.press("tab.recipes");
+        host.press("selectShown");
+        int staged = controller.stagedCount();
+        assertTrue(staged > 0);
+        host.press("tab.draft");
+        int y = 35 + 21 + 5;
+        controller.mouseClicked(60, y, 0);
+        assertEquals(staged, controller.stagedCount());
+        controller.mouseClicked(16, y, 0);
+        assertEquals(staged - 1, controller.stagedCount());
+    }
+
     private static HardcodedRecipeFinding finding(String recipe, String item, double score, boolean fixable) {
         return finding(recipe, item, score, fixable, recipe);
     }
@@ -686,9 +723,7 @@ class MatchPatchControllerTest {
         controller.render(70, 60);
         assertEquals(1, host.text.stream().filter(line -> line.contains(" -> ")).count(), host.text.toString());
         assertTrue(host.text.stream().anyMatch(line -> line.startsWith("3 recipes: Red Chair, Blue Chair")), host.text.toString());
-        for (String id : List.of("macaw:red_chair", "macaw:blue_chair", "macaw:green_chair")) {
-            assertTrue(host.tooltip.stream().anyMatch(line -> line.startsWith(id)), host.tooltip.toString());
-        }
+        assertTrue(String.join(" ", host.tooltip).contains("macaw: red_chair, blue_chair, green_chair"), host.tooltip.toString());
     }
 
     @Test

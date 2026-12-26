@@ -6,6 +6,7 @@ import dev.lasu.matchpatch.core.export.DatapackExporter;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +21,7 @@ public final class DraftStore {
     private DraftStore() {}
 
     public static void saveDraft(Path stateDir, DraftState draft) throws IOException {
+        requireOwnFolder(stateDir);
         write(stateDir, DRAFT_FILE, draft);
     }
 
@@ -29,13 +31,40 @@ public final class DraftStore {
     }
 
     public static void clearDraft(Path stateDir) throws IOException {
+        requireOwnFolder(stateDir);
         Files.deleteIfExists(stateDir.resolve(DRAFT_FILE));
     }
 
-    public static Path exportProject(Path projectsDir, String name, DraftState draft) throws IOException {
-        String fileName = sanitizeName(name) + PROJECT_SUFFIX;
-        write(projectsDir, fileName, draft);
-        return projectsDir.resolve(fileName);
+    /** A linked state folder can belong to another world, whose files would be replaced. */
+    public static void requireOwnFolder(Path stateDir) throws IOException {
+        if (!Files.exists(stateDir, LinkOption.NOFOLLOW_LINKS)) return;
+        Path own = stateDir.toAbsolutePath().getParent().toRealPath().resolve(stateDir.getFileName());
+        if (!stateDir.toRealPath().equals(own)) {
+            throw new IOException("This world's " + stateDir.getFileName() + " folder is a link. Replace it with a real folder.");
+        }
+    }
+
+    /** Never replaces another project: a taken name gets a number, unless that file already holds the same edits. */
+    public static synchronized Path exportProject(Path projectsDir, String name, DraftState draft) throws IOException {
+        Objects.requireNonNull(draft, "draft");
+        String base = sanitizeName(name);
+        Path file = projectsDir.resolve(base + PROJECT_SUFFIX);
+        for (int i = 2; Files.exists(file, LinkOption.NOFOLLOW_LINKS); i++) {
+            if (sameEdits(file, draft)) return file;
+            file = projectsDir.resolve(base + "-" + i + PROJECT_SUFFIX);
+        }
+        write(projectsDir, file.getFileName().toString(), draft);
+        return file;
+    }
+
+    private static boolean sameEdits(Path file, DraftState draft) {
+        try {
+            DraftState old = read(file);
+            return new DraftState(old.plan(), old.everyCompatEdits(), old.almostUnifiedEdits(), old.format(),
+                    draft.savedAtEpochMs(), draft.base()).equals(draft);
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     /** Reads the given path as is. Resolve names received from a client through {@link #sanitizeName} first. */
