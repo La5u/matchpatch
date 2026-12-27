@@ -17,13 +17,15 @@ import java.util.TreeSet;
 
 /** Index live evidence once per screen payload. No issue here authorizes changing a recipe. */
 final class DiagnosticIndex {
-    enum Kind { RECIPE, TAG, ITEM, PACK, LOG }
+    enum Kind { RECIPE, TAG, ITEM, PACK, LOG, FLUID }
     record Row(Kind kind, String id, String hint) {}
     private final OpenUiPayload payload;
     private final UiHost host;
     private final Map<String, RecipeGridInfo> recipes = new LinkedHashMap<>();
     private final Map<String, List<String>> uses = new HashMap<>();
     private final Map<String, List<String>> makers = new HashMap<>();
+    private final Map<String, Set<String>> fluidUses = new HashMap<>();
+    private final Map<String, Set<String>> fluidMakers = new HashMap<>();
     private final Map<String, BrokenTagFinding> findings = new HashMap<>();
     private final Map<String, List<String>> collisions = new HashMap<>();
     private final Set<String> tags = new TreeSet<>();
@@ -49,13 +51,28 @@ final class DiagnosticIndex {
         });
         Set<String> removed = payload.applyState().plan() == null ? Set.of()
                 : new HashSet<>(payload.applyState().plan().recipeRemovals());
+        var catalog = evidence.fluids();
+        var fluids = new TreeSet<>(catalog.buckets().keySet());
+        fluids.remove("minecraft:empty");
+        catalog.tags().keySet().forEach(tag -> fluids.add("#" + tag));
         for (var original : payload.recipeGrids()) {
             String id = original.recipeId();
             if (removed.contains(id)) continue;
             var grid = evidence.liveEdits().getOrDefault(id, original);
             recipes.put(id, grid);
             String output = grid.outputItemId();
-            if (output != null) makers.computeIfAbsent(output, k -> new ArrayList<>()).add(id);
+            if (output != null && !output.equals("minecraft:air")) makers.computeIfAbsent(output, k -> new ArrayList<>()).add(id);
+            for (var fluid : grid.fluids()) {
+                String selector = fluid.selector();
+                fluids.add(selector);
+                var index = fluid.output() ? fluidMakers : fluidUses;
+                index.computeIfAbsent(selector, k -> new TreeSet<>()).add(id);
+                if (!fluid.output() && selector.startsWith("#")) {
+                    for (String member : catalog.tags().getOrDefault(selector.substring(1), List.of())) {
+                        fluidUses.computeIfAbsent(member, k -> new TreeSet<>()).add(id);
+                    }
+                }
+            }
             var seen = new HashSet<String>();
             for (var slot : grid.slots3x3()) for (String value : slot) {
                 if (value.startsWith("#")) tags.add(value.substring(1));
@@ -81,6 +98,12 @@ final class DiagnosticIndex {
             int count = makers.getOrDefault(id, List.of()).size();
             rows.add(new Row(Kind.ITEM, id, count == 0 ? "No recipe makes it" : "Made by " + recipes(count)));
         }
+        for (String selector : fluids) {
+            int count = fluidUses.getOrDefault(selector, Set.of()).size();
+            String hint = catalog.available() && !catalog.contains(selector) ? "No registered match"
+                    : (selector.startsWith("#") ? "Tag · " : "") + "Used by " + recipes(count);
+            rows.add(new Row(Kind.FLUID, selector, hint));
+        }
     }
 
     private static String recipes(int count) {
@@ -96,9 +119,10 @@ final class DiagnosticIndex {
         return words.isEmpty() ? words : Character.toUpperCase(words.charAt(0)) + words.substring(1);
     }
 
-    private static String recipeHint(String id, RecipeGridInfo grid) {
+    private String recipeHint(String id, RecipeGridInfo grid) {
         String count = grid.outputCount() > 1 ? grid.outputCount() + "x " : "";
-        if (grid.outputItemId() == null) return "Dynamic output";
+        if (grid.primaryFluid() != null) return grid.primaryFluid().describe(payload.report().loader(), grid.recipeType());
+        if (grid.outputItemId() == null || grid.outputItemId().equals("minecraft:air")) return "Dynamic output";
         if (makesItsName(id, grid)) {
             String type = grid.recipeType();
             int colon = type.indexOf(':');
@@ -121,10 +145,23 @@ final class DiagnosticIndex {
         for (Row row : rows) {
             if (filter != null && row.kind() != filter) continue;
             if (q.isEmpty() || row.id().toLowerCase(Locale.ROOT).contains(q)
-                    || row.hint().toLowerCase(Locale.ROOT).contains(q)) matches.add(row);
+                    || row.hint().toLowerCase(Locale.ROOT).contains(q)
+                    || row.kind() == Kind.RECIPE && matchesFluid(recipes.get(row.id()), q)) matches.add(row);
         }
         if (!q.isEmpty()) matches.sort(Comparator.comparingInt(r -> r.id().equals(q) || r.id().equals("#" + q) ? 0 : 1));
         return matches;
+    }
+
+    private static boolean matchesFluid(RecipeGridInfo grid, String query) {
+        for (var stack : grid.fluids()) {
+            if (stack.selector().contains(query) || query.equals("fluid")) return true;
+        }
+        return false;
+    }
+
+    boolean hasFluidRecipes(Row row) {
+        return row != null && row.kind() == Kind.FLUID
+                && (fluidUses.containsKey(row.id()) || fluidMakers.containsKey(row.id()));
     }
 
     BrokenTagFinding bridge(Row row) {
@@ -152,10 +189,20 @@ final class DiagnosticIndex {
                 }
                 boolean sameName = makesItsName(id, grid);
                 if (!sameName || row.kind() == Kind.PACK) lines.add(grid.recipeType());
-                lines.add(grid.outputItemId() == null ? "Dynamic or unknown result" : "Makes " + grid.outputCount() + " x "
-                        + (sameName ? host.itemDisplayName(grid.outputItemId()) : grid.outputItemId()));
+                if (grid.primaryFluid() == null) {
+                    lines.add(grid.outputItemId() == null || grid.outputItemId().equals("minecraft:air")
+                            ? "Dynamic or unknown result" : "Makes " + grid.outputCount() + " x "
+                            + (sameName ? host.itemDisplayName(grid.outputItemId()) : grid.outputItemId()));
+                }
                 for (String other : collisions.getOrDefault(id, List.of())) lines.add("Overlaps " + other);
                 int inputs = 0;
+                for (var fluid : grid.fluids()) {
+                    if (!fluid.output()) inputs++;
+                    lines.add((fluid.output() ? "Fluid output " : "Fluid input ")
+                            + fluid.describe(payload.report().loader(), grid.recipeType()));
+                    var catalog = payload.diagnostics().fluids();
+                    if (catalog.available() && !catalog.contains(fluid.selector())) lines.add("No registered fluid matches.");
+                }
                 for (int i = 0; i < grid.slots3x3().size(); i++) {
                     var slot = grid.slots3x3().get(i);
                     if (slot.isEmpty()) continue;
@@ -203,6 +250,18 @@ final class DiagnosticIndex {
                 if (!makers.containsKey(id)) lines.add("No fixed recipe output. Check loot, mining, trades and machines.");
                 for (String producer : makers.getOrDefault(id, List.of())) lines.add("Made by " + producer);
                 for (String consumer : uses.getOrDefault(id, List.of())) lines.add("Direct input of " + consumer);
+            }
+            case FLUID -> {
+                var catalog = payload.diagnostics().fluids();
+                if (!catalog.available()) lines.add("Fluid registry unavailable in this scan.");
+                else if (!catalog.contains(id)) lines.add("No registered fluid matches.");
+                else if (id.startsWith("#")) {
+                    var members = catalog.tags().get(id.substring(1));
+                    lines.add(members.size() + (members.size() == 1 ? " fluid" : " fluids"));
+                    lines.addAll(members);
+                }
+                for (String producer : fluidMakers.getOrDefault(id, Set.of())) lines.add("Made by " + producer);
+                for (String consumer : fluidUses.getOrDefault(id, Set.of())) lines.add("Used by " + consumer);
             }
             case LOG -> {
                 // Log lines are often longer than their row.

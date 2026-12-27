@@ -58,7 +58,7 @@ public final class Replay {
                     if (tab.equals("diagnose")) {
                         var search = host.textBoxes.get("search");
                         search.accept("minecraft:oak_planks");
-                        for (int kind = 0; kind < 6; kind++) {
+                        for (int kind = 0; kind < 7; kind++) {
                             ui.render(55, 60);
                             host.checkLayout(width + " diagnose category " + kind);
                             if (!host.press("diagnose.kind")) throw new AssertionError("Missing filter");

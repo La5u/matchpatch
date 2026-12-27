@@ -11,6 +11,9 @@ import dev.lasu.matchpatch.core.config.AlmostUnifiedState;
 import dev.lasu.matchpatch.core.config.EveryCompatState;
 import dev.lasu.matchpatch.core.draft.DraftState;
 import dev.lasu.matchpatch.core.export.PatchPlan;
+import dev.lasu.matchpatch.core.model.FluidCatalog;
+import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.net.UiSyncPayload;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionRequest;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionResponse;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionType;
@@ -607,6 +610,8 @@ class MatchPatchControllerTest {
         assertEquals(0, controller.stagedCount());
         assertEquals("test:a", controller.selectedRecipeId());
         controller.mouseClicked(x, header + row, 0);
+        assertEquals(0, controller.stagedCount(), "the guide left of a checkbox must not toggle the row");
+        controller.mouseClicked(x + 12, header + row, 0);
         host.text.clear();
         controller.render(0, 0);
         assertTrue(host.text.contains("3 recipes, 1 selected"));
@@ -629,7 +634,7 @@ class MatchPatchControllerTest {
     void shiftClickCopiesTheFirstRowsStateToTheRangeInOneUndoStep() {
         open(List.of(finding("test:a", OAK, 1, true), finding("test:locked", OAK, 1, false),
                 finding("test:b", OAK, 1, true), finding("test:c", OAK, 1, true)));
-        int x = 12, first = 55 + 22;
+        int x = 24, first = 55 + 22;
         host.shift = true;
         controller.mouseClicked(x, first, 0);
         assertEquals(1, controller.stagedCount());
@@ -646,6 +651,30 @@ class MatchPatchControllerTest {
         host.shift = true;
         controller.mouseClicked(x, first, 0);
         assertEquals(0, controller.stagedCount());
+    }
+
+    @Test
+    void headingNamesTheChangeAndIndentsTheRecipesWithTheirCheckboxes() {
+        host.names.put(OAK, "Oak Planks");
+        open(java.util.stream.IntStream.range(0, 16).mapToObj(i -> finding("test:chair_" + i, OAK, 1, true)).toList());
+        controller.init(680, 380);
+        host.textBoxes.get("search").accept("oak planks");
+        host.text.clear();
+        host.icons.clear();
+        controller.render(100, 54);
+        assertTrue(host.text.contains("Oak Planks -> any planks (16 recipes)"), host.text.toString());
+        assertTrue(host.tooltip.contains("minecraft:oak_planks -> #minecraft:planks"));
+        assertEquals(OAK, host.icons.get("27,52"));
+        assertEquals("test:chair_0", host.icons.get("39,74"));
+        controller.mouseClicked(14, 55, 0);
+        assertEquals(16, controller.stagedCount());
+        undoEdit();
+        assertEquals(0, controller.stagedCount());
+        controller.init(350, 240);
+        host.text.clear();
+        controller.render(15, 55);
+        assertTrue(host.text.contains("16 recipes"), host.text.toString());
+        assertTrue(String.join(" ", host.tooltip).contains("any planks (16 recipes)"));
     }
 
     @Test
@@ -1129,6 +1158,156 @@ class MatchPatchControllerTest {
     }
 
     @Test
+    void picksFluidTagsAndOutputsWithoutUsingItemIdsOrLosingTheFirstChange() {
+        openMachine("fabric", "create:mixing", "minecraft:air", """
+                {"type":"create:mixing","ingredients":[{"fluid":"minecraft:water","amount":27000,"nbt":{}},
+                 {"tag":"minecraft:planks"}],"results":[{"fluid":"pack:tea","amount":54000}]}
+                """);
+        host.textBoxes.get("search").accept("minecraft:water");
+        assertEquals("pack:drink", controller.selectedRecipeId());
+        controller.render(SLOT_X, SLOT_Y);
+        assertTrue(host.text.contains("Tea"));
+        assertTrue(host.text.contains("54000 droplets"));
+        assertFalse(host.text.contains("x0"));
+        assertTrue(host.tooltip.contains("Fluid input · 27000 droplets"));
+        assertTrue(host.tooltip.contains("minecraft:water"));
+        assertEquals("minecraft:water_bucket", host.icons.get("283,76"));
+        assertFalse(host.buttons.get("output.plus").active);
+        controller.mouseClicked(SLOT_X, SLOT_Y, 0);
+        host.assertButtonLabelsFit();
+        assertFalse(host.buttons.get("fluid.stage").active);
+        assertFalse(host.buttons.get("action.save_draft").active);
+        host.textBoxes.get("slot.search").accept("#");
+        host.text.clear();
+        controller.render(270, 132);
+        assertTrue(host.text.contains("#c:water"));
+        assertFalse(host.text.contains("#c:empty"));
+        assertFalse(host.text.contains("#minecraft:planks"));
+        controller.mouseClicked(270, 132, 0);
+        for (String invalid : List.of("0", "", "-1", "12.5", "99999999999", "abc")) {
+            host.textBoxes.get("fluid.amount").accept(invalid);
+            assertFalse(host.buttons.get("fluid.stage").active);
+            assertTrue(controller.keyPressed(257, 0, null));
+            assertEquals(0, controller.stagedCount());
+        }
+        host.textBoxes.get("fluid.amount").accept("81000");
+        host.press("fluid.stage");
+        assertEquals(1, controller.stagedCount());
+        controller.mouseClicked(362, 100, 0);
+        host.textBoxes.get("slot.search").accept("#");
+        host.text.clear();
+        controller.render(270, 132);
+        assertTrue(host.text.contains("No matching fluids."));
+        host.textBoxes.get("slot.search").accept("lava");
+        controller.mouseClicked(270, 132, 0);
+        host.textBoxes.get("fluid.amount").accept("9000");
+        assertTrue(controller.keyPressed(257, 0, null));
+        assertEquals(2, controller.stagedCount());
+        controller.render(362, 100);
+        assertTrue(host.tooltip.contains("Fluid output · 9000 droplets"));
+        assertTrue(host.tooltip.contains("minecraft:lava"));
+        controller.mouseClicked(300, 164, 0);
+        host.press("slot.reset");
+        assertEquals(1, controller.stagedCount());
+        undoEdit();
+        assertEquals(2, controller.stagedCount());
+        host.press("tab.draft");
+        host.press("draft.review");
+        host.text.clear();
+        controller.render(60, 55);
+        assertTrue(host.text.contains("1 recipe"));
+        assertTrue(host.text.stream().anyMatch(line -> line.contains("Fluid input")), host.text.toString());
+        host.press("action.save_draft");
+        var changes = host.request.plan().recipeRewrites();
+        assertEquals(new PatchPlan.FluidEdit(0, false, "minecraft:water", 27000, "#c:water", 81000),
+                changes.get(0).fluid());
+        assertEquals(new PatchPlan.FluidEdit(0, true, "pack:tea", 54000, "minecraft:lava", 9000),
+                changes.get(1).fluid());
+    }
+
+    @Test
+    void diagnoseKeepsFluidTagMembersSeparateFromItemsAndOpensMatchingRecipes() {
+        openMachine("forge", "create:mixing", "minecraft:air", """
+                {"type":"create:mixing","ingredients":[{"amount":250,"fluidTag":"c:water"},
+                 {"amount":50,"fluidTag":"c:empty"}],"results":[{"fluid":"pack:tea","amount":300}]}
+                """);
+        host.press("tab.diagnose");
+        host.textBoxes.get("search").accept("pack:drink");
+        host.text.clear();
+        controller.render(55, 55);
+        assertTrue(String.join(" ", host.text).contains("Fluid output pack:tea · 300 mB"));
+        assertFalse(String.join(" ", host.text).contains("minecraft:air"));
+        assertTrue(String.join(" ", host.text).contains("No registered fluid"));
+        for (int i = 0; i < DiagnosticIndex.Kind.values().length; i++) host.press("diagnose.kind");
+        host.textBoxes.get("search").accept("minecraft:water");
+        host.text.clear();
+        controller.render(55, 55);
+        assertTrue(host.text.contains("Used by pack:drink"));
+        host.press("diagnose.action");
+        assertEquals("pack:drink", controller.selectedRecipeId());
+        assertEquals(0, controller.stagedCount());
+    }
+
+    @Test
+    void fluidByproductCanChangeIndependentlyOfItemOutputAndUndo() {
+        openMachine("forge", "create:emptying", "minecraft:glass_bottle", """
+                {"type":"create:emptying","ingredients":[{"item":"pack:drink"}],
+                 "results":[{"item":"minecraft:glass_bottle"},{"fluid":"pack:tea","amount":250}]}
+                """);
+        host.textBoxes.get("search").accept("create:emptying");
+        controller.mouseClicked(310, 165, 0);
+        host.textBoxes.get("fluid.amount").accept("350");
+        controller.keyPressed(256);
+        assertEquals(0, controller.stagedCount());
+        controller.mouseClicked(310, 165, 0);
+        host.textBoxes.get("fluid.amount").accept("350");
+        host.press("fluid.stage");
+        host.press("output.plus");
+        assertEquals(2, controller.stagedCount());
+        host.press("output.minus");
+        assertEquals(1, controller.stagedCount());
+        host.press("action.apply");
+        var changes = host.request.plan().recipeRewrites();
+        assertEquals(new PatchPlan.FluidEdit(1, true, "pack:tea", 250, "pack:tea", 350), changes.get(0).fluid());
+    }
+
+    @Test
+    void readOnlyPotionAndEmptySlotsCannotBeReplacedWithAnItem() {
+        openMachine("forge", "create:filling", "pack:drink", """
+                {"type":"create:filling","ingredients":[{"item":"pack:vial"},
+                 {"amount":25,"fluid":"pack:tea","nbt":{"Potion":"pack:night"}}],"results":[{"item":"pack:drink"}]}
+                """);
+        host.textBoxes.get("search").accept("fluid");
+        controller.render(SLOT_X + 18, SLOT_Y);
+        assertTrue(host.tooltip.contains("Read only"));
+        assertTrue(host.tooltip.contains("Fluid input · 25 mB"));
+        controller.mouseClicked(SLOT_X + 18, SLOT_Y, 0);
+        controller.mouseClicked(SLOT_X + 36, SLOT_Y, 0);
+        controller.mouseClicked(300, 165, 0);
+        assertFalse(host.textBoxes.containsKey("slot.search"));
+        controller.mouseClicked(SLOT_X, SLOT_Y, 0);
+        assertTrue(host.textBoxes.containsKey("slot.search"));
+        assertFalse(host.textBoxes.containsKey("fluid.amount"));
+    }
+
+    private void openMachine(String loader, String type, String result, String raw) {
+        var old = payload.report();
+        var report = new AuditReport(old.mcVersion(), loader, old.tagNamespace(), old.summary(), List.of(),
+                List.of(), List.of(), old.woodMatrix(), List.of(), List.of(), List.of());
+        var fluids = new FluidCatalog(Map.of("minecraft:water", "minecraft:water_bucket",
+                "minecraft:lava", "minecraft:lava_bucket", "pack:tea", "minecraft:air"),
+                Map.of("c:water", List.of("minecraft:water"), "c:empty", List.of()));
+        var diagnostics = new UiSyncPayload.Diagnostics(Map.of(), Map.of(), Map.of(), List.of(), List.of(), Map.of(), fluids);
+        var grid = UiSyncPayload.recipeGrid(new RecipeInfo("pack:drink", "pack", type, result,
+                result.equals("minecraft:air") ? 0 : 1, List.of(), raw));
+        controller = new MatchPatchController(host, new OpenUiPayload(report, payload.applyState(), null,
+                payload.everyCompat(), payload.almostUnified(), true, "World", "datapack", List.of(grid), false, diagnostics));
+        controller.init(432, 270);
+        host.press("tab.recipes");
+        host.text.clear();
+    }
+
+    @Test
     void pickerStagesOneSlotAndTheStepperStagesOutputOnly() {
         host.press("tab.recipes");
         controller.render(SLOT_X, SLOT_Y);
@@ -1242,6 +1421,7 @@ class MatchPatchControllerTest {
         final Map<String, Button> buttons = new HashMap<>();
         final Map<String, Consumer<String>> textBoxes = new HashMap<>();
         final Map<String, String> icons = new HashMap<>();
+        final Map<String, String> names = new HashMap<>(Map.of(MODDED, "Fir Planks"));
         final List<String> text = new ArrayList<>();
         final List<String> fills = new ArrayList<>();
         List<String> tooltip = List.of();
@@ -1279,7 +1459,7 @@ class MatchPatchControllerTest {
         @Override public void enableScissor(int x1, int y1, int x2, int y2) { scissorDepth++; }
         @Override public void disableScissor() { scissorDepth--; }
         @Override public void playClickSound() {}
-        @Override public String itemDisplayName(String itemId) { return MODDED.equals(itemId) ? "Fir Planks" : itemId; }
+        @Override public String itemDisplayName(String itemId) { return names.getOrDefault(itemId, itemId); }
         @Override public List<String> tagItemIds(String tagId) { registryLookups++; return TAG.equals(tagId) ? List.of(OAK) : List.of(); }
         @Override public List<String> allItemIds() { registryLookups++; return List.of(OAK, MODDED, RECIPE); }
         @Override public List<String> allTagIds() { registryLookups++; return List.of(TAG); }

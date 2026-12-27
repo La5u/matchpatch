@@ -6,6 +6,7 @@ import dev.lasu.matchpatch.core.analyze.HardcodedRecipeFinding;
 import dev.lasu.matchpatch.core.analyze.RecipeCollisionFinding;
 import dev.lasu.matchpatch.core.analyze.WoodMatrix;
 import dev.lasu.matchpatch.core.config.AlmostUnifiedConfig;
+import dev.lasu.matchpatch.core.model.RecipeFluids;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionResponse;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionType;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.OpenUiPayload;
@@ -42,6 +43,8 @@ public final class MatchPatchController {
     private static final int ROW = 22;
     private static final int LINE = 10;
     private static final int CHECKBOX_AREA = 15;
+    private static final int GROUP_INDENT = 12;
+    private static final int FLUID_ROW = 14;
     private static final int RECIPE_WIDTH = 126;
     private static final int RECIPE_HEIGHT = 64;
     /** Vanilla scrolls a label that comes within 2px of either edge, so keep 4px free on both sides. */
@@ -136,6 +139,7 @@ public final class MatchPatchController {
     private final ScrollList<TagRow> itemList = new ScrollList<>(ROW);
     private final ScrollList<RecipeListRow> recipeList = new ScrollList<>(ROW);
     private final ScrollList<PickerRow> pickerList = new ScrollList<>(ROW);
+    private final ScrollList<RecipeFluids.Stack> fluidList = new ScrollList<>(FLUID_ROW);
     private final ScrollList<ConflictRow> conflictList = new ScrollList<>(ROW);
     private final ScrollList<DuplicateGroup.Item> groupList = new ScrollList<>(ROW);
     private final ScrollList<WoodMatrix.WoodSet> woodList = new ScrollList<>(18);
@@ -163,6 +167,9 @@ public final class MatchPatchController {
     private final Map<RecipeRow, String> recipeNotes = new HashMap<>();
     private List<Clash> clashes;
     private Integer editingSlot;
+    private RecipeFluids.Stack editingFluid;
+    private String fluidTarget;
+    private String fluidAmount;
     private String pickerQuery = "";
     private ConflictRow selectedConflict;
     private String selectedWood;
@@ -203,6 +210,7 @@ public final class MatchPatchController {
     private Widget decrement;
     private Widget increment;
     private Widget resetSlot;
+    private Widget stageFluid;
     private Widget disableRecipe;
     private Widget revertRecipe;
     private Widget dropModClashes;
@@ -244,6 +252,7 @@ public final class MatchPatchController {
         next.recipeGrids().forEach(grid -> grids.put(grid.recipeId(), grid));
         selectedRecipe = null;
         editingSlot = null;
+        editingFluid = null;
         pickerCatalog = null;
         displayNames.clear();
         clashes = null;
@@ -449,6 +458,7 @@ public final class MatchPatchController {
         decrement = null;
         increment = null;
         resetSlot = null;
+        stageFluid = null;
         disableRecipe = null;
         revertRecipe = null;
         dropModClashes = null;
@@ -459,13 +469,14 @@ public final class MatchPatchController {
             tabButtons.put(value, button("tab." + value.name().toLowerCase(Locale.ROOT), "", left + value.ordinal() * tabWidth, panelY + 5, tabWidth - 2, () -> {
                 if (tab == value) return;
                 editingSlot = null;
+                editingFluid = null;
                 tab = value;
                 rebuildWidgets();
             }));
         }
         if (tab == Tab.DRAFT) {
             initDraft();
-        } else if (editingSlot == null) {
+        } else if (!pickerOpen()) {
             initSearch();
         }
         if (tab == Tab.DIAGNOSE) {
@@ -522,7 +533,8 @@ public final class MatchPatchController {
     private void initSearch() {
         searchWidth = tab == Tab.DIAGNOSE ? mainWidth() - 68 : tab == Tab.WOOD ? mainWidth()
                 : Math.min(220, contentWidth - (sortable() ? 162 : 90));
-        host.addTextBox("search", left + 1, top + 1, searchWidth - 2, 14, "Search...",
+        String hint = tab == Tab.RECIPES ? "Find recipes, items or fluids" : "Search...";
+        host.addTextBox("search", left + 1, top + 1, searchWidth - 2, 14, fit(hint, searchWidth - 10),
                 searches.getOrDefault(tab, ""), text -> {
                     searches.put(tab, text);
                     activeLists().get(0).scrollTo(0);
@@ -603,7 +615,8 @@ public final class MatchPatchController {
         evidenceList.bounds(sideX, listTop, sideWidth, listHeight);
         itemList.bounds(left, listTop, contentWidth, listHeight);
         recipeList.bounds(left, listTop, mainWidth, listHeight);
-        pickerList.bounds(sideX, listTop + 59, sideWidth, listHeight - 59);
+        int pickerOffset = editingFluid == null ? 59 : 79;
+        pickerList.bounds(sideX, listTop + pickerOffset, sideWidth, listHeight - pickerOffset);
         conflictList.bounds(left, listTop, mainWidth, listHeight);
         groupList.bounds(sideX, listTop + 34, sideWidth, listHeight - 34);
         woodList.bounds(left, listTop, mainWidth, listHeight);
@@ -618,7 +631,7 @@ public final class MatchPatchController {
         return switch (tab) {
             case DIAGNOSE -> List.of(diagnosticsList, evidenceList);
             case ITEMS -> List.of(itemList);
-            case RECIPES -> editingSlot == null ? List.of(recipeList) : List.of(recipeList, pickerList);
+            case RECIPES -> pickerOpen() ? List.of(recipeList, pickerList) : List.of(recipeList, fluidList);
             case CONFLICTS -> shownConflict() instanceof GroupRow ? List.of(conflictList, groupList) : List.of(conflictList);
             case WOOD -> List.of(woodList, entryList);
             case DRAFT -> reviewing ? List.of(reviewList) : List.of(stagedList);
@@ -657,15 +670,17 @@ public final class MatchPatchController {
                 for (var finding : report.hardcodedRecipes()) {
                     findings.add(finding.recipeId());
                     if (matches(finding.recipeId(), finding.hardcodedItem(), finding.suggestedTag(),
-                            itemName(finding.resultItem()), itemName(finding.hardcodedItem()))) {
+                            itemName(finding.resultItem()), itemName(finding.hardcodedItem()))
+                            || matchesMachine(grids.get(finding.recipeId()))) {
                         rows.add(new RecipeRow(finding.recipeId(), finding.resultItem(), finding));
                     }
                 }
                 grids.values().stream().filter(grid -> !findings.contains(grid.recipeId()))
                         .filter(grid -> matches(grid.recipeId(), grid.outputItemId(), itemName(grid.outputItemId()))
+                                || matchesMachine(grid)
                                 || grid.slots3x3().stream().flatMap(List::stream).anyMatch(this::matches))
                         .forEach(grid -> rows.add(new RecipeRow(grid.recipeId(), grid.outputItemId(), null)));
-                sort(rows, row -> itemName(row.result()), RecipeRow::id);
+                sort(rows, this::recipeTitle, RecipeRow::id);
                 // Typing a recipe or item id should put that exact recipe first, ahead of recipes that merely use it.
                 String query = searches.getOrDefault(tab, "").strip().toLowerCase(Locale.ROOT);
                 if (!query.isEmpty()) {
@@ -794,7 +809,7 @@ public final class MatchPatchController {
         if (bridge != null) {
             var values = List.of(bridge.suggestedBridgeTag());
             edit(() -> staged.setTag(bridge.tag(), values, !staged.hasTag(bridge.tag(), values)));
-        } else if (canOpenRecipe()) {
+        } else if (canOpenRecipe() || diagnostics.hasFluidRecipes(inspected)) {
             searches.put(Tab.RECIPES, inspected.id());
             tab = Tab.RECIPES;
             selectedRecipe = null;
@@ -875,8 +890,31 @@ public final class MatchPatchController {
 
     private String recipeName(String id) {
         var grid = grids.get(id);
+        if (grid != null && grid.primaryFluid() != null) return fluidName(grid.primaryFluid().selector());
         String result = grid == null ? null : itemIcon(grid.outputItemId());
         return result == null ? titleCase(WoodOrigins.path(id)) : itemName(result);
+    }
+
+    private String recipeTitle(RecipeRow row) {
+        return grids.containsKey(row.id()) ? recipeName(row.id()) : itemName(row.result());
+    }
+
+    private static String fluidName(String selector) {
+        return selector.startsWith("#") ? shortTag(selector) : titleCase(WoodOrigins.path(selector));
+    }
+
+    private boolean matchesMachine(RecipeGridInfo grid) {
+        if (grid == null) return false;
+        if (matches(grid.recipeType())) return true;
+        if (grid.fluids().isEmpty()) return false;
+        String query = searches.getOrDefault(tab, "").strip().toLowerCase(Locale.ROOT);
+        if (query.equals("fluid") || query.equals("fluids")) return true;
+        for (var fluid : grid.fluids()) {
+            if (matches(fluid.selector(), fluidName(fluid.selector()))) return true;
+            if (fluid.selector().startsWith("#") && payload.diagnostics().fluids().tags()
+                    .getOrDefault(fluid.selector().substring(1), List.of()).contains(query)) return true;
+        }
+        return false;
     }
 
     /** Shows names instead of IDs. A recipe can have the ID of an item, so the caller says which one comes first. */
@@ -947,14 +985,14 @@ public final class MatchPatchController {
         var sameName = new HashMap<String, Set<String>>();
         for (var row : rows) {
             if (row instanceof RecipeRow recipe) {
-                sameName.computeIfAbsent(itemName(recipe.result()), key -> new HashSet<>()).add(recipe.id());
+                sameName.computeIfAbsent(recipeTitle(recipe), key -> new HashSet<>()).add(recipe.id());
             }
         }
         var single = rows.stream().filter(RecipeHeader.class::isInstance).map(RecipeHeader.class::cast)
                 .filter(header -> headerMod(header) != null).flatMap(header -> header.findings().stream()).collect(Collectors.toSet());
         for (var row : rows) {
             if (!(row instanceof RecipeRow recipe)) continue;
-            var ids = sameName.get(itemName(recipe.result()));
+            var ids = sameName.get(recipeTitle(recipe));
             if (ids.size() > 1) {
                 String path = WoodOrigins.path(recipe.id());
                 boolean unique = ids.stream().filter(id -> WoodOrigins.path(id).equals(path)).count() == 1;
@@ -1043,7 +1081,7 @@ public final class MatchPatchController {
     private void updateButtons() {
         tabButtons.forEach((value, button) -> label(button, titleCase(value.name().toLowerCase(Locale.ROOT))));
         boolean hasPlan = payload.applyState().plan() != null;
-        serverButtons.forEach((type, button) -> active(button, pending == null && switch (type) {
+        serverButtons.forEach((type, button) -> active(button, pending == null && editingFluid == null && switch (type) {
             case UNDO -> payload.applyState().canUndo();
             case UNDO_COMPANION_CONFIG -> payload.canUndoCompanionConfig();
             case APPLY -> stagedTotal > 0 || hasPlan;
@@ -1058,8 +1096,8 @@ public final class MatchPatchController {
             var bridge = diagnostics.bridge(inspected);
             boolean added = bridge != null && staged.hasTag(bridge.tag(), List.of(bridge.suggestedBridgeTag()));
             label(inspectAction, bridge != null ? (added ? "Unstage bridge" : "Stage bridge")
-                    : canOpenRecipe() ? "Open recipe" : "Evidence");
-            active(inspectAction, pending == null && (bridge != null || canOpenRecipe()));
+                    : canOpenRecipe() ? "Open recipe" : diagnostics.hasFluidRecipes(inspected) ? "Find recipes" : "Evidence");
+            active(inspectAction, pending == null && (bridge != null || canOpenRecipe() || diagnostics.hasFluidRecipes(inspected)));
         }
         if (selectAll != null) {
             boolean any = tab == Tab.ITEMS ? itemList.rows().stream().anyMatch(this::fixable)
@@ -1068,6 +1106,13 @@ public final class MatchPatchController {
             label(selectAll, any && allSelected() ? "Clear shown" : "Select shown");
         }
         RecipeGridInfo grid = selectedGrid();
+        if (tab == Tab.RECIPES && !pickerOpen()) {
+            var fluids = grid == null ? List.<RecipeFluids.Stack>of() : grid.fluids();
+            if (fluids != fluidList.rows()) fluidList.scrollTo(0);
+            fluidList.rows(fluids);
+            int y = previewY() + RECIPE_HEIGHT + 27;
+            fluidList.bounds(sideX, y, sideWidth, Math.min(bottom - y, fluids.size() * FLUID_ROW));
+        }
         if (decrement != null) {
             boolean canEdit = canEditOutput(grid);
             int count = grid == null ? 0 : staged.outputCount(grid.recipeId(), grid.outputCount());
@@ -1086,7 +1131,11 @@ public final class MatchPatchController {
             label(dropModClashes, text);
             active(dropModClashes, pending == null && shownConflict() != null);
         }
-        if (resetSlot != null) {
+        if (editingFluid != null && stageFluid != null) {
+            boolean editable = canEditFluid(grid, editingFluid);
+            active(resetSlot, editable && staged.fluidEdit(grid.recipeId(), editingFluid) != null);
+            active(stageFluid, editable && validFluidChange(grid));
+        } else if (resetSlot != null) {
             active(resetSlot, canEditInputs(grid) && staged.slotReplacement(grid.recipeId(), editingSlot) != null);
         }
         if (formatButton != null) {
@@ -1102,6 +1151,10 @@ public final class MatchPatchController {
      * prints on it, or null: key codes alone would swap Z and Y on German keyboards.
      */
     public boolean keyPressed(int keyCode, int modifiers, String keyName) {
+        if (editingFluid != null && (keyCode == 257 || keyCode == 335)) {
+            saveFluid(false);
+            return true;
+        }
         if (keyCode == 257 || keyCode == 335) return toggleSelected(); // Enter
         boolean control = (modifiers & (2 | 8)) != 0 && (modifiers & 4) == 0; // Ctrl or Command, without Alt
         if (control) {
@@ -1122,7 +1175,8 @@ public final class MatchPatchController {
                 return true;
             }
             if (key == 'S') {
-                if (pending == null) send(ActionType.SAVE_DRAFT);
+                if (editingFluid != null) say("Stage the fluid edit first.", GOLD);
+                else if (pending == null) send(ActionType.SAVE_DRAFT);
                 return true;
             }
             if (key == 'C' && hoverId != null) {
@@ -1144,7 +1198,7 @@ public final class MatchPatchController {
             case 267 -> page;
             default -> 0;
         };
-        if (by == 0 || tab == Tab.DRAFT || editingSlot != null) return false;
+        if (by == 0 || tab == Tab.DRAFT || pickerOpen()) return false;
         switch (tab) {
             case ITEMS -> {
                 selectedItem = itemList.step(selectedItem, by, row -> true);
@@ -1186,7 +1240,7 @@ public final class MatchPatchController {
 
     private boolean toggleSelected() {
         // People press Enter after a search. That must not change the patch.
-        if (editingSlot != null || host.isTextBoxFocused()) return false;
+        if (pickerOpen() || host.isTextBoxFocused()) return false;
         switch (tab) {
             case ITEMS -> {
                 if (selectedItem != null && itemList.rows().contains(selectedItem)) {
@@ -1270,13 +1324,13 @@ public final class MatchPatchController {
 
     public boolean keyPressed(int keyCode) {
         if (keyCode != 256) return false; // Escape
-        if (editingSlot != null) closePicker();
+        if (pickerOpen()) closePicker();
         else onClose();
         return true;
     }
 
     private boolean hasSearch() {
-        return tab != Tab.DRAFT && editingSlot == null;
+        return tab != Tab.DRAFT && !pickerOpen();
     }
 
     private void onClose() {
@@ -1618,7 +1672,21 @@ public final class MatchPatchController {
     }
 
     private void initRecipeControls() {
-        if (editingSlot != null) {
+        if (editingFluid != null) {
+            int y = top + 59;
+            int third = (sideWidth - 4) / 3;
+            stageFluid = button("fluid.stage", "Stage", sideX, y, third, () -> saveFluid(false));
+            resetSlot = button("slot.reset", "Reset", sideX + third + 2, y, third, () -> saveFluid(true));
+            button("slot.back", "Back", sideX + (third + 2) * 2, y, sideWidth - (third + 2) * 2, this::closePicker);
+            int label = host.textWidth(RecipeFluids.createUnit(payload.report().loader()));
+            host.addTextBox("fluid.amount", sideX + 1, y - 18, sideWidth - label - 7, 14,
+                    "Amount", fluidAmount, text -> {
+                        fluidAmount = text;
+                        if (serverButtons.containsKey(ActionType.APPLY)) updateButtons();
+                    });
+            host.addTextBox("slot.search", sideX + 1, y + 22, sideWidth - 2, 14,
+                    editingFluid.output() ? "Find a fluid" : "Find fluid or #tag", pickerQuery, this::filterPicker);
+        } else if (editingSlot != null) {
             int y = top + 39;
             button("slot.back", "Back", sideX + sideWidth - 44, y, 44, this::closePicker);
             resetSlot = button("slot.reset", "Reset", sideX + sideWidth - 94, y, 46, () -> setSlot(null));
@@ -1698,8 +1766,22 @@ public final class MatchPatchController {
     }
 
     private boolean canEditRecipe(RecipeGridInfo grid) {
+        if (selectedRecipe == null || grid == null || !selectedRecipe.id().equals(grid.recipeId())) return false;
         var finding = selectedRecipe.finding();
         return !isBusy() && !staged.isRemoved(grid.recipeId()) && (finding == null || finding.rewritable());
+    }
+
+    private boolean canEditFluid(RecipeGridInfo grid, RecipeFluids.Stack fluid) {
+        return fluid != null && fluid.editable() && payload.diagnostics().fluids().available() && canEditRecipe(grid)
+                && grid.fluids().contains(fluid);
+    }
+
+    private boolean pickerOpen() {
+        return editingSlot != null || editingFluid != null;
+    }
+
+    private int recipeIndent(RecipeRow row) {
+        return grouped.contains(row.finding()) ? GROUP_INDENT : 0;
     }
 
     private void clickRecipes(double mouseX, double mouseY) {
@@ -1714,24 +1796,78 @@ public final class MatchPatchController {
         }
         if (clicked instanceof RecipeRow row) {
             selectedRecipe = row;
-            if (editingSlot != null) closePicker();
-            if (mouseX < left + CHECKBOX_AREA) toggleRecipe(row);
+            if (pickerOpen()) closePicker();
+            int checkX = left + recipeIndent(row);
+            if (mouseX >= checkX && mouseX < checkX + CHECKBOX_AREA) toggleRecipe(row);
             updateButtons();
             return;
         }
         RecipeGridInfo grid = selectedGrid();
-        if (!canEditInputs(grid)) return;
-        if (editingSlot != null) {
+        if (!canEditRecipe(grid)) return;
+        if (pickerOpen()) {
             PickerRow choice = pickerList.rowAt(mouseX, mouseY);
-            if (choice != null) setSlot(choice.id().startsWith("#") ? choice.id() : "item:" + choice.id());
+            if (choice == null) return;
+            if (editingFluid != null) {
+                fluidTarget = choice.id();
+                updateButtons();
+                host.playClickSound();
+            } else {
+                setSlot(choice.id().startsWith("#") ? choice.id() : "item:" + choice.id());
+            }
+            return;
+        }
+        var fluid = fluidList.rowAt(mouseX, mouseY);
+        if (fluid == null && inside(mouseX, mouseY, previewX() + 81, previewY() + 24, 18, 18)) {
+            fluid = grid.primaryFluid();
+        }
+        if (fluid != null) {
+            openFluidPicker(grid, fluid);
             return;
         }
         for (SlotBox slot : inputSlots(grid)) {
             if (inside(mouseX, mouseY, slot.x() - 1, slot.y() - 1, 18, 18)) {
-                openPicker(slot.index());
+                var input = grid.inputFluid(slot.index());
+                if (input != null) openFluidPicker(grid, input);
+                else if (grid.canEditItem(slot.index())) openPicker(slot.index());
                 return;
             }
         }
+    }
+
+    private void openFluidPicker(RecipeGridInfo grid, RecipeFluids.Stack fluid) {
+        if (!canEditFluid(grid, fluid)) return;
+        editingFluid = fluid;
+        var change = staged.fluidEdit(grid.recipeId(), fluid);
+        fluidTarget = change == null ? fluid.selector() : change.to();
+        fluidAmount = String.valueOf(change == null ? fluid.amount() : change.amount());
+        filterPicker("");
+        rebuildWidgets();
+        host.playClickSound();
+    }
+
+    private int fluidQuantity() {
+        if (fluidAmount == null || fluidAmount.isBlank()) return 0;
+        try {
+            return Math.max(0, Integer.parseInt(fluidAmount.strip()));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private boolean validFluidChange(RecipeGridInfo grid) {
+        int amount = fluidQuantity();
+        if (amount == 0 || !payload.diagnostics().fluids().contains(fluidTarget)
+                || editingFluid.output() && fluidTarget.startsWith("#")) return false;
+        var current = staged.fluidEdit(grid.recipeId(), editingFluid);
+        return current == null ? !fluidTarget.equals(editingFluid.selector()) || amount != editingFluid.amount()
+                : !fluidTarget.equals(current.to()) || amount != current.amount();
+    }
+
+    private void saveFluid(boolean reset) {
+        RecipeGridInfo grid = selectedGrid();
+        if (!canEditFluid(grid, editingFluid) || !reset && !validFluidChange(grid)) return;
+        edit(() -> staged.setFluid(grid.recipeId(), editingFluid, reset ? null : fluidTarget, fluidQuantity()));
+        closePicker();
     }
 
     private void openPicker(int slot) {
@@ -1744,32 +1880,44 @@ public final class MatchPatchController {
 
     private void closePicker() {
         editingSlot = null;
+        editingFluid = null;
         rebuildWidgets();
     }
 
     private void filterPicker(String text) {
-        if (pickerCatalog == null) {
+        List<PickerRow> choices;
+        if (editingFluid != null) {
+            var fluids = payload.diagnostics().fluids();
+            choices = new ArrayList<>();
+            if (!editingFluid.output()) fluids.tags().keySet().stream().sorted()
+                    .map(tag -> "#" + tag).filter(fluids::contains)
+                    .forEach(tag -> choices.add(new PickerRow(tag, tag)));
+            fluids.buckets().keySet().stream().filter(fluids::contains).sorted()
+                    .forEach(id -> choices.add(new PickerRow(id, fluidName(id))));
+        } else if (pickerCatalog == null) {
             var tags = new LinkedHashSet<String>();
             host.allTagIds().forEach(tag -> tags.add(StagedChanges.plainTag(tag)));
             tags.addAll(stagedMembers.keySet());
-            var choices = new ArrayList<PickerRow>();
+            choices = new ArrayList<>();
             // An empty tag (one that failed to load, or that only exists as a name) would make the recipe uncraftable.
             tags.stream().sorted().filter(tag -> !tagMembers(tag).isEmpty())
                     .forEach(tag -> choices.add(new PickerRow("#" + tag, "#" + tag)));
             host.allItemIds().stream().filter(id -> !id.equals("minecraft:air")).distinct().sorted()
                     .forEach(id -> choices.add(new PickerRow(id, itemName(id))));
             pickerCatalog = List.copyOf(choices);
+        } else {
+            choices = pickerCatalog;
         }
         pickerQuery = text;
         String query = text.strip().toLowerCase(Locale.ROOT);
-        pickerList.rows(pickerCatalog.stream().filter(row -> row.id().contains(query)
+        pickerList.rows(choices.stream().filter(row -> row.id().contains(query)
                 || row.name().toLowerCase(Locale.ROOT).contains(query)).toList());
         pickerList.scrollTo(0);
     }
 
     private void setSlot(String target) {
         RecipeGridInfo grid = selectedGrid();
-        if (!canEditInputs(grid) || editingSlot == null) return;
+        if (!canEditInputs(grid) || editingSlot == null || !grid.canEditItem(editingSlot)) return;
         int slot = editingSlot;
         List<String> candidates = grid.slots3x3().get(slot);
         String original = candidates.isEmpty() ? null : candidates.get(0);
@@ -1794,60 +1942,92 @@ public final class MatchPatchController {
             }
             var row = (RecipeRow) listRow;
             HardcodedRecipeFinding finding = row.finding();
+            int indent = recipeIndent(row);
+            if (indent > 0) {
+                host.fill(x + 7, y, x + 8, y + ROW, 0xFF427188);
+                x += indent;
+                width -= indent;
+            }
             if (row.equals(selectedRecipe)) outline(x, y, width, ROW, GOLD);
             if (finding != null) checkbox(x + 3, y + 6, staged.hasRewrite(finding), fixable(finding));
+            var grid = grids.get(row.id());
+            var primary = grid == null ? null : grid.primaryFluid();
             String icon = itemIcon(row.result());
-            drawItem(icon, x + 17, y + 3);
+            if (primary != null) drawFluidIcon(primary.selector(), x + 17, y + 3);
+            else drawItem(icon, x + 17, y + 3);
             String note = recipeNotes.getOrDefault(row, "");
+            if (primary != null) note = fluidAmount(grid, primary) + (note.isBlank() ? "" : " · " + note);
             String details = finding == null || grouped.contains(finding) ? note
-                    : itemName(finding.hardcodedItem()) + " -> " + shortTag("#" + StagedChanges.plainTag(finding.suggestedTag()));
+                    : itemName(finding.hardcodedItem()) + " -> " + anyTag(StagedChanges.plainTag(finding.suggestedTag()));
             if (staged.isRemoved(row.id())) details = note.isEmpty() ? "Disabled" : "Disabled - " + note;
-            findingTitle(itemName(row.result()), finding == null ? null : lowConfidence(finding.confidence()),
+            findingTitle(recipeTitle(row), finding == null ? null : lowConfidence(finding.confidence()),
                     x + 37, y + (details.isEmpty() ? 7 : 2), width - 40);
             text(details, x + 37, y + 12, width - 40, staged.isRemoved(row.id()) ? 0xFFFF5555
                     : finding == null && staged.touches(row.id()) ? GOLD : fixable(finding) && !grouped.contains(finding) ? AQUA : GRAY);
             if (hovered) {
                 hoverId = row.id();
-                if (mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) hoverItem = icon;
+                if (primary != null && mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) {
+                    fluidTooltip(grid, primary, false);
+                } else if (mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) hoverItem = icon;
                 else hoverText = tooltipLines(row.id(),
                         finding != null && !fixable(finding) ? NO_SOURCE : null);
             }
         });
         empty(recipeList, "No recipes to review.");
-        if (editingSlot != null) {
+        if (pickerOpen()) {
             renderPicker(mouseX, mouseY);
         } else if (selectedRecipe != null) {
             var finding = selectedRecipe.finding();
             int y = renderRecipe(selectedRecipe.id(), selectedRecipe.result(), finding, mouseX, mouseY);
+            if (!fluidList.rows().isEmpty()) {
+                renderFluids(selectedGrid(), mouseX, mouseY);
+                y += fluidList.rows().size() * FLUID_ROW + 3;
+            }
             if (finding != null) {
                 y = renderSuggestion(finding, y, mouseX, mouseY);
                 String score = lowConfidence(finding.confidence());
                 wrapped((score == null ? "" : score + " confidence. ") + finding.reason(),
                         sideX, y, sideWidth, bottom, GRAY);
+            } else if (fluidList.rows().isEmpty() && y + LINE <= bottom && canEditInputs(selectedGrid())
+                    && inputSlots(selectedGrid()).stream().anyMatch(slot -> selectedGrid().canEditItem(slot.index()))) {
+                text("Click an input to edit it", sideX, y + 1, sideWidth, GRAY);
             }
         }
     }
 
+    private static String anyTag(String tag) {
+        String path = WoodOrigins.path(tag);
+        int slash = path.lastIndexOf('/');
+        if (slash > 0) path = path.substring(slash + 1) + " " + path.substring(0, slash);
+        return "any " + path.replace('_', ' ').replace('/', ' ');
+    }
+
     private void renderRecipeHeader(RecipeHeader header, int x, int y, int width, boolean hovered) {
-        host.fill(x, y, x + width, y + ROW, 0x30FFFFFF);
+        host.fill(x, y, x + width, y + ROW, hovered ? 0xFF2C5769 : 0xFF1C3948);
+        host.fill(x, y, x + 2, y + ROW, AQUA);
         long fixable = header.findings().stream().filter(this::fixable).count();
         long selected = header.findings().stream().filter(this::fixable).filter(staged::hasRewrite).count();
         checkbox(x + 3, y + 6, fixable > 0 && selected == fixable, fixable > 0);
         drawItem(itemIcon(header.item()), x + 17, y + 3);
-        text(itemName(header.item()) + " -> " + shortTag("#" + header.tag()), x + 37, y + 2, width - 40, AQUA);
+        String change = itemName(header.item()) + " -> " + anyTag(header.tag());
+        String count = header.findings().size() + " recipes";
+        String title = change + " (" + count + ")";
+        boolean split = cut(title, width - 40);
+        text(split ? change : title, x + 37, y + 2, width - 40, AQUA);
         String mod = headerMod(header);
-        // The checkbox already shows when all or none are selected.
-        text(header.findings().size() + " recipes" + (selected > 0 && selected < fixable ? ", " + selected + " selected" : ""),
-                x + 37, y + 12, width - 40, GRAY);
+        String status = fixable == 0 ? "Read only" : selected == 0 ? "Check to select all"
+                : selected == fixable && fixable == header.findings().size() ? "All selected" : selected + " selected";
+        String detail = split ? count + (selected > 0 ? ", " + status : "") : status;
+        text(detail, x + 37, y + 12, width - 40, WHITE);
         if (mod != null) {
-            int used = host.textWidth(header.findings().size() + " recipes, " + selected + " selected  ");
+            int used = host.textWidth(detail + "  ");
             String name = fit(modName(mod), Math.max(0, width - 40 - used));
             host.drawString(name, x + width - 3 - host.textWidth(name), y + 12, GRAY, true);
         }
         if (hovered) {
             hoverId = "#" + header.tag();
-            hoverText = tooltipLines(header.id(),
-                    fixable == 0 ? NO_SOURCE : null);
+            hoverText = tooltipLines(title, header.id(), fixable == 0 ? NO_SOURCE
+                    : "Checkbox changes " + fixable + (fixable == 1 ? " editable recipe" : " editable recipes"));
         }
     }
 
@@ -1859,7 +2039,7 @@ public final class MatchPatchController {
         drawItem(itemIcon(from), sideX + 2, y);
         host.drawString("->", sideX + 23, y + 5, WHITE, true);
         drawItem(cycle(List.of(target)), sideX + 38, y);
-        String shown = target.startsWith("#") ? shortTag(target) : itemName(target);
+        String shown = target.startsWith("#") ? anyTag(target.substring(1)) : itemName(target);
         text(shown, sideX + 58, y + 5, sideWidth - 58, AQUA);
         if (inside(mouseX, mouseY, sideX, y, sideWidth, 18)) {
             hoverId = target;
@@ -1870,6 +2050,20 @@ public final class MatchPatchController {
     }
 
     private void renderPicker(int mouseX, int mouseY) {
+        if (editingFluid != null) {
+            String unit = RecipeFluids.createUnit(payload.report().loader());
+            boolean invalid = fluidQuantity() <= 0;
+            text(invalid ? "Enter a positive amount" : editingFluid.output() ? "Edit fluid output" : "Edit fluid input",
+                    sideX, top + 19, sideWidth, invalid ? RED : WHITE);
+            text(fluidTarget, sideX, top + 29, sideWidth, AQUA);
+            host.drawString(unit, sideX + sideWidth - host.textWidth(unit), top + 44, WHITE, true);
+            if (inside(mouseX, mouseY, sideX, top + 19, sideWidth, 2 * LINE)) {
+                hoverText = tooltipLines(fluidTarget, "Original " + editingFluid.describe(payload.report().loader(),
+                        selectedGrid().recipeType()), "Choose a fluid, then Stage.");
+            }
+            renderPickerChoices(mouseX, mouseY, fluidTarget);
+            return;
+        }
         RecipeGridInfo grid = selectedGrid();
         text("Edit slot " + (editingSlot + 1), sideX, top + 19, sideWidth, WHITE);
         List<String> current = grid == null ? List.of() : grid.slots3x3().get(editingSlot);
@@ -1879,10 +2073,14 @@ public final class MatchPatchController {
         if (inside(mouseX, mouseY, sideX, top + 29, sideWidth, LINE)) {
             hoverText = tooltipLines(cut(state, sideWidth) ? state : null, replacement == null ? null : "Was: " + describe(current));
         }
+        renderPickerChoices(mouseX, mouseY, replacement);
+    }
+
+    private void renderPickerChoices(int mouseX, int mouseY, String replacement) {
         pickerList.render(host, mouseX, mouseY, (row, x, y, width, hovered) -> {
             if (row.id().equals(replacement)) outline(x, y, width, ROW, GOLD);
-            String icon = cycle(List.of(row.id()));
-            drawItem(icon, x + 3, y + 3);
+            if (editingFluid != null) drawFluidIcon(row.id(), x + 3, y + 3);
+            else drawItem(cycle(List.of(row.id())), x + 3, y + 3);
             text(row.name(), x + 23, y + (row.name().equals(row.id()) ? 7 : 2), width - 26, WHITE);
             if (!row.name().equals(row.id())) text(row.id(), x + 23, y + 12, width - 26, GRAY);
             if (hovered) {
@@ -1892,7 +2090,8 @@ public final class MatchPatchController {
                 }
             }
         });
-        if (pickerList.rows().isEmpty()) text("No matching items or tags.", sideX + 4, pickerList.y() + 5, sideWidth - 8, GRAY);
+        if (pickerList.rows().isEmpty()) text(editingFluid == null ? "No matching items or tags." : "No matching fluids.",
+                sideX + 4, pickerList.y() + 5, sideWidth - 8, GRAY);
     }
 
     private int previewX() {
@@ -1924,7 +2123,7 @@ public final class MatchPatchController {
     private int renderRecipe(String recipe, String result, HardcodedRecipeFinding finding, int mouseX, int mouseY) {
         RecipeGridInfo grid = grids.get(recipe);
         int y = top + 19;
-        text(itemName(result), sideX, y, sideWidth, WHITE);
+        text(grid == null ? itemName(result) : recipeName(recipe), sideX, y, sideWidth, WHITE);
         String shape = grid == null ? "" : WoodOrigins.path(String.valueOf(grid.recipeType()));
         text(shape.isEmpty() ? recipe : titleCase(shape), sideX, y + LINE, sideWidth, GRAY);
         if (inside(mouseX, mouseY, sideX, y, sideWidth, 2 * LINE)) {
@@ -1945,13 +2144,22 @@ public final class MatchPatchController {
         host.drawString("->", x + (singleInput(grid) ? 49 : 62), y + 30, 0xFF505050, false);
         int outX = x + (editable ? 82 : 94);
         int outY = y + 25;
-        int count = staged.outputCount(recipe, grid.outputCount());
-        drawSlot(outX, outY, count != grid.outputCount());
-        drawItem(itemIcon(grid.outputItemId()), outX, outY);
-        host.drawString("x" + count, outX, outY + 19, 0xFF303030, false);
-        if (inside(mouseX, mouseY, outX - 1, outY - 1, 18, 18)) {
-            hoverItem = itemIcon(grid.outputItemId());
-            hoverText = lines(count == grid.outputCount() ? null : "Was: x" + grid.outputCount());
+        var primary = grid.primaryFluid();
+        if (primary != null) {
+            drawFluidSlot(grid, primary, outX, outY, editable, mouseX, mouseY);
+            host.drawString("Fluid", outX - 4, outY + 19, 0xFF204866, false);
+        } else {
+            int count = staged.outputCount(recipe, grid.outputCount());
+            drawSlot(outX, outY, count != grid.outputCount());
+            String output = itemIcon(grid.outputItemId());
+            drawItem(output, outX, outY);
+            if (output != null) host.drawString("x" + count, outX, outY + 19, 0xFF303030, false);
+            else host.drawString("?", outX + 5, outY + 4, WHITE, true);
+            if (inside(mouseX, mouseY, outX - 1, outY - 1, 18, 18)) {
+                hoverItem = output;
+                hoverText = lines(output == null ? "Dynamic or unknown result" : null,
+                        count == grid.outputCount() ? null : "Was: x" + grid.outputCount());
+            }
         }
         if (staged.isRemoved(recipe)) {
             host.fill(x + 1, y + 1, x + RECIPE_WIDTH - 1, y + RECIPE_HEIGHT - 1, 0xA0000000);
@@ -1961,6 +2169,7 @@ public final class MatchPatchController {
     }
 
     private static boolean singleInput(RecipeGridInfo grid) {
+        if (grid.fluids().stream().anyMatch(fluid -> !fluid.output())) return false;
         String type = WoodOrigins.path(String.valueOf(grid.recipeType()));
         return COOKING_TYPES.contains(type) || (!grid.shaped() && !type.startsWith("crafting")
                 && grid.slots3x3().stream().filter(slot -> !slot.isEmpty()).count() == 1);
@@ -1968,6 +2177,11 @@ public final class MatchPatchController {
 
     private void renderInput(RecipeGridInfo grid, SlotBox slot, HardcodedRecipeFinding finding,
                              boolean editable, int mouseX, int mouseY) {
+        var fluid = grid.inputFluid(slot.index());
+        if (fluid != null) {
+            drawFluidSlot(grid, fluid, slot.x(), slot.y(), editable, mouseX, mouseY);
+            return;
+        }
         List<String> candidates = grid.slots3x3().get(slot.index());
         String exact = staged.slotReplacement(grid.recipeId(), slot.index());
         var shown = new LinkedHashSet<String>();
@@ -2001,9 +2215,64 @@ public final class MatchPatchController {
             boolean changed = exact != null || candidates.stream().anyMatch(id -> staged.replacement(grid.recipeId(), id) != null);
             if (changed) details.add("Was: " + describe(candidates));
             else if (replacements.isEmpty() && !candidates.equals(List.of(String.valueOf(icon)))) details.add(describe(candidates));
-            if (editable && canEditInputs(grid)) details.add("Click to edit");
+            if (editable && canEditInputs(grid) && grid.canEditItem(slot.index())) details.add("Click to edit");
+            else if (editable && !candidates.isEmpty()) details.add("Read only");
             hoverText = tooltipLines(details.toArray(String[]::new));
         }
+    }
+
+    private String fluidAmount(RecipeGridInfo grid, RecipeFluids.Stack fluid) {
+        var change = staged.fluidEdit(grid.recipeId(), fluid);
+        long amount = change == null ? fluid.amount() : change.amount();
+        return amount > 0 ? amount + " " + RecipeFluids.unit(payload.report().loader(), grid.recipeType()) : "";
+    }
+
+    private void renderFluids(RecipeGridInfo grid, int mouseX, int mouseY) {
+        fluidList.render(host, mouseX, mouseY, (fluid, x, y, width, hovered) -> {
+            var change = staged.fluidEdit(grid.recipeId(), fluid);
+            String selector = change == null ? fluid.selector() : change.to();
+            boolean missing = payload.diagnostics().fluids().available() && !payload.diagnostics().fluids().contains(selector);
+            String amount = fluidAmount(grid, fluid);
+            int right = x + width - 2 - host.textWidth(amount);
+            int color = missing ? RED : change != null ? GOLD : canEditFluid(grid, fluid) ? AQUA : GRAY;
+            host.drawString(fluid.output() ? "Out" : "In", x + 3, y + 3, WHITE, true);
+            text(fluidName(selector), x + 26, y + 3, right - x - 29, color);
+            host.drawString(amount, right, y + 3, color, true);
+            if (hovered) fluidTooltip(grid, fluid, true);
+        });
+    }
+
+    private void drawFluidSlot(RecipeGridInfo grid, RecipeFluids.Stack fluid, int x, int y,
+                               boolean editable, int mouseX, int mouseY) {
+        var change = staged.fluidEdit(grid.recipeId(), fluid);
+        drawSlot(x, y, change != null);
+        drawFluidIcon(change == null ? fluid.selector() : change.to(), x, y);
+        if (inside(mouseX, mouseY, x - 1, y - 1, 18, 18)) fluidTooltip(grid, fluid, editable);
+    }
+
+    /** A droplet remains visible even for a fluid with no bucket item. */
+    private void drawFluidIcon(String selector, int x, int y) {
+        String icon = itemIcon(payload.diagnostics().fluids().icon(selector));
+        drawItem(icon, x, y);
+        int size = icon == null ? 2 : 1;
+        int center = x + (icon == null ? 8 : 13);
+        int base = y + 15;
+        int color = selector.endsWith(":lava") ? 0xFFFF913D : 0xFF68E0FF;
+        host.fill(center - size, base - 6 * size, center + size, base, color);
+        host.fill(center - 2 * size, base - 4 * size, center + 2 * size, base - size, color);
+        host.fill(center - size, base - 3 * size, center, base - size, WHITE);
+    }
+
+    private void fluidTooltip(RecipeGridInfo grid, RecipeFluids.Stack fluid, boolean editable) {
+        var change = staged.fluidEdit(grid.recipeId(), fluid);
+        String selector = change == null ? fluid.selector() : change.to();
+        var catalog = payload.diagnostics().fluids();
+        hoverId = selector;
+        String amount = fluidAmount(grid, fluid);
+        hoverText = tooltipLines((fluid.output() ? "Fluid output" : "Fluid input") + (amount.isEmpty() ? "" : " · " + amount),
+                selector, change == null ? null : "Was " + fluid.describe(payload.report().loader(), grid.recipeType()),
+                catalog.available() && !catalog.contains(selector) ? "No registered fluid matches" : null,
+                !editable ? null : canEditFluid(grid, fluid) ? "Click to edit fluid or amount" : "Read only");
     }
 
     private static String describe(List<String> candidates) {
@@ -2318,7 +2587,10 @@ public final class MatchPatchController {
                 drawItem(cycle(List.of(entry.icon())), textX, y + 1);
                 textX += 19;
             }
-            String shown = entry.recipe() == null && !entry.text().contains("#") && !entry.text().startsWith("Convert ") ? entry.text()
+            var fluid = entry.fluid();
+            String shown = fluid != null ? (fluid.output() ? "Out" : "In") + " " + fluid.amount() + " "
+                    + RecipeFluids.createUnit(payload.report().loader()) + " " + fluidName(fluid.to()) + " · " + recipeName(entry.recipe())
+                    : entry.recipe() == null && !entry.text().contains("#") && !entry.text().startsWith("Convert ") ? entry.text()
                     : entry.text().startsWith("Disable ") ? "Disable " + recipeName(entry.recipe())
                     : readable(entry.text(), entry.recipe());
             text(shown, textX, y + 5, x + width - textX - 2, WHITE);

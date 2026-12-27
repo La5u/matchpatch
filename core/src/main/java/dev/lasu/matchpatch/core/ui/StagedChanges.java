@@ -8,6 +8,7 @@ import dev.lasu.matchpatch.core.config.AlmostUnifiedEdits;
 import dev.lasu.matchpatch.core.config.EveryCompatEdits;
 import dev.lasu.matchpatch.core.draft.DraftState;
 import dev.lasu.matchpatch.core.export.PatchPlan;
+import dev.lasu.matchpatch.core.model.RecipeFluids;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionRequest;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionType;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.OpenUiPayload;
@@ -31,15 +32,25 @@ import java.util.stream.Collectors;
 final class StagedChanges {
     private static final String SLOT = "Slot ";
 
-    record RewriteKey(String recipe, String item, Integer slot) {
+    record RewriteKey(String recipe, String item, Integer slot, Boolean fluidOutput) {
+        RewriteKey(String recipe, String item, Integer slot) {
+            this(recipe, item, slot, null);
+        }
+
         static RewriteKey of(PatchPlan.RecipeRewrite rewrite) {
+            var fluid = rewrite.fluid();
+            if (fluid != null) return new RewriteKey(rewrite.recipeId(), null, fluid.slot(), fluid.output());
             return new RewriteKey(rewrite.recipeId(), rewrite.slotIndex() == null && rewrite.hasInput()
                     ? rewrite.fromItem() : null, rewrite.slotIndex());
         }
     }
 
     /** One removable line on the Draft tab. The icon is an item ID, a #tag or null. The recipe is null for other changes. */
-    record Entry(String icon, String text, Runnable remove, String recipe) {
+    record Entry(String icon, String text, Runnable remove, String recipe, PatchPlan.FluidEdit fluid) {
+        Entry(String icon, String text, Runnable remove, String recipe) {
+            this(icon, text, remove, recipe, null);
+        }
+
         Entry(String icon, String text, Runnable remove) {
             this(icon, text, remove, null);
         }
@@ -310,6 +321,21 @@ final class StagedChanges {
         }
     }
 
+    PatchPlan.FluidEdit fluidEdit(String recipe, RecipeFluids.Stack stack) {
+        var rewrite = rewrites.get(new RewriteKey(recipe, null, stack.slot(), stack.output()));
+        return rewrite == null ? null : rewrite.fluid();
+    }
+
+    void setFluid(String recipe, RecipeFluids.Stack original, String target, long amount) {
+        var key = new RewriteKey(recipe, null, original.slot(), original.output());
+        if (target == null || (original.selector().equals(target) && original.amount() == amount)) {
+            rewrites.remove(key);
+        } else {
+            if (!original.editable()) throw new IllegalArgumentException("Read-only fluid");
+            rewrites.put(key, new PatchPlan.RecipeRewrite(recipe, new PatchPlan.FluidEdit(original, target, amount)));
+        }
+    }
+
     int outputCount(String recipe, int original) {
         int count = original;
         for (var rewrite : rewrites.values()) {
@@ -321,7 +347,7 @@ final class StagedChanges {
     }
 
     void setOutputCount(String recipe, Integer count) {
-        rewrites.entrySet().removeIf(entry -> recipe.equals(entry.getKey().recipe()) && !entry.getValue().hasInput());
+        rewrites.remove(new RewriteKey(recipe, null, null));
         rewrites.replaceAll((key, rewrite) -> recipe.equals(key.recipe()) && rewrite.outputCountOverride() != null
                 ? new PatchPlan.RecipeRewrite(recipe, rewrite.fromItem(), rewrite.toTag(), null, rewrite.slotIndex())
                 : rewrite);
@@ -515,8 +541,9 @@ final class StagedChanges {
             }
         }
 
-        var oldRecipes = before.recipeEdits(grids);
-        var newRecipes = after.recipeEdits(grids);
+        String fluidUnit = RecipeFluids.createUnit(payload.report().loader());
+        var oldRecipes = before.recipeEdits(grids, fluidUnit);
+        var newRecipes = after.recipeEdits(grids, fluidUnit);
         var direct = new LinkedHashSet<String>();
         for (String id : union(oldRecipes.keySet(), newRecipes.keySet())) {
             var oldEdits = oldRecipes.getOrDefault(id, Map.of());
@@ -545,7 +572,8 @@ final class StagedChanges {
                 String field = !change.label().equals(SLOT) ? change.label() : names.size() == 1 ? SLOT + names.get(0)
                         : "Slots " + names.stream().sorted(Comparator.comparingInt(Integer::parseInt))
                                 .collect(Collectors.joining(", "));
-                changes.add(new Change(id + " / " + field, change.before(), change.after()));
+                var details = field.startsWith("Fluid ") ? List.of(change.before() + " -> " + change.after()) : List.<String>of();
+                changes.add(new Change(id + " / " + field, change.before(), change.after(), details));
             });
             if (changes.size() > start) direct.add(id);
         }
@@ -582,7 +610,7 @@ final class StagedChanges {
 
     private record Edit(String original, String value) {}
 
-    private Map<String, Map<String, Edit>> recipeEdits(Map<String, RecipeGridInfo> grids) {
+    private Map<String, Map<String, Edit>> recipeEdits(Map<String, RecipeGridInfo> grids, String fluidUnit) {
         var result = new LinkedHashMap<String, Map<String, Edit>>();
         removals.forEach(id -> result.put(id, new LinkedHashMap<>()));
         for (var rewrite : rewrites.values()) {
@@ -590,6 +618,12 @@ final class StagedChanges {
             if (isRemoved(id)) continue;
             var fields = result.computeIfAbsent(id, key -> new LinkedHashMap<>());
             var grid = grids.get(id);
+            if (rewrite.fluid() != null) {
+                var fluid = rewrite.fluid();
+                fields.put(fluid.label(), new Edit(fluid.originalAmount() + " " + fluidUnit + " · " + fluid.from(),
+                        fluid.amount() + " " + fluidUnit + " · " + fluid.to()));
+                continue;
+            }
             // Show effective slot values for the same source grid on both sides. A slot edit wins over a
             // recipe-wide replacement. Preserve selectors outside the 3x3 preview for machine recipes.
             if (rewrite.hasInput() && (grid == null || (rewrite.slotIndex() == null
@@ -670,6 +704,15 @@ final class StagedChanges {
                     decline(tag, List.of(item));
                 }))));
         rewrites.forEach((key, rewrite) -> {
+            if (rewrite.fluid() != null) {
+                var fluid = rewrite.fluid();
+                String unit = RecipeFluids.createUnit(payload.report().loader());
+                String text = key.recipe() + " / " + fluid.label() + " · " + fluid.from() + " " + fluid.originalAmount()
+                        + " " + unit + " -> " + fluid.to() + " " + fluid.amount() + " " + unit;
+                result.add(new Entry(payload.diagnostics().fluids().icon(fluid.to()), text,
+                        () -> rewrites.remove(key), key.recipe(), fluid));
+                return;
+            }
             String slot = key.slot() == null ? "" : " slot " + (key.slot() + 1);
             String input = rewrite.hasInput() ? (rewrite.fromItem() == null ? "Empty" : rewrite.fromItem())
                     + " -> " + rewrite.replacement() : "";
