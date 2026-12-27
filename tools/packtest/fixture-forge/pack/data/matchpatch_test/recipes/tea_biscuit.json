@@ -1,0 +1,8 @@
+{
+  "type": "create:mixing",
+  "ingredients": [
+    { "item": "kubejs:mp_tea_leaf" },
+    { "fluid": "kubejs:mp_tea_leaf", "amount": 73, "nbt": {} }
+  ],
+  "results": [{ "item": "minecraft:cookie" }]
+}

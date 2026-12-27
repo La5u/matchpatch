@@ -38,7 +38,7 @@ public final class RecipeJsonIngredients {
                     ("tag".equals(ref.kind()) ? "#" : "") + ref.value())
                     ? new IngredientRef(ref.kind(), ref.value(), input.count()) : ref).toList();
         } catch (JsonParseException ignored) {
-            return List.of();
+            return live;
         }
     }
 

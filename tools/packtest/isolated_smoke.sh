@@ -47,7 +47,8 @@ if [[ ${MATCHPATCH_FIXTURE:-0} == 1 ]]; then
     cp -r -- "$fixture/kubejs" "$game/"
     mkdir -p "$game/world/datapacks"
     cp -r -- "$fixture/pack" "$game/world/datapacks/mp-fixture"
-    args+=(-Dmatchpatch.selftest.recipe=matchpatch_test:leaf_bundle -Dmatchpatch.selftest.fluidRecipe=matchpatch_test:herbal_tea)
+    args+=(-Dmatchpatch.selftest.recipe=matchpatch_test:leaf_bundle -Dmatchpatch.selftest.mixedRecipe=matchpatch_test:tea_biscuit
+        -Dmatchpatch.selftest.fluidRecipe=matchpatch_test:herbal_tea -Dmatchpatch.selftest.fluidResult=kubejs:mp_tea_leaf)
 fi
 jdk=${JAVA_HOME:-"$HOME/.local/jdks/jdk-$java"}
 case "$loader" in
@@ -82,8 +83,10 @@ for step in report["steps"]:
     print(step["name"], step["ok"], step["message"])
     if not step["ok"] or step["name"] == "scan":
         print(*step["details"], sep="\n")
-if report.get("ok") is not True:
+if report.get("ok") is not True or not report["steps"] or any(step["ok"] is not True for step in report["steps"]):
     sys.exit("Selftest failed")
+if not any(s["name"] == "reset" and s["message"] == "original state restored" for s in report["steps"]):
+    sys.exit("Selftest did not restore the original state")
 if sys.argv[2] == "1":
     snapshot = json.loads((root / "selftest/snapshot.json").read_text())
     items = {item["id"] for item in snapshot["items"]}
@@ -93,6 +96,10 @@ if sys.argv[2] == "1":
             sys.exit(message)
     leaf = "kubejs:mp_tea_leaf"
     require(leaf in items, "Missing scripted item")
+    require(snapshot["fluids"]["buckets"].get(leaf) == "minecraft:air", "Missing bucketless scripted fluid")
+    biscuit = recipes["matchpatch_test:tea_biscuit"]
+    require(any(ref["value"] == leaf for ref in biscuit["ingredients"])
+            and json.loads(biscuit["rawJson"])["ingredients"][1]["fluid"] == leaf, "Missing shared-ID input")
     require(snapshot["fluids"]["tags"]["matchpatch_test:brewing_water"] == ["minecraft:water"], "Missing fluid tag")
     dye = recipes["matchpatch_test:scripted_dye"]
     require(dye["resultItem"] == "minecraft:green_dye" and not dye["rewritable"]
@@ -101,7 +108,8 @@ if sys.argv[2] == "1":
     require(any(ref["value"] == leaf for ref in recipes["matchpatch_test:herbal_tea"]["ingredients"]), "Missing custom input")
     edits = {step["name"]: step["message"] for step in report["steps"]}
     require("output +1 in matchpatch_test:leaf_bundle" in edits["manual recipe edit"], "Missing custom count edit")
-    for edit in ("in 134", "out 319"):
+    require("slot -> #minecraft:planks" in edits["mixed recipe edit"], "Missing shared-ID item edit")
+    for edit in ("in 134 #matchpatch_test:brewing_water", "out 319 " + leaf):
         require("matchpatch_test:herbal_tea " + edit in edits["fluid recipe edit"], "Missing custom fluid " + edit)
     audit = json.loads((root / "selftest/audit.json").read_text())
     iced = {"matchpatch_test:iced_chocolate", "matchpatch_test:iced_tea"}
@@ -109,7 +117,7 @@ if sys.argv[2] == "1":
                 for c in audit["recipeCollisions"]), "Missed a fluid conflict")
     require(any("disabled " + recipe in edits["disable conflicting recipe"] for recipe in iced),
             "Expected one of the competing mixer recipes to be disabled")
-    print("Verified custom item, script-only recipe, fluid tag, both custom edits and competing mixer recipes.")
+    print("Verified a shared item/fluid ID without a bucket, script-only recipe, fluid tag, custom edits and mixer conflict.")
 if any(name.startswith(("create-1.", "create-fabric-")) for name in (root / "mods.txt").read_text().splitlines()):
     fluid = next(s for s in report["steps"] if s["name"] == "fluid recipe edit")
     if not fluid["ok"] or "APPLY" not in fluid["message"]:

@@ -8,6 +8,7 @@ import dev.lasu.matchpatch.core.analyze.RecipeConditions;
 import dev.lasu.matchpatch.core.model.RecipeFluids;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
+import dev.lasu.matchpatch.core.net.UiSyncPayload;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionRequest;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionResponse;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.OpenUiPayload;
@@ -159,7 +160,9 @@ public final class SelfTest {
             return "staged " + staged + "; " + message + " | after: " + after.summary();
         }, true);
 
-        step("manual recipe edit", this::manualEdit, true);
+        step("manual recipe edit", () -> manualEdit(System.getProperty(PROPERTY + ".recipe")), true);
+        String mixed = System.getProperty(PROPERTY + ".mixedRecipe");
+        if (mixed != null) step("mixed recipe edit", () -> manualEdit(mixed), true);
 
         step("fluid recipe edit", this::fluidEdits, true);
 
@@ -269,9 +272,9 @@ public final class SelfTest {
     }
 
     /** A painting has a distinctive pattern. An arbitrary one-input recipe could turn into every wooden button. */
-    private String manualEdit() throws IOException {
+    private String manualEdit(String requested) throws IOException {
         open();
-        String target = System.getProperty(PROPERTY + ".recipe", "minecraft:painting");
+        String target = requested == null ? "minecraft:painting" : requested;
         host.press("tab.recipes");
         host.textBoxes.get("search").accept(target);
         render();
@@ -293,7 +296,8 @@ public final class SelfTest {
                     host.press("slot.back");
                     continue;
                 }
-                search.accept("#minecraft:planks");
+                String tag = "#minecraft:planks";
+                search.accept(tag);
                 render();
                 var choices = host.icons.stream().filter(icon -> icon.x() >= listRight && icon.y() > slot.y()).toList();
                 if (choices.isEmpty()) {
@@ -314,11 +318,23 @@ public final class SelfTest {
                     throw new Failure("Picking " + choice.itemId() + " staged nothing", List.of());
                 }
                 String recipe = controller.selectedRecipeId();
-                return "slot -> " + choice.itemId() + ", " + output + " in " + recipe + "; " + apply()
+                var previous = snapshot.recipes().stream().filter(r -> recipe.equals(r.id())).findFirst().orElseThrow();
+                var fluids = new RecipeConditions(snapshot).fluids(previous);
+                String message = apply();
+                var live = server.snapshot();
+                var edited = live.recipes().stream().filter(r -> recipe.equals(r.id())).findFirst().orElseThrow();
+                var grid = UiSyncPayload.recipeGrid(edited, null, new RecipeConditions(live));
+                if (!grid.slots3x3().contains(List.of(tag))) {
+                    throw new Failure("Expected " + tag + " after reload in " + recipe, List.of(grid.toString()));
+                }
+                if (!fluids.equals(grid.fluids())) {
+                    throw new Failure("Item edit changed a fluid in " + recipe, List.of(fluids.toString(), grid.toString()));
+                }
+                return "slot -> " + tag + ", " + output + " in " + recipe + "; " + message
                         + (reloadNoise.isEmpty() ? "" : " | reload noise: " + reloadNoise);
             }
         }
-        if (System.getProperty(PROPERTY + ".recipe") != null
+        if (requested != null
                 || snapshot.recipes().stream().anyMatch(recipe -> target.equals(recipe.id()) && recipe.rewritable())) {
             throw new Failure("Could not edit " + target + " through the item picker", List.of());
         }
@@ -331,9 +347,10 @@ public final class SelfTest {
         var catalog = snapshot.fluids();
         if (!catalog.contains("minecraft:water")) throw new Failure("Water missing from fluid registry", List.of());
         var conditions = new RecipeConditions(snapshot);
-        record Target(RecipeInfo recipe, RecipeFluids.Stack fluid, int row) {}
+        record Target(RecipeInfo recipe, RecipeFluids.Stack fluid, int row, String selector) {}
         var targets = new TreeMap<String, Target>();
         String extra = System.getProperty(PROPERTY + ".fluidRecipe");
+        String result = System.getProperty(PROPERTY + ".fluidResult");
         for (var recipe : snapshot.recipes()) {
             if (!RecipeFluids.supported(recipe.type())) continue;
             var fluids = conditions.fluids(recipe);
@@ -341,7 +358,13 @@ public final class SelfTest {
                 var fluid = fluids.get(i);
                 if (!fluid.editable() || !catalog.contains(fluid.selector()) || fluid.amount() >= Integer.MAX_VALUE) continue;
                 String key = (recipe.id().equals(extra) ? extra : recipe.type()) + (fluid.output() ? " output" : " input");
-                var target = new Target(recipe, fluid, i);
+                String selector = fluid.selector();
+                if (!fluid.output() && "minecraft:water".equals(selector) && catalog.contains("#minecraft:water")) {
+                    selector = "#minecraft:water";
+                } else if (fluid.output() && recipe.id().equals(extra) && result != null) {
+                    selector = result;
+                }
+                var target = new Target(recipe, fluid, i, selector);
                 if (!targets.containsKey(key) || "minecraft:water".equals(fluid.selector())) targets.put(key, target);
             }
         }
@@ -362,8 +385,8 @@ public final class SelfTest {
             controller.mouseClicked(buttons.x + 8, buttons.y + buttons.height + 8 + target.row() * 14, 0);
             var amount = host.textBoxes.get("fluid.amount");
             if (amount == null) throw new Failure("Missing fluid editor in " + id, List.of(fluid.toString()));
-            if (!fluid.output() && "minecraft:water".equals(fluid.selector()) && catalog.contains("#minecraft:water")) {
-                host.textBoxes.get("slot.search").accept("#minecraft:water");
+            if (!fluid.selector().equals(target.selector())) {
+                host.textBoxes.get("slot.search").accept(target.selector());
                 render();
                 var stage = host.buttons.get("fluid.stage");
                 controller.mouseClicked(stage.x + 5, stage.y + 45, 0);
@@ -373,7 +396,7 @@ public final class SelfTest {
             render();
             host.checkLayout("fluid picker " + id);
             if (!host.press("fluid.stage")) throw new Failure("Failed to stage fluid in " + id, List.of());
-            changes.add(id + (fluid.output() ? " out " : " in ") + next);
+            changes.add(id + (fluid.output() ? " out " : " in ") + next + " " + target.selector());
         }
         if (controller.stagedCount() - before != targets.size()) throw new Failure("Lost a fluid edit", changes);
         String message = apply();
@@ -383,8 +406,11 @@ public final class SelfTest {
             String id = target.recipe().id();
             var fluid = target.fluid();
             var recipe = live.recipes().stream().filter(r -> r.id().equals(id)).findFirst().orElseThrow();
-            String expected = !fluid.output() && "minecraft:water".equals(fluid.selector()) && catalog.contains("#minecraft:water")
-                    ? "#minecraft:water" : fluid.selector();
+            String expected = target.selector();
+            if (!recipe.ingredients().equals(target.recipe().ingredients())) {
+                throw new Failure("Fluid edit changed an item in " + id, List.of(target.recipe().ingredients().toString(),
+                        recipe.ingredients().toString()));
+            }
             if (reloaded.fluids(recipe).stream().noneMatch(f -> f.slot() == fluid.slot() && f.output() == fluid.output()
                     && f.selector().equals(expected) && f.amount() == fluid.amount() + 1)) {
                 throw new Failure("Wrong fluid after reload in " + id, List.of(expected, recipe.rawJson()));

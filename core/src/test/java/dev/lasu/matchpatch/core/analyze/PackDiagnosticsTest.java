@@ -1,6 +1,7 @@
 package dev.lasu.matchpatch.core.analyze;
 
 import dev.lasu.matchpatch.core.export.PatchPlan;
+import dev.lasu.matchpatch.core.model.FluidCatalog;
 import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.ItemInfo;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
@@ -63,6 +64,48 @@ class PackDiagnosticsTest {
         assertTrue(text.contains("a:raw` — no fixed recipe output"));
         assertFalse(text.contains("a:part` — no fixed recipe output"));
         assertTrue(text.contains("#a:none` — empty or unresolved"));
+    }
+
+    @Test void separatesMissingFluidTagsFromMatchingItemTagsAndShowsUnits() {
+        var mix = new RecipeInfo("a:mix", "a", "create:mixing", "a:part", 1, List.of(), """
+                {"type":"create:mixing","ingredients":[{"fluidTag":"a:water","amount":250},
+                 {"fluid":"minecraft:water","amount":100}],"results":[{"item":"a:part"},{"fluid":"a:brine","amount":50}]}
+                """);
+        var original = live(Map.of("a:water", List.of("a:raw")), mix);
+        assertTrue(PackDiagnostics.sources(original).contains("Fluid registry unavailable"));
+        var data = new RegistrySnapshot("1.20.1", "forge", "forge", "", List.of(), original.items(),
+                original.tags(), original.recipes(), List.of(), List.of(), Map.of(), Map.of(),
+                new FluidCatalog(Map.of("minecraft:water", "minecraft:water_bucket"), Map.of("a:water", List.of())));
+        String report = PackDiagnostics.sources(data);
+        assertTrue(report.contains("`a:mix` needs #a:water · 250 mB"));
+        assertTrue(report.contains("`a:mix` produces a:brine · 50 mB"));
+        assertFalse(report.contains("needs minecraft:water"));
+        String trace = PackDiagnostics.trace(data, "a:part");
+        assertTrue(trace.contains("Fluid #a:water · 250 mB (missing or empty)"));
+        assertTrue(trace.contains("Fluid minecraft:water · 100 mB"));
+        assertFalse(trace.contains("No visible inputs"));
+        assertFalse(trace.contains("a:brine"));
+    }
+
+    @Test void simulatesFluidChangesInFabricUnitsWithoutWritingToTheSource() {
+        var mix = new RecipeInfo("a:mix", "a", "create:mixing", "minecraft:air", 0, List.of(), """
+                {"type":"create:mixing","ingredients":[{"fluid":"minecraft:water","amount":27000}],
+                 "results":[{"fluid":"a:tea","amount":54000}]}
+                """);
+        var data = new RegistrySnapshot("1.20.1", "fabric", "c", "", List.of(), List.of(), Map.of(),
+                List.of(mix), List.of(), List.of(), Map.of(), Map.of(),
+                new FluidCatalog(Map.of("minecraft:water", "minecraft:water_bucket", "a:tea", "minecraft:air"),
+                        Map.of("c:water", List.of("minecraft:water"))));
+        var plan = new PatchPlan("1.20.1", "fabric", "test", List.of(), List.of(
+                new PatchPlan.RecipeRewrite("a:mix", new PatchPlan.FluidEdit(0, false, "minecraft:water",
+                        27000, "#c:water", 28000)),
+                new PatchPlan.RecipeRewrite("a:mix", new PatchPlan.FluidEdit(0, true, "a:tea", 54000, "a:tea", 56000))),
+                List.of());
+        var report = PackDiagnostics.simulate(data, plan);
+        assertTrue(report.contains("Fluid input 1 · minecraft:water 27000 droplets → #c:water 28000 droplets"));
+        assertTrue(report.contains("Fluid output 1 · a:tea 54000 droplets → a:tea 56000 droplets"));
+        assertFalse(report.contains("Missing item"));
+        assertFalse(data.recipes().get(0).rawJson().contains("28000"));
     }
 
     @Test void traceAggregatesRepeatedSlotsAndSourcesTrackUnproducedTagMembers() {

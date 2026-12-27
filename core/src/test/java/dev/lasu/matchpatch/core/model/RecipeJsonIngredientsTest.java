@@ -44,6 +44,9 @@ class RecipeJsonIngredientsTest {
     void prefersLiveIngredientsAndAcceptsMissingOrMalformedJson() {
         var live = List.of(new IngredientRef("item", "minecraft:cod", 1));
         assertSame(live, RecipeJsonIngredients.fallback(live, "{}"));
+        assertSame(live, RecipeJsonIngredients.fallback(live, """
+                {"type":"mekanism:crushing","input":{"amount":2,
+                """));
         assertEquals(List.of(), RecipeJsonIngredients.fallback(List.of(), null));
         assertEquals(List.of(), RecipeJsonIngredients.fallback(List.of(), "{not json"));
     }
