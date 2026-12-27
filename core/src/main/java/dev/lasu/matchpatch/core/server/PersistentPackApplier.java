@@ -315,7 +315,7 @@ public final class PersistentPackApplier implements PackApplier {
         recipes.putAll(saved.active().originals());
         return new RegistrySnapshot(live.mcVersion(), live.loader(), live.tagNamespace(), live.generatedAt(),
                 live.mods(), live.items(), live.tags(), List.copyOf(recipes.values()), live.skippedRecipes(), live.warnings(),
-                live.brokenTags());
+                live.brokenTags(), live.nestedTags(), live.fluids());
     }
 
     @Override

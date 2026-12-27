@@ -74,7 +74,8 @@ public final class PlanCollisionChecker {
         }
 
         var virtual = new RegistrySnapshot(snapshot.mcVersion(), snapshot.loader(), snapshot.tagNamespace(),
-                snapshot.generatedAt(), snapshot.mods(), snapshot.items(), tags, List.copyOf(recipes.values()));
+                snapshot.generatedAt(), snapshot.mods(), snapshot.items(), tags, List.copyOf(recipes.values()),
+                snapshot.skippedRecipes(), snapshot.warnings(), snapshot.brokenTags(), snapshot.nestedTags(), snapshot.fluids());
         // A different witness for the same recipe pair is still a pre-existing collision.
         var existing = baseline.stream().map(RecipeCollisionFinding::id).collect(Collectors.toSet());
         return RecipeCollisionDetector.detect(virtual).stream()

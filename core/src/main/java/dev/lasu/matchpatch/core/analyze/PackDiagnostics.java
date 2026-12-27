@@ -4,6 +4,7 @@ import dev.lasu.matchpatch.core.export.DatapackExporter;
 import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.model.RecipeFluids;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 
 import java.util.ArrayDeque;
@@ -63,11 +64,15 @@ public final class PackDiagnostics {
 
     private static final class Graph {
         final TagIndex tags;
+        final RecipeConditions conditions;
+        final RegistrySnapshot snapshot;
         final Map<String, List<RecipeInfo>> producers = new HashMap<>();
         final Map<String, List<RecipeInfo>> consumers = new TreeMap<>();
 
         Graph(RegistrySnapshot live) {
+            snapshot = live;
             tags = new TagIndex(live);
+            conditions = new RecipeConditions(live, tags);
             for (var recipe : live.recipes().stream().sorted(Comparator.comparing(RecipeInfo::id)).toList()) {
                 if (fixed(recipe)) producers.computeIfAbsent(recipe.resultItem(), k -> new ArrayList<>()).add(recipe);
                 var seen = new HashSet<String>();
@@ -128,7 +133,13 @@ public final class PackDiagnostics {
                 line(depth, label + (producers.isEmpty() ? " — " + graph.missing(key) : ""));
                 for (var recipe : producers) {
                     if (!line(depth + 1, "`" + recipe.id() + "` → " + recipe.resultCount() + " via " + recipe.type())) break;
-                    if (recipe.ingredients().isEmpty()) line(depth + 2, "No visible inputs");
+                    var fluids = graph.conditions.fluids(recipe).stream().filter(stack -> !stack.output()).toList();
+                    if (recipe.ingredients().isEmpty() && fluids.isEmpty()) line(depth + 2, "No visible inputs");
+                    for (var fluid : fluids) {
+                        line(depth + 2, "Fluid " + fluid.describe(graph.snapshot.loader(), recipe.type())
+                                + (graph.snapshot.fluids().available() && !graph.snapshot.fluids().contains(fluid.selector())
+                                    ? " (missing or empty)" : ""));
+                    }
                     var counts = new LinkedHashMap<String, Long>();
                     for (var ref : recipe.ingredients()) {
                         if (remaining <= 0) break;
@@ -155,6 +166,18 @@ public final class PackDiagnostics {
                 appendConsumers(out, key, "empty or unresolved", recipes);
             }
         });
+        out.append("\n## Unresolved fluids and empty fluid tags\n\n");
+        if (!live.fluids().available()) {
+            out.append("Fluid registry unavailable in this scan.\n");
+        } else {
+            for (var recipe : live.recipes()) {
+                for (var stack : graph.conditions.fluids(recipe)) {
+                    if (live.fluids().contains(stack.selector())) continue;
+                    out.append("- `").append(recipe.id()).append(stack.output() ? "` produces " : "` needs ")
+                            .append(stack.describe(live.loader(), recipe.type())).append('\n');
+                }
+            }
+        }
         out.append("\n## Direct item inputs without a visible producer\n\n");
         graph.consumers.forEach((key, recipes) -> {
             if (!key.startsWith("#") && !graph.producers.containsKey(key)) {
@@ -335,6 +358,13 @@ public final class PackDiagnostics {
             direct.add(recipe.id());
             if (fixed(recipe)) affectedOutputs.add(recipe.resultItem());
             out.append("- Edit `").append(recipe.id()).append("`");
+            if (edit.fluid() != null) {
+                var fluid = edit.fluid();
+                String unit = RecipeFluids.unit(live.loader(), recipe.type());
+                out.append(" · ").append(fluid.label()).append(" · ").append(fluid.from()).append(" ")
+                        .append(fluid.originalAmount()).append(" ").append(unit).append(" → ").append(fluid.to())
+                        .append(" ").append(fluid.amount()).append(" ").append(unit);
+            }
             if (edit.slotIndex() != null) out.append(" · slot ").append(edit.slotIndex() + 1);
             if (edit.hasInput()) {
                 String from = edit.fromItem() == null || edit.fromItem().isBlank() ? "empty slot" : edit.fromItem();

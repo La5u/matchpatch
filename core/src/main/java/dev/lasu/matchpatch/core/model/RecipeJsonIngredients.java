@@ -156,6 +156,13 @@ public final class RecipeJsonIngredients {
         return object.size() == 1 && (string(object.get("item")) != null || string(object.get("tag")) != null);
     }
 
+    public static boolean canAppendItem(JsonObject recipe) {
+        String type = string(recipe.get("type"));
+        return !"create:filling".equals(type) && !"create:emptying".equals(type)
+                && recipe.has("ingredients") && recipe.get("ingredients").isJsonArray()
+                && recipe.getAsJsonArray("ingredients").asList().stream().allMatch(RecipeJsonIngredients::simpleSlot);
+    }
+
     public static boolean contains(JsonElement value, String from) {
         if (value == null) return false;
         boolean[] found = {false};

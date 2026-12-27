@@ -3,6 +3,7 @@ package dev.lasu.matchpatch.forge;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.mojang.logging.LogUtils;
+import dev.lasu.matchpatch.core.model.FluidCatalog;
 import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.ItemInfo;
 import dev.lasu.matchpatch.core.model.ModInfo;
@@ -10,6 +11,7 @@ import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RecipeJsonIngredients;
 import dev.lasu.matchpatch.core.model.RecipeSources;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.packs.resources.ResourceManager;
@@ -88,7 +90,21 @@ public final class ForgeRegistryExtractor {
         Map<String, List<String>> nestedTags = new java.util.TreeMap<>();
         var broken = brokenTags(server, items, warnings, nestedTags);
         return new RegistrySnapshot("1.20.1", "forge", "forge", Instant.now().toString(),
-                mods, items, tags, recipes, skippedRecipes, warnings, broken, nestedTags);
+                mods, items, tags, recipes, skippedRecipes, warnings, broken, nestedTags, fluids(warnings));
+    }
+
+    private static FluidCatalog fluids(List<String> warnings) {
+        var registry = BuiltInRegistries.FLUID;
+        var buckets = new java.util.TreeMap<String, String>();
+        for (var entry : registry.entrySet()) {
+            String id = entry.getKey().location().toString();
+            String icon = safely("fluid bucket", id, warnings, () -> itemId(entry.getValue().getBucket()));
+            buckets.put(id, icon == null ? "minecraft:air" : icon);
+        }
+        var tags = new java.util.TreeMap<String, List<String>>();
+        registry.getTags().forEach(pair -> tags.put(pair.getFirst().location().toString(),
+                pair.getSecond().stream().map(holder -> registry.getKey(holder.value()).toString()).sorted().toList()));
+        return new FluidCatalog(buckets, tags);
     }
 
     private static RecipeInfo extractRecipe(MinecraftServer server, Recipe<?> recipe,

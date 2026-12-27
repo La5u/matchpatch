@@ -173,6 +173,8 @@ public final class DatapackExporter {
             if (original == null) throw new IllegalArgumentException("Unknown recipe " + rewrite.recipeId());
             if (original.rewritable()) {
                 byRecipe.computeIfAbsent(original.id(), key -> new ArrayList<>()).add(rewrite);
+            } else if (rewrite.fluid() != null) {
+                throw new IllegalArgumentException("No source JSON for fluid edit in " + original.id());
             }
         }
 
@@ -189,7 +191,17 @@ public final class DatapackExporter {
                     throw new IllegalArgumentException("Cannot determine the active conditional recipe");
                 }
                 JsonObject source = active.deepCopy();
+                var fluidSlots = new LinkedHashSet<String>();
                 for (var rewrite : rewrites) {
+                    if (rewrite.fluid() != null) {
+                        if (!snapshot.loader().equals(plan.loader()) || !snapshot.mcVersion().equals(plan.mcVersion())) {
+                            throw new IllegalArgumentException("Fluid edits need the same loader and game version");
+                        }
+                        var fluid = rewrite.fluid();
+                        if (!fluidSlots.add(fluid.label())) throw new IllegalArgumentException("Repeated " + fluid.label());
+                        CreateFluidEditor.apply(active, original.type(), fluid, snapshot);
+                        continue;
+                    }
                     if (rewrite.slotIndex() == null && rewrite.hasInput()
                             && RecipeJsonIngredients.replace(active, rewrite.fromItem(), selector(rewrite, version)) == 0) {
                         throw new IllegalArgumentException("No ingredient matching " + rewrite.fromItem() + " in the source JSON");
@@ -231,8 +243,7 @@ public final class DatapackExporter {
         } else if (source.has("ingredients") && source.get("ingredients").isJsonArray()) {
             JsonArray original = source.getAsJsonArray("ingredients");
             JsonArray ingredients = recipe.getAsJsonArray("ingredients");
-            if (slot >= original.size() && (original.asList().stream().anyMatch(value -> !RecipeJsonIngredients.simpleSlot(value))
-                    || "create:filling".equals(stringValue(source.get("type"))))) {
+            if (slot >= original.size() && !RecipeJsonIngredients.canAppendItem(source)) {
                 throw new IllegalArgumentException("Cannot add an item to a mixed or constrained recipe");
             }
             if (original.size() > 9) throw new IllegalArgumentException("Recipe has more than nine inputs");

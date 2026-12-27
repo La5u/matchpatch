@@ -11,6 +11,7 @@ import dev.lasu.matchpatch.core.analyze.UntaggedFinding;
 import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.ItemInfo;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.model.RecipeFluids;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -197,8 +198,13 @@ final class ReadOnlyDiagnostics {
         boolean fixed = recipe.resultItem() != null && !"minecraft:air".equals(recipe.resultItem()) && recipe.resultCount() > 0;
         lines.add(fixed ? "Result: " + recipe.resultCount() + " x " + recipe.resultItem()
                 : "Result: dynamic or non-fixed output");
+        var fluids = RecipeFluids.read(recipe);
+        for (var fluid : fluids) {
+            lines.add((fluid.output() ? "Fluid output " : "Fluid input ") + fluid.describe(snapshot.loader(), recipe.type())
+                    + (snapshot.fluids().available() && !snapshot.fluids().contains(fluid.selector()) ? " (unresolved)" : ""));
+        }
         if (recipe.ingredients().isEmpty()) {
-            lines.add("Ingredients: none visible (special or custom recipe)");
+            if (fluids.isEmpty()) lines.add("Ingredients: none visible (special or custom recipe)");
         } else {
             var counts = new LinkedHashMap<String, Integer>();
             for (IngredientRef ref : recipe.ingredients()) {

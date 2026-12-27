@@ -73,6 +73,20 @@ public record ApplyVerification(Count tagAdditions, Count recipeRemovals, Count 
         int confirmedRewrites = 0;
         for (var rewrite : rewrites) {
             RecipeInfo live = recipes.get(rewrite.recipeId());
+            if (rewrite.fluid() != null) {
+                var fluid = rewrite.fluid();
+                RecipeInfo before = originals.get(rewrite.recipeId());
+                if (live != null && (before == null || before.type().equals(live.type()))
+                        && snapshot.fluids().contains(fluid.to())
+                        && conditions.fluids(live).stream().anyMatch(stack -> stack.editable()
+                            && stack.slot() == fluid.slot() && stack.output() == fluid.output()
+                            && stack.selector().equals(fluid.to()) && stack.amount() == fluid.amount())) {
+                    confirmedRewrites++;
+                } else {
+                    failures.add("Could not confirm " + fluid.label() + " in " + rewrite.recipeId() + " after reload");
+                }
+                continue;
+            }
             boolean countMatches = live != null && (rewrite.outputCountOverride() == null
                     || rewrite.outputCountOverride() == live.resultCount());
             Boolean exact = exactInputs.get(rewrite.recipeId());
@@ -139,7 +153,8 @@ public record ApplyVerification(Count tagAdditions, Count recipeRemovals, Count 
 
         var edits = rewrites.stream().filter(edit -> check.contains(edit.recipeId())).toList();
         var source = new RegistrySnapshot(snapshot.mcVersion(), snapshot.loader(), snapshot.tagNamespace(),
-                snapshot.generatedAt(), snapshot.mods(), snapshot.items(), snapshot.tags(), List.copyOf(originals.values()));
+                snapshot.generatedAt(), snapshot.mods(), snapshot.items(), snapshot.tags(), List.copyOf(originals.values()),
+                snapshot.skippedRecipes(), snapshot.warnings(), snapshot.brokenTags(), snapshot.nestedTags(), snapshot.fluids());
         var plan = new PatchPlan(snapshot.mcVersion(), snapshot.loader(), "", List.of(), edits, List.of());
         var matches = new HashMap<String, Boolean>();
         DatapackExporter.rewrittenRecipes(source, plan).forEach((id, json) -> {

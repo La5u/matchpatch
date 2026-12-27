@@ -49,7 +49,7 @@ public final class KubeJSExporter {
         Set<String> jsonOnly = new LinkedHashSet<>();
         for (var rewrite : plan.recipeRewrites()) {
             if (!recipes.containsKey(rewrite.recipeId())) continue;
-            if (rewrite.slotIndex() != null || rewrite.outputCountOverride() != null
+            if (rewrite.fluid() != null || rewrite.slotIndex() != null || rewrite.outputCountOverride() != null
                     || !vanillaInputs.contains(rewrite.recipeId())) {
                 jsonOnly.add(rewrite.recipeId());
             }

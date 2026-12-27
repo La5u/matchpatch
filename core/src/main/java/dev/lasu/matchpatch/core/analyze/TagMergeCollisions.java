@@ -2,6 +2,7 @@ package dev.lasu.matchpatch.core.analyze;
 
 import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.model.RecipeFluids;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -61,6 +62,9 @@ final class TagMergeCollisions {
                 value = "#" + ingredient.value();
             }
             inputs.add(value + "x" + ingredient.count());
+        }
+        for (var fluid : RecipeFluids.read(recipe)) {
+            if (!fluid.output()) inputs.add("fluid:" + fluid.selector() + "x" + fluid.amount());
         }
         if (!recipe.type().endsWith("crafting_shaped")) Collections.sort(inputs);
         return recipe.type() + "|" + String.join(",", inputs);

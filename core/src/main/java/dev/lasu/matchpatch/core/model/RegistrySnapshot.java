@@ -9,7 +9,7 @@ public record RegistrySnapshot(
         String mcVersion, String loader, String tagNamespace, String generatedAt,
         List<ModInfo> mods, List<ItemInfo> items, Map<String, List<String>> tags,
         List<RecipeInfo> recipes, List<String> skippedRecipes, List<String> warnings,
-        Map<String, List<String>> brokenTags, Map<String, List<String>> nestedTags) {
+        Map<String, List<String>> brokenTags, Map<String, List<String>> nestedTags, FluidCatalog fluids) {
 
     public RegistrySnapshot {
         mods = List.copyOf(mods);
@@ -28,6 +28,15 @@ public record RegistrySnapshot(
         var nestedCopy = new LinkedHashMap<String, List<String>>();
         if (nestedTags != null) nestedTags.forEach((key, values) -> nestedCopy.put(key, List.copyOf(values)));
         nestedTags = Collections.unmodifiableMap(nestedCopy);
+        fluids = fluids == null ? FluidCatalog.UNKNOWN : fluids;
+    }
+
+    public RegistrySnapshot(String mcVersion, String loader, String tagNamespace, String generatedAt,
+                            List<ModInfo> mods, List<ItemInfo> items, Map<String, List<String>> tags,
+                            List<RecipeInfo> recipes, List<String> skippedRecipes, List<String> warnings,
+                            Map<String, List<String>> brokenTags, Map<String, List<String>> nestedTags) {
+        this(mcVersion, loader, tagNamespace, generatedAt, mods, items, tags, recipes, skippedRecipes, warnings,
+                brokenTags, nestedTags, FluidCatalog.UNKNOWN);
     }
 
     public RegistrySnapshot(String mcVersion, String loader, String tagNamespace, String generatedAt,

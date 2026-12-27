@@ -14,7 +14,9 @@ import dev.lasu.matchpatch.core.config.EveryCompatState;
 import dev.lasu.matchpatch.core.draft.DraftState;
 import dev.lasu.matchpatch.core.export.DatapackExporter;
 import dev.lasu.matchpatch.core.export.PatchPlan;
+import dev.lasu.matchpatch.core.model.FluidCatalog;
 import dev.lasu.matchpatch.core.model.IngredientRef;
+import dev.lasu.matchpatch.core.model.RecipeFluids;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RecipeJsonIngredients;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
@@ -46,7 +48,15 @@ public final class UiSyncPayload {
     /** Slots run left to right, top to bottom. Each one lists candidate item IDs or #tags, and is empty when blank. */
     public record RecipeGridInfo(String recipeId, String recipeType, String outputItemId, int outputCount,
                                  List<List<String>> slots3x3, boolean shaped, Boolean editableInputs,
-                                 Boolean editableOutput, Integer maxOutput) {
+                                 Boolean editableOutput, Integer maxOutput, List<RecipeFluids.Stack> fluids,
+                                 Integer lockedSlots) {
+        public RecipeGridInfo(String recipeId, String recipeType, String outputItemId, int outputCount,
+                              List<List<String>> slots3x3, boolean shaped, Boolean editableInputs,
+                              Boolean editableOutput, Integer maxOutput) {
+            this(recipeId, recipeType, outputItemId, outputCount, slots3x3, shaped, editableInputs, editableOutput,
+                    maxOutput, List.of(), null);
+        }
+
         public RecipeGridInfo(String recipeId, String recipeType, String outputItemId, int outputCount,
                               List<List<String>> slots3x3, boolean shaped) {
             this(recipeId, recipeType, outputItemId, outputCount, slots3x3, shaped, null, null, null);
@@ -63,19 +73,47 @@ public final class UiSyncPayload {
             return maxOutput == null || maxOutput <= 0 ? 64 : Math.max(maxOutput, outputCount);
         }
 
+        /** Each set bit protects a constrained ingredient, a fluid or an unavailable insertion position. */
+        public boolean canEditItem(int slot) {
+            return slot >= 0 && slot < SLOTS && !Boolean.FALSE.equals(editableInputs)
+                    && (lockedSlots == null || (lockedSlots & (1 << slot)) == 0);
+        }
+
+        public RecipeFluids.Stack inputFluid(int slot) {
+            for (var fluid : fluids) if (!fluid.output() && slot >= 0 && fluid.slot() == slot) return fluid;
+            return null;
+        }
+
+        public RecipeFluids.Stack primaryFluid() {
+            if (outputItemId != null && !outputItemId.equals("minecraft:air") && outputCount > 0) return null;
+            for (var fluid : fluids) if (fluid.output()) return fluid;
+            return null;
+        }
+
         public RecipeGridInfo {
             if (slots3x3 == null || slots3x3.size() != SLOTS) {
                 throw new IllegalArgumentException("A recipe grid needs " + SLOTS + " slots");
             }
             slots3x3 = slots3x3.stream().map(List::copyOf).toList();
+            fluids = fluids == null ? List.of() : List.copyOf(fluids);
         }
     }
 
     /** Supplemental evidence only. Ordinary grids may show the original recipe for editing. */
     public record Diagnostics(Map<String, List<String>> overrides, Map<String, List<String>> nestedTags,
                               Map<String, List<String>> brokenTags, List<String> skippedRecipes,
-                              List<String> messages, Map<String, RecipeGridInfo> liveEdits) {
+                              List<String> messages, Map<String, RecipeGridInfo> liveEdits, FluidCatalog fluids) {
         public static final Diagnostics EMPTY = new Diagnostics(Map.of(), Map.of(), Map.of(), List.of(), List.of(), Map.of());
+
+        public Diagnostics(Map<String, List<String>> overrides, Map<String, List<String>> nestedTags,
+                           Map<String, List<String>> brokenTags, List<String> skippedRecipes,
+                           List<String> messages, Map<String, RecipeGridInfo> liveEdits) {
+            this(overrides, nestedTags, brokenTags, skippedRecipes, messages, liveEdits, FluidCatalog.UNKNOWN);
+        }
+
+        public Diagnostics {
+            fluids = fluids == null ? FluidCatalog.UNKNOWN : fluids;
+        }
 
         public static Diagnostics gather(RegistrySnapshot live, ApplyState state, java.nio.file.Path game,
                                          Map<String, List<String>> overrides) {
@@ -88,7 +126,7 @@ public final class UiSyncPayload {
                         .forEach(r -> grids.put(r.id(), recipeGrid(r, null, conditions)));
             }
             return new Diagnostics(overrides, live.nestedTags(), live.brokenTags(), live.skippedRecipes(),
-                    LoadDiagnostics.inspect(game), grids);
+                    LoadDiagnostics.inspect(game), grids, live.fluids());
         }
     }
 
@@ -174,7 +212,7 @@ public final class UiSyncPayload {
         }
     }
 
-    private record Grid(List<List<String>> slots, boolean shaped, boolean editableInputs, boolean editableOutput) {}
+    private record Grid(List<List<String>> slots, boolean shaped, boolean editableInputs, int locked) {}
 
     private UiSyncPayload() {}
 
@@ -213,7 +251,8 @@ public final class UiSyncPayload {
                 RecipeGridInfo grid = recipeGrid(recipe, stacks.get(recipe.resultItem()), conditions);
                 if (!DatapackExporter.outputCountEditable(recipe.type(), snapshot.loader())) {
                     grid = new RecipeGridInfo(grid.recipeId(), grid.recipeType(), grid.outputItemId(), grid.outputCount(),
-                            grid.slots3x3(), grid.shaped(), grid.editableInputs(), false, grid.maxOutput());
+                            grid.slots3x3(), grid.shaped(), grid.editableInputs(), false, grid.maxOutput(),
+                            grid.fluids(), grid.lockedSlots());
                 }
                 result.add(grid);
             }
@@ -230,14 +269,9 @@ public final class UiSyncPayload {
     }
 
     public static RecipeGridInfo recipeGrid(RecipeInfo recipe, Integer maxOutput, RecipeConditions conditions) {
-        Grid grid = grid(recipe, conditions);
-        return new RecipeGridInfo(recipe.id(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
-                grid.slots(), grid.shaped(), grid.editableInputs() ? null : false,
-                grid.editableOutput() && recipe.resultItem() != null && !"minecraft:air".equals(recipe.resultItem()) ? null : false,
-                maxOutput == null || maxOutput == 64 ? null : maxOutput);
-    }
-
-    private static Grid grid(RecipeInfo recipe, RecipeConditions conditions) {
+        Grid grid = null;
+        boolean output = false;
+        List<RecipeFluids.Stack> fluids = List.of();
         if (recipe.rewritable()) {
             try {
                 JsonElement json = JsonParser.parseString(recipe.rawJson());
@@ -245,19 +279,22 @@ public final class UiSyncPayload {
                 if (active != null && "forge:conditional".equals(string(active.get("type")))) {
                     active = conditions == null ? null : conditions.editableRecipe(active, recipe.type());
                 }
-                Grid grid = active == null ? null : parse(active);
-                if (grid != null && grid.slots().stream().anyMatch(slot -> !slot.isEmpty())) {
-                    return new Grid(grid.slots(), grid.shaped(), grid.editableInputs(), DatapackExporter.hasItemOutput(active));
-                }
                 if (active != null) {
-                    Grid fallback = fallback(recipe);
-                    return new Grid(fallback.slots(), fallback.shaped(), false, DatapackExporter.hasItemOutput(active));
+                    grid = parse(active);
+                    fluids = conditions == null ? RecipeFluids.read(active, recipe.type())
+                            : conditions.previewFluids(active, recipe.type());
+                    output = DatapackExporter.hasItemOutput(active) && recipe.resultItem() != null
+                            && !"minecraft:air".equals(recipe.resultItem());
                 }
             } catch (JsonParseException ignored) {
                 // The live ingredients below still describe the recipe.
             }
         }
-        return fallback(recipe);
+        if (grid == null || (grid.slots().stream().allMatch(List::isEmpty)
+                && fluids.stream().noneMatch(f -> !f.output() && f.slot() >= 0))) grid = fallback(recipe);
+        return new RecipeGridInfo(recipe.id(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
+                grid.slots(), grid.shaped(), grid.editableInputs() ? null : false, output ? null : false,
+                maxOutput == null || maxOutput == 64 ? null : maxOutput, fluids, grid.locked() == 0 ? null : grid.locked());
     }
 
     private static Grid parse(JsonObject json) {
@@ -268,25 +305,32 @@ public final class UiSyncPayload {
         }
         List<List<String>> slots = blank();
         JsonElement ingredients = json.get("ingredients");
+        int locked = 0;
         if (ingredients != null && ingredients.isJsonArray()) {
             int slot = 0;
             for (JsonElement ingredient : ingredients.getAsJsonArray()) {
                 if (slot == SLOTS) {
                     break;
                 }
+                if (!RecipeJsonIngredients.simpleSlot(ingredient)) locked |= 1 << slot;
                 slots.set(slot++, candidates(ingredient));
+            }
+            if (!RecipeJsonIngredients.canAppendItem(json)) {
+                for (; slot < SLOTS; slot++) locked |= 1 << slot;
             }
         } else {
             slots.set(CENTER, candidates(json.get("ingredient")));
+            if (!RecipeJsonIngredients.simpleSlot(json.get("ingredient"))) locked |= 1 << CENTER;
         }
         boolean editable = ingredients != null && ingredients.isJsonArray()
                 ? ingredients.getAsJsonArray().size() <= SLOTS : json.has("ingredient");
-        return new Grid(slots, false, editable, true);
+        return new Grid(slots, false, editable, locked);
     }
 
     private static Grid shaped(JsonElement pattern, JsonObject key) {
         List<List<String>> slots = blank();
         int y = 0;
+        int locked = 0;
         for (JsonElement element : pattern.getAsJsonArray()) {
             String row = string(element);
             // Larger modded grids cannot be shown as 3x3 without misplacing ingredients.
@@ -295,12 +339,14 @@ public final class UiSyncPayload {
             }
             for (int x = 0; x < row.length(); x++) {
                 if (row.charAt(x) != ' ') {
-                    slots.set(y * SIZE + x, candidates(key.get(String.valueOf(row.charAt(x)))));
+                    var ingredient = key.get(String.valueOf(row.charAt(x)));
+                    if (!RecipeJsonIngredients.simpleSlot(ingredient)) locked |= 1 << (y * SIZE + x);
+                    slots.set(y * SIZE + x, candidates(ingredient));
                 }
             }
             y++;
         }
-        return new Grid(slots, true, true, true);
+        return new Grid(slots, true, true, locked);
     }
 
     private static Grid fallback(RecipeInfo recipe) {
@@ -323,7 +369,7 @@ public final class UiSyncPayload {
                 slots.set(slot++, List.of(value));
             }
         }
-        return new Grid(slots, false, false, false);
+        return new Grid(slots, false, false, 0);
     }
 
     private static List<String> candidates(JsonElement ingredient) {

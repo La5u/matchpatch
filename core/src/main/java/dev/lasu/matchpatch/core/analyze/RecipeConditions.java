@@ -3,15 +3,20 @@ package dev.lasu.matchpatch.core.analyze;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import dev.lasu.matchpatch.core.model.ModInfo;
+import dev.lasu.matchpatch.core.model.RecipeFluids;
+import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 /** Uses snapshot data for built-in conditions and retains unresolved predicates for pairwise checks. */
 public final class RecipeConditions {
+    private final String loader;
+    private final String version;
     private final String key;
     private final Set<String> mods;
     private final TagIndex index;
@@ -22,10 +27,26 @@ public final class RecipeConditions {
     }
 
     RecipeConditions(RegistrySnapshot snapshot, TagIndex index) {
+        loader = snapshot.loader();
+        version = snapshot.mcVersion();
         key = "neoforge".equals(snapshot.loader()) ? "neoforge:conditions" : "conditions";
         mods = snapshot.mods().stream().map(ModInfo::modId).collect(Collectors.toSet());
         tags = snapshot.tags().keySet();
         this.index = index;
+    }
+
+    public List<RecipeFluids.Stack> fluids(RecipeInfo recipe) {
+        return RecipeFluids.read(recipe, json -> {
+            var active = editableRecipe(json, recipe.type());
+            return active == null ? List.of() : previewFluids(active, recipe.type());
+        });
+    }
+
+    public List<RecipeFluids.Stack> previewFluids(JsonObject active, String type) {
+        var stacks = RecipeFluids.read(active, type);
+        if (stacks.isEmpty()) return stacks;
+        return stacks.stream().map(stack -> !stack.editable() || RecipeFluids.matchesFormat(active, stack, version, loader)
+                ? stack : new RecipeFluids.Stack(stack.slot(), stack.output(), stack.selector(), stack.amount(), false)).toList();
     }
 
     /** Resolves a conditional source for editing only when it matches the live serializer. */
