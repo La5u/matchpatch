@@ -4,6 +4,8 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import dev.lasu.matchpatch.core.analyze.AuditReport;
 import dev.lasu.matchpatch.core.analyze.GapAnalyzer;
+import dev.lasu.matchpatch.core.analyze.RecipeConditions;
+import dev.lasu.matchpatch.core.model.RecipeFluids;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import dev.lasu.matchpatch.core.net.UiSyncPayload.ActionRequest;
@@ -108,6 +110,7 @@ public final class SelfTest {
                 "scan " + scanMillis + " ms, audit " + auditMillis + " ms", List.of(
                         "mods " + baseline.mods().size(), "items " + baseline.items().size(),
                         "tags " + baseline.tags().size(), "recipes " + baseline.recipes().size(),
+                        "fluids " + baseline.fluids().buckets().size(), "fluid tags " + baseline.fluids().tags().size(),
                         "skipped recipes " + baseline.skippedRecipes().size(),
                         "summary " + audit.summary())));
 
@@ -157,6 +160,8 @@ public final class SelfTest {
         }, true);
 
         step("manual recipe edit", this::manualEdit, true);
+
+        step("fluid recipe edit", this::fluidEdits, true);
 
         step("disable conflicting recipe", this::disableConflict, true);
 
@@ -263,16 +268,19 @@ public final class SelfTest {
         return String.join(", ", times);
     }
 
-    /** Selects the first recipe with an editable grid, swaps one input through the picker and bumps the output. */
+    /** A painting has a distinctive pattern. An arbitrary one-input recipe could turn into every wooden button. */
     private String manualEdit() throws IOException {
         open();
+        String target = System.getProperty(PROPERTY + ".recipe", "minecraft:painting");
         host.press("tab.recipes");
+        host.textBoxes.get("search").accept(target);
         render();
         int listRight = host.width / 2;
         var rows = host.icons.stream().filter(icon -> icon.x() < listRight).toList();
         for (var row : rows) {
             int before = controller.stagedCount();
             controller.mouseClicked(row.x() + 4, row.y() + 4, 0);
+            if (!target.equals(controller.selectedRecipeId())) continue;
             render();
             var slots = host.icons.stream().filter(icon -> icon.x() >= listRight).toList();
             for (var slot : slots) {
@@ -281,7 +289,11 @@ public final class SelfTest {
                 if (search == null) {
                     continue;
                 }
-                search.accept("planks");
+                if (host.textBoxes.containsKey("fluid.amount")) {
+                    host.press("slot.back");
+                    continue;
+                }
+                search.accept("#minecraft:planks");
                 render();
                 var choices = host.icons.stream().filter(icon -> icon.x() >= listRight && icon.y() > slot.y()).toList();
                 if (choices.isEmpty()) {
@@ -306,7 +318,79 @@ public final class SelfTest {
                         + (reloadNoise.isEmpty() ? "" : " | reload noise: " + reloadNoise);
             }
         }
-        return "no editable recipe grid found";
+        if (System.getProperty(PROPERTY + ".recipe") != null
+                || snapshot.recipes().stream().anyMatch(recipe -> target.equals(recipe.id()) && recipe.rewritable())) {
+            throw new Failure("Could not edit " + target + " through the item picker", List.of());
+        }
+        return "no editable " + target;
+    }
+
+    /** Visit a simple input and output per supported serializer, then check the reloaded resources. */
+    private String fluidEdits() throws IOException {
+        open();
+        var catalog = snapshot.fluids();
+        if (!catalog.contains("minecraft:water")) throw new Failure("Water missing from fluid registry", List.of());
+        var conditions = new RecipeConditions(snapshot);
+        record Target(RecipeInfo recipe, RecipeFluids.Stack fluid, int row) {}
+        var targets = new TreeMap<String, Target>();
+        String extra = System.getProperty(PROPERTY + ".fluidRecipe");
+        for (var recipe : snapshot.recipes()) {
+            if (!RecipeFluids.supported(recipe.type())) continue;
+            var fluids = conditions.fluids(recipe);
+            for (int i = 0; i < Math.min(fluids.size(), 4); i++) {
+                var fluid = fluids.get(i);
+                if (!fluid.editable() || !catalog.contains(fluid.selector()) || fluid.amount() >= Integer.MAX_VALUE) continue;
+                String key = (recipe.id().equals(extra) ? extra : recipe.type()) + (fluid.output() ? " output" : " input");
+                var target = new Target(recipe, fluid, i);
+                if (!targets.containsKey(key) || "minecraft:water".equals(fluid.selector())) targets.put(key, target);
+            }
+        }
+        if (extra != null && targets.values().stream().noneMatch(t -> t.recipe().id().equals(extra))) {
+            throw new Failure("No editable fluid in " + extra, List.of());
+        }
+        if (targets.isEmpty()) return "no editable fluid stacks";
+        host.press("tab.recipes");
+        int before = controller.stagedCount();
+        var changes = new ArrayList<String>();
+        for (var target : targets.values()) {
+            String id = target.recipe().id();
+            var fluid = target.fluid();
+            host.textBoxes.get("search").accept(id);
+            render();
+            if (!id.equals(controller.selectedRecipeId())) throw new Failure("Cannot select " + id, List.of());
+            var buttons = host.buttons.get("recipe.disable");
+            controller.mouseClicked(buttons.x + 8, buttons.y + buttons.height + 8 + target.row() * 14, 0);
+            var amount = host.textBoxes.get("fluid.amount");
+            if (amount == null) throw new Failure("Missing fluid editor in " + id, List.of(fluid.toString()));
+            if (!fluid.output() && "minecraft:water".equals(fluid.selector()) && catalog.contains("#minecraft:water")) {
+                host.textBoxes.get("slot.search").accept("#minecraft:water");
+                render();
+                var stage = host.buttons.get("fluid.stage");
+                controller.mouseClicked(stage.x + 5, stage.y + 45, 0);
+            }
+            long next = fluid.amount() + 1;
+            amount.accept(Long.toString(next));
+            render();
+            host.checkLayout("fluid picker " + id);
+            if (!host.press("fluid.stage")) throw new Failure("Failed to stage fluid in " + id, List.of());
+            changes.add(id + (fluid.output() ? " out " : " in ") + next);
+        }
+        if (controller.stagedCount() - before != targets.size()) throw new Failure("Lost a fluid edit", changes);
+        String message = apply();
+        var live = server.snapshot();
+        var reloaded = new RecipeConditions(live);
+        for (var target : targets.values()) {
+            String id = target.recipe().id();
+            var fluid = target.fluid();
+            var recipe = live.recipes().stream().filter(r -> r.id().equals(id)).findFirst().orElseThrow();
+            String expected = !fluid.output() && "minecraft:water".equals(fluid.selector()) && catalog.contains("#minecraft:water")
+                    ? "#minecraft:water" : fluid.selector();
+            if (reloaded.fluids(recipe).stream().noneMatch(f -> f.slot() == fluid.slot() && f.output() == fluid.output()
+                    && f.selector().equals(expected) && f.amount() == fluid.amount() + 1)) {
+                throw new Failure("Wrong fluid after reload in " + id, List.of(expected, recipe.rawJson()));
+            }
+        }
+        return changes + " | " + message;
     }
 
     /** Ticks the checkbox of the first conflict row that stages something, then applies it. */
@@ -419,11 +503,20 @@ public final class SelfTest {
     }
 
     private String apply() throws IOException {
+        String format = System.getProperty(PROPERTY + ".format");
+        if (format != null) {
+            host.press("tab.draft");
+            render();
+            if ("kubejs".equals(format) != host.buttons.get("format").label.equals("KubeJS")) {
+                if (!host.press("format")) throw new Failure("Cannot select " + format, List.of());
+            }
+        }
         if (!host.press("action.apply")) {
             throw new Failure("Apply button inactive", List.of(controller.statusMessage()));
         }
+        if (format != null && !format.equals(host.request.format())) throw new Failure("Expected " + format, List.of());
         try {
-            return answer();
+            return answer() + (format == null ? "" : " (" + format + ")");
         } finally {
             // A flagged apply ("Minecraft discarded part of the patch") still wrote and reloaded the pack.
             if (lastMessage != null && lastMessage.contains("Applied ")) {
@@ -498,8 +591,10 @@ public final class SelfTest {
 
     private static Map<String, String> recipes(RegistrySnapshot snapshot) {
         var recipes = new TreeMap<String, String>();
+        var conditions = new RecipeConditions(snapshot);
         for (RecipeInfo recipe : snapshot.recipes()) {
-            recipes.put(recipe.id(), recipe.resultItem() + "x" + recipe.resultCount() + " " + recipe.ingredients());
+            recipes.put(recipe.id(), recipe.resultItem() + "x" + recipe.resultCount() + " " + recipe.ingredients()
+                    + " " + conditions.fluids(recipe));
         }
         return recipes;
     }

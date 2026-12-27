@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    { "item": "minecraft:string" },
+    { "item": "minecraft:oak_leaves" },
+    { "item": "minecraft:kelp" }
+  ],
+  "result": { "item": "kubejs:mp_tea_leaf", "count": 2 }
+}

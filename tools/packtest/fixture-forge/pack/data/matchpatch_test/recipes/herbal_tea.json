@@ -1,0 +1,9 @@
+{
+  "type": "create:mixing",
+  "ingredients": [
+    { "item": "kubejs:mp_tea_leaf" },
+    { "fluidTag": "matchpatch_test:brewing_water", "amount": 133 }
+  ],
+  "results": [{ "fluid": "create:tea", "amount": 318 }],
+  "heatRequirement": "heated"
+}
