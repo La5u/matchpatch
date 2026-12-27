@@ -96,7 +96,11 @@ public final class RecipeCorpus {
         }
         if (!RecipeFluids.supported(type)) return;
         machines++;
-        int expected = measured(source);
+        int expected = switch (type) {
+            case "mekanism:reaction", "mekanism:washing" -> measured(source.get("fluidInput"));
+            case "mekanism:separating" -> measured(source.get("input"));
+            default -> measured(source);
+        };
         if (grid.fluids().size() != expected) throw new AssertionError("Expected " + expected + " fluid slots");
         var changed = source.deepCopy();
         var edits = new ArrayList<PatchPlan.RecipeRewrite>();

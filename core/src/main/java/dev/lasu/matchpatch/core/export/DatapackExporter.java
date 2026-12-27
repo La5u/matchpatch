@@ -10,6 +10,7 @@ import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
 import dev.lasu.matchpatch.core.analyze.BrokenTags;
 import dev.lasu.matchpatch.core.analyze.RecipeConditions;
+import dev.lasu.matchpatch.core.model.MachineItems;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RecipeJsonIngredients;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
@@ -225,7 +226,7 @@ public final class DatapackExporter {
                 }
                 rewrites.stream().filter(rewrite -> rewrite.slotIndex() != null)
                         .sorted(Comparator.comparingInt(PatchPlan.RecipeRewrite::slotIndex))
-                        .forEach(rewrite -> rewriteSlot(active, source, rewrite, version));
+                        .forEach(rewrite -> rewriteSlot(active, source, original.type(), rewrite, version));
                 changedRecipes.put(id, recipe);
             } catch (IllegalArgumentException ex) {
                 throw new IllegalArgumentException("Cannot rewrite recipe " + id + ": " + ex.getMessage(), ex);
@@ -234,7 +235,8 @@ public final class DatapackExporter {
         return changedRecipes;
     }
 
-    private static void rewriteSlot(JsonObject recipe, JsonObject source, PatchPlan.RecipeRewrite rewrite, MinecraftVersion version) {
+    private static void rewriteSlot(JsonObject recipe, JsonObject source, String type, PatchPlan.RecipeRewrite rewrite,
+                                    MinecraftVersion version) {
         int slot = rewrite.slotIndex();
         if (slot < 0 || slot >= 9) throw new IllegalArgumentException("Invalid input slot " + slot);
         JsonElement replacement = selector(rewrite, version);
@@ -254,7 +256,13 @@ public final class DatapackExporter {
             checkSlotSource(source.get("ingredient"), rewrite);
             recipe.add("ingredient", replacement);
         } else {
-            throw new IllegalArgumentException("No editable input slot " + (slot + 1));
+            var original = MachineItems.input(source, type);
+            var target = MachineItems.input(recipe, type);
+            if (slot != 0 || original == null || target == null) {
+                throw new IllegalArgumentException("No editable input slot " + (slot + 1));
+            }
+            checkSlotSource(original.selector(), rewrite);
+            target.owner().add(target.key(), replacement);
         }
     }
 

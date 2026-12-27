@@ -10,6 +10,7 @@ import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.export.PatchPlan.FluidEdit;
 import dev.lasu.matchpatch.core.export.PatchPlan.RecipeRewrite;
 import dev.lasu.matchpatch.core.model.FluidCatalog;
+import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.RecipeFluids;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RecipeJsonIngredients;
@@ -147,7 +148,7 @@ class FluidRecipeTest {
                 "fluidInput":{"amount":1000,"tag":"minecraft:water"},"gasInput":{"amount":1000,"gas":"mod:steam"},
                 "output":{"amount":1,"slurry":"mod:salt"},"metadata":{"fluid":"mod:paint","amount":90}}
                 """).recipes().get(0);
-        assertEquals(List.of(new RecipeFluids.Stack(-1, false, "#minecraft:water", 1000, false)), RecipeFluids.read(machine));
+        assertEquals(List.of(new RecipeFluids.Stack(1, false, "#minecraft:water", 1000, true)), RecipeFluids.read(machine));
         assertEquals("forge:crops", machine.ingredients().get(0).value());
         var refinery = snapshot("forge", """
                 {"type":"pneumaticcraft:refinery","input":{"type":"pneumaticcraft:fluid","amount":10,"tag":"forge:oil"},
@@ -181,8 +182,13 @@ class FluidRecipeTest {
                 {"type":"mekanism:separating","input":{"amount":10,"tag":"minecraft:water"},
                  "leftGasOutput":{"amount":1,"gas":"mekanism:oxygen"}}
                 """);
-        assertEquals(List.of(new RecipeFluids.Stack(-1, false, "#minecraft:water", 10, false)),
+        assertEquals(List.of(new RecipeFluids.Stack(0, false, "#minecraft:water", 10, true)),
                 RecipeFluids.read(other.recipes().get(0)));
+        var separating = plan(other, edit(new FluidEdit(0, false, "#minecraft:water", 10, "minecraft:lava", 20)));
+        assertEquals(parse("""
+                {"type":"mekanism:separating","input":{"amount":20,"fluid":"minecraft:lava"},
+                 "leftGasOutput":{"amount":1,"gas":"mekanism:oxygen"}}
+                """), DatapackExporter.rewrittenRecipes(other, separating).get(ID));
         assertThrows(IllegalArgumentException.class, () -> DatapackExporter.rewrittenRecipes(other, changes));
     }
 
@@ -197,6 +203,9 @@ class FluidRecipeTest {
                 """.formatted(prefix, prefix));
         var grid = UiSyncPayload.recipeGrid(source.recipes().get(0), null, new RecipeConditions(source));
         assertEquals(2, grid.fluids().size());
+        assertEquals("minecraft:obsidian", grid.outputItemId());
+        assertTrue(grid.inferredOutput());
+        assertEquals(false, grid.editableOutput());
         assertFalse(grid.canEditItem(0));
         assertEquals("minecraft:lava", grid.inputFluid(1).selector());
         var changes = plan(source, edit(new FluidEdit(grid.inputFluid(1), "#forge:milk", 1500)));
@@ -217,9 +226,12 @@ class FluidRecipeTest {
         var grid = UiSyncPayload.recipeGrid(source.recipes().get(0), null, new RecipeConditions(source));
         assertEquals(List.of("#c:dusts/redstone"), grid.slots3x3().get(0));
         assertEquals("#c:diesel", grid.inputFluid(1).selector());
+        assertTrue(grid.canEditItem(0));
+        assertFalse(grid.canEditItem(1));
+        assertFalse(grid.canEditItem(2));
         var changes = plan(source, edit(new FluidEdit(grid.inputFluid(1), "minecraft:water", 250)),
                 edit(new FluidEdit(grid.primaryFluid(), "minecraft:lava", 25)),
-                new RecipeRewrite(ID, "#c:dusts/redstone", "item:minecraft:redstone", null));
+                new RecipeRewrite(ID, "#c:dusts/redstone", "item:minecraft:redstone", null, 0));
         var result = DatapackExporter.rewrittenRecipes(source, changes).get(ID);
         assertEquals(parse("""
                 {"type":"pneumaticcraft:thermo_plant","inputs":{"fluid":{"amount":250,"fluid":"minecraft:water"},
@@ -227,6 +239,100 @@ class FluidRecipeTest {
                  "temperature":{"min":373}}
                 """), result);
         assertEquals(result, parse(KubeJSExporter.export(source, changes).get("kubejs/data/pack/recipe/tea.json")));
+    }
+
+    @Test
+    void coalAndCharcoalAreOneAlternativeSlotAndNeverOverwriteTheWaterSlot() {
+        String raw = """
+                {"type":"mekanism:reaction","duration":900,"fluidInput":{"amount":1000,"tag":"minecraft:water"},
+                 "gasInput":{"amount":1000,"gas":"mekanism:oxygen"},"gasOutput":{"amount":1000,"gas":"mekanism:hydrogen"},
+                 "itemInput":{"ingredient":[{"tag":"forge:storage_blocks/coal"},{"tag":"forge:storage_blocks/charcoal"}]},
+                 "itemOutput":{"count":9,"item":"mekanism:dust_sulfur"}}
+                """;
+        var source = snapshot("forge", raw);
+        var grid = UiSyncPayload.recipeGrid(source.recipes().get(0));
+        assertEquals(List.of("#forge:storage_blocks/coal", "#forge:storage_blocks/charcoal"), grid.slots3x3().get(0));
+        assertTrue(grid.canEditItem(0));
+        assertFalse(grid.canEditItem(1));
+        assertTrue(grid.slots3x3().get(1).isEmpty());
+        assertEquals("#minecraft:water", grid.inputFluid(1).selector());
+        assertEquals(9, grid.outputCount());
+        var bulk = plan(source, new RecipeRewrite(ID, "#forge:storage_blocks/coal", "item:minecraft:coal_block", null));
+        var recipe = DatapackExporter.rewrittenRecipes(source, bulk).get(ID);
+        assertEquals(parse(raw.replace("\"tag\":\"forge:storage_blocks/coal\"", "\"item\":\"minecraft:coal_block\"")), recipe);
+    }
+
+    @Test
+    void changesAnItemAndFluidTogetherWhilePreservingAmountsAndGasFields() {
+        var source = snapshot("forge", """
+                {"type":"mekanism:reaction","itemInput":{"amount":2,"ingredient":{"tag":"forge:fuels/bio"}},
+                 "fluidInput":{"amount":10,"tag":"minecraft:water"},"gasInput":{"amount":100,"gas":"mekanism:hydrogen"},
+                 "gasOutput":{"amount":100,"gas":"mekanism:ethene"},"itemOutput":{"item":"mekanism:substrate"}}
+                """);
+        var grid = UiSyncPayload.recipeGrid(source.recipes().get(0), null, new RecipeConditions(source));
+        assertEquals(List.of("#forge:fuels/bio"), grid.slots3x3().get(0));
+        assertEquals(2, grid.inputCount(0));
+        assertTrue(grid.canEditItem(0));
+        assertFalse(grid.canEditItem(1));
+        assertEquals("mekanism:substrate", grid.outputItemId());
+        assertEquals(false, grid.editableOutput());
+        var changes = plan(source, new RecipeRewrite(ID, "#forge:fuels/bio", "item:minecraft:apple", null, 0),
+                edit(new FluidEdit(grid.inputFluid(1), "minecraft:water", 25)));
+        var result = DatapackExporter.rewrittenRecipes(source, changes).get(ID);
+        assertEquals(parse("""
+                {"type":"mekanism:reaction","itemInput":{"amount":2,"ingredient":{"item":"minecraft:apple"}},
+                 "fluidInput":{"amount":25,"fluid":"minecraft:water"},"gasInput":{"amount":100,"gas":"mekanism:hydrogen"},
+                 "gasOutput":{"amount":100,"gas":"mekanism:ethene"},"itemOutput":{"item":"mekanism:substrate"}}
+                """), result);
+        assertEquals(2, ApplyVerification.verify(snapshot("forge", result.toString()), changes).recipeRewrites().confirmed());
+        assertThrows(IllegalArgumentException.class, () -> DatapackExporter.rewrittenRecipes(source,
+                plan(source, new RecipeRewrite(ID, null, null, 5))));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"mekanism:crushing", "mekanism:enriching"})
+    void nestedItemSlotsProtectPredicatesAndNeverAppendToTheWrapper(String type) {
+        String raw = """
+                {"type":"%s","input":{"amount":8,"ingredient":{"tag":"forge:dusts/wood"}},
+                 "output":{"item":"mekanism:dust_charcoal"}}
+                """.formatted(type);
+        var source = snapshot("forge", raw);
+        var live = List.of(new IngredientRef("tag", "forge:dusts/wood", 1));
+        assertEquals(8, source.recipes().get(0).ingredients().get(0).count());
+        assertEquals(source.recipes().get(0).ingredients(), RecipeJsonIngredients.fallback(live, raw));
+        var script = List.of(new IngredientRef("item", "pack:sawdust", 1));
+        assertEquals(script, RecipeJsonIngredients.fallback(script, raw));
+        var edit = plan(source, new RecipeRewrite(ID, "#forge:dusts/wood", "item:minecraft:stick", null, 0));
+        var grid = UiSyncPayload.recipeGrid(source.recipes().get(0));
+        assertTrue(grid.canEditItem(0));
+        assertEquals(8, grid.inputCount(0));
+        assertFalse(grid.canEditItem(1));
+        assertEquals(parse(raw.replace("\"tag\":\"forge:dusts/wood\"", "\"item\":\"minecraft:stick\"")),
+                DatapackExporter.rewrittenRecipes(source, edit).get(ID));
+        for (String guarded : List.of(raw.replace("\"tag\"", "\"custom\":1,\"tag\""),
+                raw.replace("\"amount\":8", "\"amount\":0.5"), raw.replace("\"amount\":8", "\"type\":\"pack:predicate\""))) {
+            var other = snapshot("forge", guarded);
+            assertFalse(UiSyncPayload.recipeGrid(other.recipes().get(0)).canEditItem(0));
+            assertThrows(IllegalArgumentException.class, () -> DatapackExporter.rewrittenRecipes(other, edit));
+        }
+        assertThrows(IllegalArgumentException.class, () -> DatapackExporter.rewrittenRecipes(source,
+                plan(source, new RecipeRewrite(ID, null, "item:minecraft:stick", null, 1))));
+    }
+
+    @Test
+    void neverInventsAnItemFromAGasOrAnUnknownSerializer() {
+        for (String json : List.of("""
+                {"type":"mekanism:reaction","itemOutput":{"gas":"pack:steam","amount":42}}
+                """, """
+                {"type":"pack:reactor","itemOutput":{"item":"pack:steam"}}
+                """, """
+                {"type":"pneumaticcraft:thermo_plant","item_output":{"item":"pack:tea","chance":0.5}}
+                """)) {
+            var grid = UiSyncPayload.recipeGrid(snapshot("forge", json).recipes().get(0));
+            assertEquals("minecraft:air", grid.outputItemId());
+            assertFalse(grid.inferredOutput());
+            assertEquals(false, grid.editableOutput());
+        }
     }
 
     @Test

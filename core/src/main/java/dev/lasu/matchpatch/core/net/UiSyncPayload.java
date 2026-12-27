@@ -16,6 +16,7 @@ import dev.lasu.matchpatch.core.export.DatapackExporter;
 import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.model.FluidCatalog;
 import dev.lasu.matchpatch.core.model.IngredientRef;
+import dev.lasu.matchpatch.core.model.MachineItems;
 import dev.lasu.matchpatch.core.model.RecipeFluids;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
 import dev.lasu.matchpatch.core.model.RecipeJsonIngredients;
@@ -45,16 +46,19 @@ public final class UiSyncPayload {
         SAVE_COMPANION_CONFIG, EXPORT_PROJECT, IMPORT_PROJECT
     }
 
+    /** Omitted on ordinary crafting grids and older payloads. */
+    public record RecipeHints(boolean missingSource, boolean inferredOutput, int firstInputCount) {}
+
     /** Slots run left to right, top to bottom. Each one lists candidate item IDs or #tags, and is empty when blank. */
     public record RecipeGridInfo(String recipeId, String recipeType, String outputItemId, int outputCount,
                                  List<List<String>> slots3x3, boolean shaped, Boolean editableInputs,
                                  Boolean editableOutput, Integer maxOutput, List<RecipeFluids.Stack> fluids,
-                                 Integer lockedSlots) {
+                                 Integer lockedSlots, RecipeHints hints) {
         public RecipeGridInfo(String recipeId, String recipeType, String outputItemId, int outputCount,
                               List<List<String>> slots3x3, boolean shaped, Boolean editableInputs,
                               Boolean editableOutput, Integer maxOutput) {
             this(recipeId, recipeType, outputItemId, outputCount, slots3x3, shaped, editableInputs, editableOutput,
-                    maxOutput, List.of(), null);
+                    maxOutput, List.of(), null, null);
         }
 
         public RecipeGridInfo(String recipeId, String recipeType, String outputItemId, int outputCount,
@@ -71,6 +75,12 @@ public final class UiSyncPayload {
         /** The largest output count Minecraft accepts: the result's max stack size (64 when unknown). */
         public int outputLimit() {
             return maxOutput == null || maxOutput <= 0 ? 64 : Math.max(maxOutput, outputCount);
+        }
+
+        public boolean missingSource() { return hints != null && hints.missingSource(); }
+        public boolean inferredOutput() { return hints != null && hints.inferredOutput(); }
+        public int inputCount(int slot) {
+            return hints != null && slot == 0 ? Math.max(1, hints.firstInputCount()) : 1;
         }
 
         /** Each set bit protects a constrained ingredient, a fluid or an unavailable insertion position. */
@@ -252,7 +262,7 @@ public final class UiSyncPayload {
                 if (!DatapackExporter.outputCountEditable(recipe.type(), snapshot.loader())) {
                     grid = new RecipeGridInfo(grid.recipeId(), grid.recipeType(), grid.outputItemId(), grid.outputCount(),
                             grid.slots3x3(), grid.shaped(), grid.editableInputs(), false, grid.maxOutput(),
-                            grid.fluids(), grid.lockedSlots());
+                            grid.fluids(), grid.lockedSlots(), grid.hints());
                 }
                 result.add(grid);
             }
@@ -271,6 +281,8 @@ public final class UiSyncPayload {
     public static RecipeGridInfo recipeGrid(RecipeInfo recipe, Integer maxOutput, RecipeConditions conditions) {
         Grid grid = null;
         boolean output = false;
+        MachineItems.Preview preview = null;
+        int firstCount = 1;
         List<RecipeFluids.Stack> fluids = List.of();
         if (recipe.rewritable()) {
             try {
@@ -280,10 +292,22 @@ public final class UiSyncPayload {
                     active = conditions == null ? null : conditions.editableRecipe(active, recipe.type());
                 }
                 if (active != null) {
-                    grid = parse(active);
+                    var input = MachineItems.input(active, recipe.type());
+                    if (input == null) {
+                        grid = parse(active);
+                    } else {
+                        var slots = blank();
+                        slots.set(0, candidates(input.selector()));
+                        firstCount = input.count();
+                        // Only the named item field exists. The other eight cells are never insertion points.
+                        grid = new Grid(slots, false, true, (1 << SLOTS) - 2);
+                    }
                     fluids = conditions == null ? RecipeFluids.read(active, recipe.type())
                             : conditions.previewFluids(active, recipe.type());
                     output = DatapackExporter.hasItemOutput(active, recipe);
+                    if (recipe.resultItem() == null || "minecraft:air".equals(recipe.resultItem())) {
+                        preview = MachineItems.preview(active, recipe.type());
+                    }
                 }
             } catch (JsonParseException ignored) {
                 // The live ingredients below still describe the recipe.
@@ -293,9 +317,12 @@ public final class UiSyncPayload {
                 && (!grid.editableInputs() || fluids.stream().noneMatch(f -> !f.output() && f.slot() >= 0)))) {
             grid = fallback(recipe);
         }
-        return new RecipeGridInfo(recipe.id(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
+        var hints = !recipe.rewritable() || preview != null || firstCount > 1
+                ? new RecipeHints(!recipe.rewritable(), preview != null, firstCount) : null;
+        return new RecipeGridInfo(recipe.id(), recipe.type(), preview == null ? recipe.resultItem() : preview.item(),
+                preview == null ? recipe.resultCount() : preview.count(),
                 grid.slots(), grid.shaped(), grid.editableInputs() ? null : false, output ? null : false,
-                maxOutput == null || maxOutput == 64 ? null : maxOutput, fluids, grid.locked() == 0 ? null : grid.locked());
+                maxOutput == null || maxOutput == 64 ? null : maxOutput, fluids, grid.locked() == 0 ? null : grid.locked(), hints);
     }
 
     private static Grid parse(JsonObject json) {

@@ -23,10 +23,20 @@ public final class RecipeJsonIngredients {
     private RecipeJsonIngredients() {}
 
     public static List<IngredientRef> fallback(List<IngredientRef> live, String rawJson) {
-        if (!live.isEmpty() || rawJson == null) return live;
+        if (rawJson == null || (!live.isEmpty() && !(rawJson.contains("mekanism:") && rawJson.contains("\"amount\"")))) {
+            return live;
+        }
         try {
             var json = JsonParser.parseString(rawJson);
-            return json.isJsonObject() ? items(json.getAsJsonObject()) : List.of();
+            if (!json.isJsonObject()) return live;
+            var source = json.getAsJsonObject();
+            if (live.isEmpty()) return items(source);
+            // Some machines expose the selector to Minecraft but keep its quantity in a separate wrapper.
+            var input = MachineItems.input(source, string(source.get("type")));
+            if (input == null || input.count() == 1) return live;
+            return live.stream().map(ref -> ref.count() == 1 && contains(input.selector(),
+                    ("tag".equals(ref.kind()) ? "#" : "") + ref.value())
+                    ? new IngredientRef(ref.kind(), ref.value(), input.count()) : ref).toList();
         } catch (JsonParseException ignored) {
             return List.of();
         }
@@ -54,6 +64,12 @@ public final class RecipeJsonIngredients {
     }
 
     private static void visit(JsonObject recipe, boolean repeatSymbols, Visitor visitor) {
+        var input = MachineItems.input(recipe, string(recipe.get("type")));
+        if (input != null) {
+            collect(input.selector(), value -> input.owner().add(input.key(), value),
+                    (ref, replace) -> visitor.found(new IngredientRef(ref.kind(), ref.value(), input.count()), replace));
+            return;
+        }
         if (recipe.has("pattern") && recipe.get("pattern").isJsonArray()
                 && recipe.has("key") && recipe.get("key").isJsonObject()) {
             var keys = recipe.getAsJsonObject("key");

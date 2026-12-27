@@ -189,6 +189,8 @@ final class DiagnosticIndex {
                 }
                 boolean sameName = makesItsName(id, grid);
                 if (!sameName || row.kind() == Kind.PACK) lines.add(grid.recipeType());
+                if (grid.missingSource()) lines.add("No recipe JSON. Check the mod or script that adds it.");
+                if (grid.inferredOutput()) lines.add("Result shown from recipe JSON. Count is read only.");
                 if (grid.primaryFluid() == null) {
                     lines.add(grid.outputItemId() == null || grid.outputItemId().equals("minecraft:air")
                             ? "Dynamic or unknown result" : "Makes " + grid.outputCount() + " x "
@@ -222,7 +224,8 @@ final class DiagnosticIndex {
                             available |= items.contains(entry);
                         }
                     }
-                    lines.add("S" + name + " • " + String.join(" or ", alternatives));
+                    int amount = grid.inputCount(first - 1);
+                    lines.add("S" + name + " • " + (amount > 1 ? amount + "x " : "") + String.join(" or ", alternatives));
                     if (!available) lines.add("No registered match for s" + name + ". Inspect its inputs.");
                 }
                 if (inputs == 0) lines.add("No visible inputs. This may be a special recipe.");

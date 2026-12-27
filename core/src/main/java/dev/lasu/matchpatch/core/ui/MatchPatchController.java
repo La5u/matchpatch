@@ -1990,7 +1990,7 @@ public final class MatchPatchController {
             if (finding != null) checkbox(x + 3, y + 6, staged.hasRewrite(finding), fixable(finding));
             var grid = grids.get(row.id());
             var primary = grid == null ? null : grid.primaryFluid();
-            String icon = itemIcon(row.result());
+            String icon = itemIcon(grid == null ? row.result() : grid.outputItemId());
             if (primary != null) drawFluidIcon(shownFluid(grid, primary), x + 17, y + 3);
             else drawItem(icon, x + 17, y + 3);
             String note = recipeNotes.getOrDefault(row, "");
@@ -2021,14 +2021,21 @@ public final class MatchPatchController {
                 renderFluids(selectedGrid(), mouseX, mouseY);
                 y += fluidList.rows().size() * FLUID_ROW + 3;
             }
-            if (finding != null) {
+            if (selectedGrid() != null && selectedGrid().missingSource() && !staged.isRemoved(selectedRecipe.id())) {
+                wrapped("Read only. No recipe JSON was found. Check the mod or script that adds it.",
+                        sideX, y, sideWidth, bottom, GRAY);
+            } else if (finding != null) {
                 y = renderSuggestion(finding, y, mouseX, mouseY);
                 String score = lowConfidence(finding.confidence());
                 wrapped((score == null ? "" : score + " confidence. ") + finding.reason(),
                         sideX, y, sideWidth, bottom, GRAY);
             } else if (!fluidList.rows().isEmpty() && y + LINE <= bottom && !staged.isRemoved(selectedRecipe.id())) {
                 boolean writable = fluidList.rows().stream().anyMatch(fluid -> canEditFluid(selectedGrid(), fluid));
-                text(writable ? "Click a fluid to edit it" : "Read-only fluid data", sideX, y + 1, sideWidth, GRAY);
+                boolean item = canEditInputs(selectedGrid()) && inputSlots(selectedGrid()).stream()
+                        .anyMatch(slot -> selectedGrid().canEditItem(slot.index()));
+                String hint = writable ? (item ? "Click an item or fluid" : "Click a fluid to edit it")
+                        : (item ? "Click an item to edit it" : "Read-only fluid data");
+                text(hint, sideX, y + 1, sideWidth, GRAY);
             } else if (fluidList.rows().isEmpty() && y + LINE <= bottom && canEditInputs(selectedGrid())
                     && inputSlots(selectedGrid()).stream().anyMatch(slot -> selectedGrid().canEditItem(slot.index()))) {
                 text("Click an input to edit it", sideX, y + 1, sideWidth, GRAY);
@@ -2175,7 +2182,8 @@ public final class MatchPatchController {
         if (grid != null && grid.primaryFluid() != null) name = fluidName(shownFluid(grid, grid.primaryFluid()));
         text(name, sideX, y, sideWidth, WHITE);
         String shape = grid == null ? "" : WoodOrigins.path(String.valueOf(grid.recipeType()));
-        text(shape.isEmpty() ? recipe : titleCase(shape), sideX, y + LINE, sideWidth, GRAY);
+        String kind = shape.isEmpty() ? recipe : titleCase(shape);
+        text(grid != null && grid.inferredOutput() ? kind + " · JSON preview" : kind, sideX, y + LINE, sideWidth, GRAY);
         if (inside(mouseX, mouseY, sideX, y, sideWidth, 2 * LINE)) {
             hoverId = recipe;
             hoverText = lines(recipe);
@@ -2208,6 +2216,7 @@ public final class MatchPatchController {
             if (inside(mouseX, mouseY, outX - 1, outY - 1, 18, 18)) {
                 hoverItem = output;
                 hoverText = lines(output == null ? "Dynamic or unknown result" : null,
+                        grid.inferredOutput() ? "Result from recipe JSON. Count is read only." : null,
                         count == grid.outputCount() ? null : "Was: x" + grid.outputCount());
             }
         }
@@ -2257,9 +2266,15 @@ public final class MatchPatchController {
         drawSlot(slot.x(), slot.y(), !replacements.isEmpty());
         String icon = cycle(List.copyOf(shown));
         drawItem(icon, slot.x(), slot.y());
+        int amount = grid.inputCount(slot.index());
+        if (amount > 1) {
+            String count = amount <= 99 ? Integer.toString(amount) : "99+";
+            host.drawString(count, slot.x() + 16 - host.textWidth(count), slot.y() + 8, WHITE, true);
+        }
         if (inside(mouseX, mouseY, slot.x() - 1, slot.y() - 1, 18, 18)) {
             hoverItem = icon;
             var details = new ArrayList<String>();
+            if (amount > 1) details.add("Requires " + amount + " items");
             // The item itself is already named above, so only tags and lists add something.
             replacements.stream().filter(value -> !value.equals(icon)).forEach(details::add);
             boolean changed = exact != null || candidates.stream().anyMatch(id -> staged.replacement(grid.recipeId(), id) != null);

@@ -9,7 +9,8 @@ import java.util.Set;
 
 /** Schema-defined positions for machines that keep their fluid stacks in named fields. */
 final class MachineFluidFields {
-    private static final Set<String> TYPES = Set.of("mekanism:evaporating", "pneumaticcraft:fluid_mixer",
+    private static final Set<String> TYPES = Set.of("mekanism:evaporating", "mekanism:reaction", "mekanism:washing",
+            "mekanism:separating", "pneumaticcraft:fluid_mixer", "pneumaticcraft:heat_frame_cooling",
             "pneumaticcraft:thermo_plant", "pneumaticcraft:refinery");
 
     private MachineFluidFields() {}
@@ -44,6 +45,19 @@ final class MachineFluidFields {
             case "mekanism:evaporating" -> {
                 fields.add(new Field(recipe.get("input"), 0, false, Format.MEKANISM));
                 fields.add(new Field(recipe.get("output"), 0, true, Format.MEKANISM));
+            }
+            case "mekanism:reaction" -> fields.add(new Field(recipe.get("fluidInput"), 1, false, Format.MEKANISM));
+            case "mekanism:washing" -> fields.add(new Field(recipe.get("fluidInput"), 0, false, Format.MEKANISM));
+            case "mekanism:separating" -> fields.add(new Field(recipe.get("input"), 0, false, Format.MEKANISM));
+            case "pneumaticcraft:heat_frame_cooling" -> {
+                var input = object(recipe.get("input"));
+                if (input.has("type")) {
+                    if ("pneumaticcraft:fluid".equals(RecipeFluids.string(input.get("type")))) {
+                        fields.add(new Field(input, 0, false, Format.PNEUMATIC));
+                    }
+                } else {
+                    fields.add(new Field(input.get("fluid"), 0, false, Format.PNEUMATIC_NEO));
+                }
             }
             case "pneumaticcraft:fluid_mixer" -> {
                 for (int i = 0; i < 2; i++) {

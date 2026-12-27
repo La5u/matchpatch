@@ -76,7 +76,7 @@ public final class RecipeFluids {
             if (input == null) continue;
             boolean output = "fluid".equals(field) && ("kaleidoscope_tavern:pressing_tub".equals(type)
                     || "EMPTYING".equals(string(recipe.get("mode"))));
-            boolean explicit = field.contains("fluid") || field.contains("Fluid") || "mekanism:separating".equals(type);
+            boolean explicit = field.contains("fluid") || field.contains("Fluid");
             if (explicit && string(input) != null) {
                 add(stacks, -1, output, string(input), amount(recipe.get("fluid_amount")), false);
             } else {

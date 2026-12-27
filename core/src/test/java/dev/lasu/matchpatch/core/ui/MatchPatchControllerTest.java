@@ -1183,7 +1183,7 @@ class MatchPatchControllerTest {
         controller.render(SLOT_X, SLOT_Y);
         assertTrue(host.text.contains("Tea"));
         assertTrue(host.text.contains("54000 droplets"));
-        assertTrue(host.text.contains("Click a fluid to edit it"));
+        assertTrue(host.text.contains("Click an item or fluid"));
         assertFalse(host.text.contains("x0"));
         assertTrue(host.tooltip.contains("Fluid input · 27000 droplets"));
         assertTrue(host.tooltip.contains("minecraft:water"));
@@ -1291,6 +1291,24 @@ class MatchPatchControllerTest {
         host.press("action.apply");
         var changes = host.request.plan().recipeRewrites();
         assertEquals(new PatchPlan.FluidEdit(1, true, "pack:tea", 250, "pack:tea", 350), changes.get(0).fluid());
+    }
+
+    @Test
+    void machinePreviewShowsAmountsAndExplainsWhenNoRecipeSourceExists() {
+        openMachine("forge", "mekanism:reaction", "minecraft:air", """
+                {"type":"mekanism:reaction","itemInput":{"amount":2,"ingredient":{"item":"pack:leaf"}},
+                 "fluidInput":{"amount":1000,"fluid":"minecraft:water"},"itemOutput":{"item":"pack:tea"}}
+                """);
+        host.textBoxes.get("search").accept("pack:tea");
+        controller.render(SLOT_X, SLOT_Y);
+        assertTrue(host.text.contains("Reaction · JSON preview"), host.text.toString());
+        assertTrue(host.tooltip.contains("Requires 2 items"));
+        assertTrue(host.tooltip.contains("Click to edit"));
+        assertFalse(host.buttons.get("output.plus").active);
+        openMachine("forge", "minecraft:crafting_shapeless", "pack:tea", null);
+        controller.render(0, 0);
+        assertTrue(String.join(" ", host.text).contains("No recipe JSON was found"));
+        assertFalse(host.buttons.get("output.plus").active);
     }
 
     @Test
