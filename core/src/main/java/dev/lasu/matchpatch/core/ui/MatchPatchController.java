@@ -896,11 +896,30 @@ public final class MatchPatchController {
     }
 
     private String recipeTitle(RecipeRow row) {
+        var grid = grids.get(row.id());
+        if (grid != null && grid.primaryFluid() != null) return fluidName(shownFluid(grid, grid.primaryFluid()));
         return grids.containsKey(row.id()) ? recipeName(row.id()) : itemName(row.result());
     }
 
     private static String fluidName(String selector) {
         return selector.startsWith("#") ? shortTag(selector) : titleCase(WoodOrigins.path(selector));
+    }
+
+    private String shownFluid(RecipeGridInfo grid, RecipeFluids.Stack fluid) {
+        var change = staged.fluidEdit(grid.recipeId(), fluid);
+        return change == null ? fluid.selector() : change.to();
+    }
+
+    private String fluidTagSummary(String selector, boolean full) {
+        if (!selector.startsWith("#")) return null;
+        var members = payload.diagnostics().fluids().members(selector);
+        if (members.isEmpty()) return null;
+        String count = members.size() + (members.size() == 1 ? " fluid" : " fluids");
+        return count + " · " + (full ? some(members, 12) : some(members.stream().map(MatchPatchController::fluidName).toList(), 3));
+    }
+
+    private static String shortFluidValue(String value, String unit) {
+        return ID.matcher(value.replace(" " + unit + " · ", " ")).replaceAll(match -> fluidName(match.group()));
     }
 
     private boolean matchesMachine(RecipeGridInfo grid) {
@@ -965,6 +984,12 @@ public final class MatchPatchController {
             var details = new ArrayList<String>();
             if (!title.equals(change.label())) details.add(change.label());
             details.addAll(change.details());
+            if (change.label().contains(" / Fluid ")) {
+                String unit = RecipeFluids.editUnit(payload.report().loader());
+                rows.add(new ReviewRow(null, title + " · " + unit, shortFluidValue(change.before(), unit) + " -> ",
+                        shortFluidValue(change.after(), unit), List.copyOf(details)));
+                continue;
+            }
             rows.add(new ReviewRow(first.startsWith("#") && split > 0 ? change.label().substring(split + 3) : null, title,
                     change.before().equals(StagedChanges.NO_PATCH) ? "" : change.before() + " -> ", change.after(), List.copyOf(details)));
         }
@@ -1953,7 +1978,7 @@ public final class MatchPatchController {
             var grid = grids.get(row.id());
             var primary = grid == null ? null : grid.primaryFluid();
             String icon = itemIcon(row.result());
-            if (primary != null) drawFluidIcon(primary.selector(), x + 17, y + 3);
+            if (primary != null) drawFluidIcon(shownFluid(grid, primary), x + 17, y + 3);
             else drawItem(icon, x + 17, y + 3);
             String note = recipeNotes.getOrDefault(row, "");
             if (primary != null) note = fluidAmount(grid, primary) + (note.isBlank() ? "" : " · " + note);
@@ -1988,6 +2013,9 @@ public final class MatchPatchController {
                 String score = lowConfidence(finding.confidence());
                 wrapped((score == null ? "" : score + " confidence. ") + finding.reason(),
                         sideX, y, sideWidth, bottom, GRAY);
+            } else if (!fluidList.rows().isEmpty() && y + LINE <= bottom && !staged.isRemoved(selectedRecipe.id())) {
+                boolean writable = fluidList.rows().stream().anyMatch(fluid -> canEditFluid(selectedGrid(), fluid));
+                text(writable ? "Click a fluid to edit it" : "Read-only fluid data", sideX, y + 1, sideWidth, GRAY);
             } else if (fluidList.rows().isEmpty() && y + LINE <= bottom && canEditInputs(selectedGrid())
                     && inputSlots(selectedGrid()).stream().anyMatch(slot -> selectedGrid().canEditItem(slot.index()))) {
                 text("Click an input to edit it", sideX, y + 1, sideWidth, GRAY);
@@ -2052,13 +2080,16 @@ public final class MatchPatchController {
     private void renderPicker(int mouseX, int mouseY) {
         if (editingFluid != null) {
             String unit = RecipeFluids.editUnit(payload.report().loader());
+            String original = fluidName(editingFluid.selector()) + " · " + editingFluid.amount() + " " + unit;
+            text("Original " + (editingFluid.output() ? "output" : "input") + " · " + original,
+                    left + 3, top + 5, recipeList.rowWidth() - 6, GRAY);
             boolean invalid = fluidQuantity() <= 0;
             text(invalid ? "Enter a positive amount" : editingFluid.output() ? "Edit fluid output" : "Edit fluid input",
                     sideX, top + 19, sideWidth, invalid ? RED : WHITE);
             text(fluidTarget, sideX, top + 29, sideWidth, AQUA);
             host.drawString(unit, sideX + sideWidth - host.textWidth(unit), top + 44, WHITE, true);
             if (inside(mouseX, mouseY, sideX, top + 19, sideWidth, 2 * LINE)) {
-                hoverText = tooltipLines(fluidTarget, "Original " + editingFluid.describe(payload.report().loader(),
+                hoverText = tooltipLines(fluidTarget, fluidTagSummary(fluidTarget, true), "Original " + editingFluid.describe(payload.report().loader(),
                         selectedGrid().recipeType()), "Choose a fluid, then Stage.");
             }
             renderPickerChoices(mouseX, mouseY, fluidTarget);
@@ -2081,11 +2112,15 @@ public final class MatchPatchController {
             if (row.id().equals(replacement)) outline(x, y, width, ROW, GOLD);
             if (editingFluid != null) drawFluidIcon(row.id(), x + 3, y + 3);
             else drawItem(cycle(List.of(row.id())), x + 3, y + 3);
-            text(row.name(), x + 23, y + (row.name().equals(row.id()) ? 7 : 2), width - 26, WHITE);
-            if (!row.name().equals(row.id())) text(row.id(), x + 23, y + 12, width - 26, GRAY);
+            String tag = editingFluid == null ? null : fluidTagSummary(row.id(), false);
+            String subtitle = tag != null ? tag : row.name().equals(row.id()) ? null : row.id();
+            text(row.name(), x + 23, y + (subtitle == null ? 7 : 2), width - 26, WHITE);
+            if (subtitle != null) text(subtitle, x + 23, y + 12, width - 26, GRAY);
             if (hovered) {
                 hoverId = row.id();
-                if (cut(row.name(), width - 26) || cut(row.id(), width - 26)) {
+                if (tag != null) {
+                    hoverText = tooltipLines(row.id(), fluidTagSummary(row.id(), true));
+                } else if (cut(row.name(), width - 26) || cut(row.id(), width - 26)) {
                     hoverText = lines(row.name(), row.name().equals(row.id()) ? null : row.id());
                 }
             }
@@ -2123,7 +2158,9 @@ public final class MatchPatchController {
     private int renderRecipe(String recipe, String result, HardcodedRecipeFinding finding, int mouseX, int mouseY) {
         RecipeGridInfo grid = grids.get(recipe);
         int y = top + 19;
-        text(grid == null ? itemName(result) : recipeName(recipe), sideX, y, sideWidth, WHITE);
+        String name = grid == null ? itemName(result) : recipeName(recipe);
+        if (grid != null && grid.primaryFluid() != null) name = fluidName(shownFluid(grid, grid.primaryFluid()));
+        text(name, sideX, y, sideWidth, WHITE);
         String shape = grid == null ? "" : WoodOrigins.path(String.valueOf(grid.recipeType()));
         text(shape.isEmpty() ? recipe : titleCase(shape), sideX, y + LINE, sideWidth, GRAY);
         if (inside(mouseX, mouseY, sideX, y, sideWidth, 2 * LINE)) {
@@ -2230,7 +2267,7 @@ public final class MatchPatchController {
     private void renderFluids(RecipeGridInfo grid, int mouseX, int mouseY) {
         fluidList.render(host, mouseX, mouseY, (fluid, x, y, width, hovered) -> {
             var change = staged.fluidEdit(grid.recipeId(), fluid);
-            String selector = change == null ? fluid.selector() : change.to();
+            String selector = shownFluid(grid, fluid);
             boolean missing = payload.diagnostics().fluids().available() && !payload.diagnostics().fluids().contains(selector);
             String amount = fluidAmount(grid, fluid);
             int right = x + width - 2 - host.textWidth(amount);
@@ -2246,7 +2283,7 @@ public final class MatchPatchController {
                                boolean editable, int mouseX, int mouseY) {
         var change = staged.fluidEdit(grid.recipeId(), fluid);
         drawSlot(x, y, change != null);
-        drawFluidIcon(change == null ? fluid.selector() : change.to(), x, y);
+        drawFluidIcon(shownFluid(grid, fluid), x, y);
         if (inside(mouseX, mouseY, x - 1, y - 1, 18, 18)) fluidTooltip(grid, fluid, editable);
     }
 
@@ -2265,12 +2302,13 @@ public final class MatchPatchController {
 
     private void fluidTooltip(RecipeGridInfo grid, RecipeFluids.Stack fluid, boolean editable) {
         var change = staged.fluidEdit(grid.recipeId(), fluid);
-        String selector = change == null ? fluid.selector() : change.to();
+        String selector = shownFluid(grid, fluid);
         var catalog = payload.diagnostics().fluids();
         hoverId = selector;
         String amount = fluidAmount(grid, fluid);
         hoverText = tooltipLines((fluid.output() ? "Fluid output" : "Fluid input") + (amount.isEmpty() ? "" : " · " + amount),
-                selector, change == null ? null : "Was " + fluid.describe(payload.report().loader(), grid.recipeType()),
+                selector, fluidTagSummary(selector, true),
+                change == null ? null : "Was " + fluid.describe(payload.report().loader(), grid.recipeType()),
                 catalog.available() && !catalog.contains(selector) ? "No registered fluid matches" : null,
                 !editable ? null : canEditFluid(grid, fluid) ? "Click to edit fluid or amount" : "Read only");
     }

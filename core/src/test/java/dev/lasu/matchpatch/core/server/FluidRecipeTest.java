@@ -69,6 +69,15 @@ class FluidRecipeTest {
     }
 
     @Test
+    void waterTagUsesTheWaterIconEvenWhenAnotherModAddsChocolate() {
+        var catalog = new FluidCatalog(Map.of("minecraft:water", "minecraft:water_bucket",
+                "create:chocolate", "create:chocolate_bucket", "minecraft:empty", "minecraft:air"),
+                Map.of("minecraft:water", List.of("create:chocolate", "minecraft:empty", "minecraft:water")));
+        assertEquals("minecraft:water_bucket", catalog.icon("#minecraft:water"));
+        assertEquals(List.of("create:chocolate", "minecraft:water"), catalog.members("#minecraft:water"));
+    }
+
+    @Test
     void writesNeoForgeTypedSelectorsAndKeepsItemAndFluidOutputsSeparate() {
         var source = snapshot("neoforge", """
                 {"type":"create:mixing","ingredients":[{"type":"neoforge:single","fluid":"minecraft:water","amount":10},

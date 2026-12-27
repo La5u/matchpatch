@@ -1168,6 +1168,7 @@ class MatchPatchControllerTest {
         controller.render(SLOT_X, SLOT_Y);
         assertTrue(host.text.contains("Tea"));
         assertTrue(host.text.contains("54000 droplets"));
+        assertTrue(host.text.contains("Click a fluid to edit it"));
         assertFalse(host.text.contains("x0"));
         assertTrue(host.tooltip.contains("Fluid input · 27000 droplets"));
         assertTrue(host.tooltip.contains("minecraft:water"));
@@ -1181,6 +1182,9 @@ class MatchPatchControllerTest {
         host.text.clear();
         controller.render(270, 132);
         assertTrue(host.text.contains("#c:water"));
+        assertTrue(host.text.contains("1 fluid · Water"));
+        assertTrue(host.tooltip.contains("1 fluid · minecraft:water"));
+        assertTrue(host.text.stream().anyMatch(line -> line.startsWith("Original input · Water")));
         assertFalse(host.text.contains("#c:empty"));
         assertFalse(host.text.contains("#minecraft:planks"));
         controller.mouseClicked(270, 132, 0);
@@ -1206,6 +1210,7 @@ class MatchPatchControllerTest {
         controller.render(362, 100);
         assertTrue(host.tooltip.contains("Fluid output · 9000 droplets"));
         assertTrue(host.tooltip.contains("minecraft:lava"));
+        assertTrue(host.text.contains("Lava"));
         controller.mouseClicked(300, 164, 0);
         host.press("slot.reset");
         assertEquals(1, controller.stagedCount());
@@ -1217,6 +1222,8 @@ class MatchPatchControllerTest {
         controller.render(60, 55);
         assertTrue(host.text.contains("1 recipe"));
         assertTrue(host.text.stream().anyMatch(line -> line.contains("Fluid input")), host.text.toString());
+        assertTrue(host.text.contains("27000 Water -> "), host.text.toString());
+        assertTrue(host.text.contains("81000 #water"), host.text.toString());
         host.press("action.save_draft");
         var changes = host.request.plan().recipeRewrites();
         assertEquals(new PatchPlan.FluidEdit(0, false, "minecraft:water", 27000, "#c:water", 81000),
