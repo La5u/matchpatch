@@ -6,7 +6,7 @@ issueTrackerURL = "https://github.com/La5u/matchpatch/issues"
 [[mods]]
 modId = "matchpatch"
 logoFile = "matchpatch_icon.png"
-version = "0.1.3"
+version = "0.1.4"
 displayName = "Match & Patch"
 authors = "La5u"
 displayURL = "https://github.com/La5u/matchpatch"

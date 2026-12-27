@@ -4,6 +4,16 @@
 
 - Added a read-only, command-only **Fabric 26.2** alpha (`fabric-26.2`, `0.1.0-alpha.1`, Java 25, Fabric Loader `>=0.20.1`, Fabric API) with operator-only `/mp` / `/matchpatch` diagnostics (`status`/`scan`, `diagnose`, `trace`, `sources`, `matrix`, `conflicts`), automatic cache invalidation on successful datapack reload, and chat-length capping (no GUI workbench or disk/datapack writes yet).
 
+## 0.1.4
+
+- **Recipes** groups changes under headings like “Oak Planks → any planks (16 recipes)”. The recipes sit underneath, and hovering the heading shows the full tag ID.
+- Edit fluid inputs, tags, outputs and amounts in supported Create, Mekanism and PneumaticCraft recipes. **Draft → Review** shows amounts in mB or Fabric droplets. Constrained fluid stacks stay read-only.
+- **Diagnose** lists fluid producers, consumers and tag members. Exact IDs rank ahead of similarly named tags. Searching by another ingredient's name finds the recipe without selecting an unrelated fix.
+- Item swaps preserve same-named fluids, machine input quantities, conditions and byproducts. Machines that report no fixed item output can show a read-only JSON preview.
+- **Conflicts** checks simple Create recipes for matching inputs and different results. Apply checks fluid fields again after reload and rolls back if they do not match.
+- `/mp simulate` follows fluid outputs into downstream recipes, including through fluid tags. It warns if a change removes the last visible recipe for a fluid.
+- Added mod JAR checks and disposable server tests with a scripted item, a bucketless fluid sharing its ID, custom recipes and competing mixer outputs.
+
 ## 0.1.3
 
 - Fixed **Undo** refusing to go back past an Apply that removed every fix. It said the patch belonged to another world.

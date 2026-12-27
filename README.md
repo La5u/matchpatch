@@ -5,7 +5,7 @@ Match & Patch finds Minecraft mod conflicts and lets you edit recipes and tags i
 ## What It Does
 
 1. **Items** finds modded food, crops, flowers and wood missing standard `#forge:` (1.20.1) or `#c:` (1.21.1) tags.
-2. **Recipes** flags hardcoded ingredients like `minecraft:cod`. Preview crafting and furnace recipes, swap inputs for items or tags and set output counts from 1 to 64.
+2. **Recipes** flags hardcoded ingredients like `minecraft:cod`. Swap specific items for tags, edit an individual slot or adjust an output count. Supported machine recipes also have separate fluid inputs, outputs and amounts.
 3. **Conflicts** lists duplicate items and recipe collisions. Choose preferred mods in Almost Unified’s `almostunified/unify.json` (1.20.1) or `almostunified/unification/materials.json` (1.21.1). Ignored tags stay untouched.
 4. **Wood & Decor** shows decor coverage by wood set. Toggle Every Compat woods and blocks in `config/everycomp-entries.toml` with automatic backups and Undo.
 5. **Drafts, Projects & Export** saves drafts and shares `.matchpatch.json` projects. Export a standalone datapack (format 15 or 48, with loader-native recipe removal) or KubeJS script. Apply changes, run `/reload` or undo edits in game.
@@ -14,15 +14,37 @@ Match & Patch finds Minecraft mod conflicts and lets you edit recipes and tags i
 
 ### Full workbench targets (1.20.1 / 1.21.1)
 
-Drop the JAR for your loader and Minecraft version into `mods/`:
-- **Forge 1.20.1:** `matchpatch-forge-1.20.1-0.1.3.jar`
-- **NeoForge 1.21.1:** `matchpatch-neoforge-1.21.1-0.1.3.jar`
-- **Fabric 1.20.1:** `matchpatch-fabric-1.20.1-0.1.3.jar` *(requires Fabric API)*
-- **Fabric 1.21.1:** `matchpatch-fabric-1.21.1-0.1.3.jar` *(requires Fabric API)*
+Drop the JAR for your loader and Minecraft version into `mods/`. Use the same version on the server and the operator's client.
+
+| Target | Workbench JAR |
+| --- | --- |
+| Forge 1.20.1 | `matchpatch-forge-1.20.1-0.1.4.jar` |
+| NeoForge 1.21.1 | `matchpatch-neoforge-1.21.1-0.1.4.jar` |
+| Fabric 1.20.1 with Fabric API | `matchpatch-fabric-1.20.1-0.1.4.jar` |
+| Fabric 1.21.1 with Fabric API | `matchpatch-fabric-1.21.1-0.1.4.jar` |
 
 Run `/matchpatch` (or `/mp`, requires operator level 2) in singleplayer or multiplayer to open the native in-game workbench, or set a key for it in Controls.
 
 Ctrl+Z and Ctrl+Y undo and redo edits, Ctrl+F searches, Ctrl+S saves the draft and Ctrl+C copies the ID under the mouse. Shift+click selects a range, and the arrow keys and Enter work in the main list of every tab except Draft.
+
+### Editing recipes
+
+Search **Recipes** for `oak planks`. A heading such as **Oak Planks → any planks (16 recipes)** describes the change for the indented rows below it. Hover to check the tag ID. Tick the heading to stage the whole group, or tick individual rows. **Draft → Review** shows the changes before you apply them.
+
+For machines, search for `fluid`, a recipe ID such as `create:mixing/tea`, or a fluid ID. Click a blue input or output row under the preview. Choose a fluid, type a positive whole amount and press **Stage**. You can also change just the amount. Inputs can use a nonempty fluid tag. Outputs require a specific fluid. Check the tag's members before choosing it. For example, some Create packs include milk and chocolate in `#minecraft:water`.
+
+| Machine recipes with editable plain fluid stacks | Tested loaders | Amount |
+| --- | --- | --- |
+| Create mixing, filling, emptying and compacting | Forge 1.20.1, NeoForge 1.21.1 | mB |
+| Create Fabric mixing, filling, emptying and compacting | Fabric 1.20.1 | droplets |
+| Mekanism evaporation, reaction, washing and separation | Forge 1.20.1 | mB |
+| PneumaticCraft fluid mixer, heat frame cooling, thermo plant and refinery | Forge 1.20.1, NeoForge 1.21.1 | mB |
+
+Match & Patch keeps the recipe's native units. One bucket is 1,000 mB or 81,000 Create Fabric droplets. A bucket icon is optional. Items and fluids can share an ID and still be edited separately.
+
+Mekanism crushing, enriching and reaction recipes keep their item quantities when you replace the item slot. PneumaticCraft thermo plants also expose their nested item input. A **JSON preview** shows the declared item when a machine reports no fixed item output. Its count stays locked.
+
+The editor only writes fluid fields it recognizes for the loader. Filtered potion stacks, NBT or component predicates and unfamiliar fluid layouts stay read-only. Gas and slurry fields are preserved. For a script-only recipe without source JSON, check the script that registers it. The workbench can still show the ingredients Minecraft exposes.
 
 ### Fabric 26.2 read-only alpha (command-only)
 
@@ -33,11 +55,12 @@ Ctrl+Z and Ctrl+Y undo and redo edits, Ctrl+F searches, Ctrl+S saves the draft a
 
 ## Diagnosing compatibility issues
 
-Open **Diagnose** in `/mp`. Type an item ID, recipe ID or `#tag`. Click **All** to cycle between recipes, tags, items, pack layers and loading clues. Scroll the right panel for the evidence behind the selected entry.
+Open **Diagnose** in `/mp`. Type a recipe, item or fluid ID, or a `#tag`. Click **All** to cycle through the filters. Scroll the right panel for the evidence behind the selected entry.
 
 - **Recipe** shows the result, overlapping recipes and visible slot alternatives. An empty tag only blocks a slot when no other displayed alternative resolves. **Open recipe** takes you to the editor.
 - **Tag** lists resolved members, declared child tags and grids using the tag. Where an equivalent tag is available, **Stage bridge** adds it to the draft for review. Click again to unstage.
 - **Item** lists fixed recipes producing the item and grids consuming it directly. Loot, trades, machines and scripts may provide other sources.
+- **Fluid** lists recipes that make or use the fluid, including inputs that accept it through a tag. **Find recipes** opens matching recipes. A fluid tag and an item tag with the same name have separate member lists.
 - **Pack** shows recipe JSON layers in ascending priority. The final layer has the highest file priority. Conditions and scripts can still change the live result.
 - **Log** shows skipped recipes and recognized errors from the server's latest log and most recent crash report. The scanner reads up to 256 KiB from the end of the log and the beginning of the crash report. It sends operators short summaries and recognized identifiers. A historical clue can be stale. Missing clues do not guarantee a healthy pack.
 
@@ -48,10 +71,10 @@ Commands write Markdown in the world's `.matchpatch/` directory on the server. E
 | Example | Report | What to look for |
 | --- | --- | --- |
 | `/mp trace minecraft:crafting_table` | `trace.md` | Routes to an item, alternate inputs and dependency cycles. Also accepts a tag such as `#minecraft:planks`. |
-| `/mp sources` | `sources.md` | Consumed inputs without a visible recipe source, and empty tags. Check non-recipe sources before adding a fix. |
+| `/mp sources` | `sources.md` | Consumed items without a visible recipe source, unresolved fluids and empty tags. Check non-recipe sources before adding a fix. |
 | `/mp matrix` | `matrix.md` | Direct item references, duplicate candidates and recipe collisions grouped by namespace pair. |
 | `/mp matrix minecraft create` | `matrix.md` | Evidence for one pair. This replaces the full matrix report. |
-| `/mp simulate` | `simulation.md` | Predicted recipe collisions, tag size changes, missing inputs, downstream recipes and possible loss of the last fixed recipe for an item. |
+| `/mp simulate` | `simulation.md` | Predicted recipe collisions, tag size changes, missing inputs, downstream uses of items and fluids, and the loss of a visible recipe source. |
 
 For a dry run, stage changes and press **Save** before using `/mp simulate`. It reads the saved recipe and tag plan, excluding unsaved edits and companion configs. The simulation starts with scanned tags and original recipes where available. It cannot fully predict tag removals from a previous patch, runtime scripts or custom machine rules. Check the post-apply verification before distributing a pack.
 
@@ -105,6 +128,8 @@ gradle -p fabric-26.2 build --no-daemon
 ## Offline replay
 
 After building core, run `tools/packtest/replay.sh before/snapshot.json after/snapshot.json` with JDK 17. Pass snapshots from the loader self-test in chronological order. The runner exercises the scanner, network codec, headless workbench, both exporters when edits are available, reports, comparisons and ignore rules in an isolated temporary world. Actual reload and restart checks require Minecraft.
+
+To check recipe JSON directly, run `tools/packtest/replay.sh --recipes 1.20.1 forge /path/to/mods/*.jar`. This reads resources with a synthetic registry. See the [pack tests](tools/packtest/STATUS.md) for running a real server with a custom KubeJS item and fluid sharing one ID.
 
 ## 26.2 support & roadmap
 
