@@ -271,6 +271,21 @@ class MatchPatchControllerTest {
     }
 
     @Test
+    void machineConflictsKeepFluidQuantitiesAndNeverRenderCompoundResultsAsItemIds() {
+        host.names.put("pack:leaf", "Leaf");
+        openConflicts(new RecipeCollisionFinding("collision:a|b", "a:brew", "b:brew", "a", "b",
+                "create:mixing", "500 mB pack:tea", "250 mB pack:milk + minecraft:glass_bottle",
+                "250 mB minecraft:water + pack:leaf", "Check the heat and filters."));
+        assertTrue(host.text.contains("250 mB Water + Leaf"), host.text.toString());
+        assertTrue(host.text.contains("500 mB Tea"));
+        assertTrue(host.icons.values().stream().noneMatch(value -> value.contains(" ")));
+        host.textBoxes.get("search").accept("pack:milk");
+        host.text.clear();
+        controller.render(0, 0);
+        assertTrue(host.text.contains("Mixing, 2 different results"));
+    }
+
+    @Test
     void recipesThatAllClashShareOneHeadingAndOneOfThemStays() {
         openConflicts(clash("a", "b"), clash("a", "c"), clash("b", "c"));
         assertTrue(host.text.contains("Smelting, 3 different results"));

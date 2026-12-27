@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import dev.lasu.matchpatch.core.model.RecipeFluids;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import java.util.Map;
 
@@ -180,6 +181,13 @@ public final class GapAnalyzer {
     private static Set<String> clashInputs(RecipeCollisionFinding clash) {
         if (clash.conflictingInput() == null) return Set.of();
         var inputs = new HashSet<String>();
+        if (RecipeFluids.create(clash.recipeType())) {
+            // Only a bare item ID can be the effect of an item tag addition. Measured entries are fluids.
+            for (String part : clash.conflictingInput().split(" \\+ ")) {
+                if (!part.contains(" ")) inputs.add(part);
+            }
+            return inputs;
+        }
         for (String token : clash.conflictingInput().split("[\\s,;]+")) {
             if (token.indexOf(':') > 0) inputs.add(token.startsWith("#") ? token.substring(1) : token);
         }

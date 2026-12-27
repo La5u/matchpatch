@@ -1,0 +1,9 @@
+{
+  "type": "create:mixing",
+  "ingredients": [
+    { "item": "minecraft:snowball" },
+    { "fluidTag": "minecraft:water", "amount": 88 },
+    { "item": "kubejs:mp_tea_leaf" }
+  ],
+  "results": [{ "fluid": "create:chocolate", "amount": 150 }]
+}

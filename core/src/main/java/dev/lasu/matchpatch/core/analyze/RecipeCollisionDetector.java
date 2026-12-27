@@ -4,7 +4,9 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
+import dev.lasu.matchpatch.core.model.RecipeFluids;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.model.RecipeJsonIngredients;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 
 import java.util.ArrayList;
@@ -27,6 +29,9 @@ public final class RecipeCollisionDetector {
     private static final String CRAFTING = "minecraft:crafting";
     private static final Set<String> COOKING = Set.of(
             "minecraft:smelting", "minecraft:blasting", "minecraft:smoking", "minecraft:campfire_cooking");
+    private static final Set<String> PROCESSING_FIELDS = Set.of("type", "ingredients", "results",
+            "heatRequirement", "heat_requirement", "processingTime", "processing_time",
+            "conditions", "neoforge:conditions", "fabric:load_conditions");
 
     private RecipeCollisionDetector() {}
 
@@ -39,7 +44,7 @@ public final class RecipeCollisionDetector {
         List<RecipeCollisionFinding> findings = new ArrayList<>();
         Map<Bucket, Map<String, List<Input>>> buckets = new HashMap<>();
         for (RecipeInfo recipe : snapshot.recipes().stream().sorted(Comparator.comparing(RecipeInfo::id)).toList()) {
-            Input input = parse(recipe, index, conditions);
+            Input input = parse(recipe, index, conditions, snapshot);
             if (input == null) {
                 continue;
             }
@@ -55,7 +60,7 @@ public final class RecipeCollisionDetector {
             }
             for (Input previous : candidates.values()) {
                 if (!previous.recipe().id().equals(recipe.id())
-                        && !resourceId(previous.recipe().resultItem()).equals(resourceId(recipe.resultItem()))
+                        && !resourceId(previous.result()).equals(resourceId(input.result()))
                         && canCoexist(previous, input)) {
                     var finding = compare(previous, input);
                     if (finding != null) {
@@ -79,12 +84,13 @@ public final class RecipeCollisionDetector {
                 Boolean.valueOf(!entry.getValue()).equals(b.conditions().get(entry.getKey())));
     }
 
-    private static Input parse(RecipeInfo recipe, TagIndex index, RecipeConditions conditions) {
+    private static Input parse(RecipeInfo recipe, TagIndex index, RecipeConditions conditions, RegistrySnapshot snapshot) {
         String type = recipe.type();
-        if (type == null || (!SHAPED.equals(type) && !SHAPELESS.equals(type) && !COOKING.contains(type))
-                || recipe.rawJson() == null || recipe.resultItem() == null
-                || "minecraft:air".equals(resourceId(recipe.resultItem()))
-                || !knownItem(recipe.resultItem(), index)) {
+        if (type == null || recipe.rawJson() == null) return null;
+        boolean processing = RecipeFluids.create(type);
+        if (!processing && ((!SHAPED.equals(type) && !SHAPELESS.equals(type) && !COOKING.contains(type))
+                || recipe.resultItem() == null || "minecraft:air".equals(resourceId(recipe.resultItem()))
+                || !knownItem(recipe.resultItem(), index))) {
             return null;
         }
         try {
@@ -100,6 +106,7 @@ public final class RecipeCollisionDetector {
             if (requirements == null) {
                 return null;
             }
+            if (processing) return processing(recipe, json, index, conditions, requirements, snapshot);
             Grid grid = SHAPED.equals(type) ? grid(json, index) : null;
             List<Set<String>> slots = switch (type) {
                 case SHAPED -> grid == null ? List.of() : grid.cells().stream().filter(cell -> !cell.isEmpty()).toList();
@@ -109,10 +116,82 @@ public final class RecipeCollisionDetector {
             if (slots.isEmpty() || slots.stream().anyMatch(Set::isEmpty)) {
                 return null;
             }
-            return new Input(recipe, COOKING.contains(type) ? type : CRAFTING, slots, grid, requirements);
+            return new Input(recipe, COOKING.contains(type) ? type : CRAFTING, slots, grid, requirements, recipe.resultItem());
         } catch (JsonParseException | IllegalStateException ignored) {
             return null;
         }
+    }
+
+    /** Compare only plain Create stacks. A measured fluid and a same-named item are separate inputs. */
+    private static Input processing(RecipeInfo recipe, JsonObject json, TagIndex index, RecipeConditions conditions,
+                                    Map<JsonElement, Boolean> requirements, RegistrySnapshot snapshot) {
+        var catalog = snapshot.fluids();
+        if (!catalog.available() || !PROCESSING_FIELDS.containsAll(json.keySet())
+                || (json.has("heatRequirement") && json.has("heat_requirement"))) return null;
+        String heat = "none";
+        for (String key : List.of("heatRequirement", "heat_requirement")) {
+            if (json.has(key)) heat = string(json.get(key));
+        }
+        if (heat == null || !Set.of("none", "heated", "superheated").contains(heat)) return null;
+        var inputs = json.get("ingredients");
+        var outputs = json.get("results");
+        if (!smallArray(inputs) || !smallArray(outputs)) return null;
+        var fluids = conditions.previewFluids(json, recipe.type());
+        if (fluids.isEmpty()) return null;
+        String unit = RecipeFluids.unit(snapshot.loader(), recipe.type());
+        Map<Integer, Set<String>> fluidInputs = new HashMap<>();
+        Map<Integer, String> fluidOutputs = new HashMap<>();
+        for (var stack : fluids) {
+            if (!stack.editable() || !catalog.contains(stack.selector())) return null;
+            String amount = stack.amount() + " " + unit + " ";
+            if (stack.output()) {
+                if (stack.selector().startsWith("#")) return null;
+                fluidOutputs.put(stack.slot(), amount + stack.selector());
+            } else {
+                var ids = stack.selector().startsWith("#") ? catalog.members(stack.selector()) : List.of(stack.selector());
+                var options = new TreeSet<String>();
+                for (String id : ids) options.add(amount + id);
+                fluidInputs.put(stack.slot(), options);
+            }
+        }
+        List<Set<String>> slots = new ArrayList<>();
+        for (var element : inputs.getAsJsonArray()) {
+            var choices = fluidInputs.get(slots.size());
+            if (choices == null) {
+                if (!RecipeJsonIngredients.simpleSlot(element)) return null;
+                choices = ingredient(element, index);
+            }
+            if (choices.isEmpty()) return null;
+            slots.add(choices);
+        }
+        var results = new ArrayList<String>();
+        for (var element : outputs.getAsJsonArray()) {
+            String result = fluidOutputs.get(results.size());
+            if (result == null) result = processingItem(element, index);
+            if (result == null) return null;
+            results.add(result);
+        }
+        results.sort(String::compareTo);
+        return new Input(recipe, recipe.type() + "/" + heat, slots, null, requirements, String.join(" + ", results));
+    }
+
+    private static boolean smallArray(JsonElement element) {
+        return element != null && element.isJsonArray() && !element.getAsJsonArray().isEmpty()
+                && element.getAsJsonArray().size() <= 9;
+    }
+
+    private static String processingItem(JsonElement element, TagIndex index) {
+        if (!element.isJsonObject()) return null;
+        var output = element.getAsJsonObject();
+        String key = output.has("id") ? "id" : "item";
+        if (!Set.of(key, "count").containsAll(output.keySet())) return null;
+        String id = resourceId(string(output.get(key)));
+        if (id == null || "minecraft:air".equals(id) || !knownItem(id, index)) return null;
+        if (!output.has("count")) return id;
+        var count = output.get("count");
+        if (!count.isJsonPrimitive() || !count.getAsJsonPrimitive().isNumber()
+                || !count.getAsString().matches("[1-9][0-9]*")) return null;
+        return "1".equals(count.getAsString()) ? id : count.getAsString() + "x " + id;
     }
 
     private static List<Set<String>> shapeless(JsonObject json, TagIndex index) {
@@ -232,8 +311,12 @@ public final class RecipeCollisionDetector {
             // Sorted, so recipes that take the same items in another order get the same witness.
             if (first.grid() == null) Arrays.sort(items);
             witness = first.grid() == null ? String.join(" + ", items) : renderGrid(first.grid(), items);
-            reason = a.station().equals(CRAFTING) ? "Both recipes accept this crafting input."
-                    : "Both recipes accept this input in the same cooking station.";
+            if (RecipeFluids.create(a.recipe().type())) {
+                reason = "Both recipes use these inputs with the same heat requirement. Check machine filters before disabling either.";
+            } else {
+                reason = a.station().equals(CRAFTING) ? "Both recipes accept this crafting input."
+                        : "Both recipes accept this input in the same cooking station.";
+            }
         }
         if (witness == null) {
             return null;
@@ -245,7 +328,7 @@ public final class RecipeCollisionDetector {
         RecipeInfo right = b.recipe();
         return new RecipeCollisionFinding("collision:" + left.id() + "|" + right.id(), left.id(), right.id(),
                 left.modId(), right.modId(), left.type().equals(right.type()) ? left.type() : CRAFTING,
-                left.resultItem(), right.resultItem(), witness, reason);
+                a.result(), b.result(), witness, reason);
     }
 
     private static String shapedWitness(Grid a, Grid b) {
@@ -345,7 +428,7 @@ public final class RecipeCollisionDetector {
     }
 
     private record Input(RecipeInfo recipe, String station, List<Set<String>> slots, Grid grid,
-                         Map<JsonElement, Boolean> conditions) {}
+                         Map<JsonElement, Boolean> conditions, String result) {}
 
     private record Bucket(String station, int slots) {}
 }

@@ -103,7 +103,13 @@ if sys.argv[2] == "1":
     require("output +1 in matchpatch_test:leaf_bundle" in edits["manual recipe edit"], "Missing custom count edit")
     for edit in ("in 134", "out 319"):
         require("matchpatch_test:herbal_tea " + edit in edits["fluid recipe edit"], "Missing custom fluid " + edit)
-    print("Verified custom item, script-only recipe, fluid tag and both custom recipe edits.")
+    audit = json.loads((root / "selftest/audit.json").read_text())
+    iced = {"matchpatch_test:iced_chocolate", "matchpatch_test:iced_tea"}
+    require(any({c["recipeA"], c["recipeB"]} == iced and "88 mB minecraft:water" in c["conflictingInput"]
+                for c in audit["recipeCollisions"]), "Missed a fluid conflict")
+    require(any("disabled " + recipe in edits["disable conflicting recipe"] for recipe in iced),
+            "Expected one of the competing mixer recipes to be disabled")
+    print("Verified custom item, script-only recipe, fluid tag, both custom edits and competing mixer recipes.")
 if any(name.startswith(("create-1.", "create-fabric-")) for name in (root / "mods.txt").read_text().splitlines()):
     fluid = next(s for s in report["steps"] if s["name"] == "fluid recipe edit")
     if not fluid["ok"] or "APPLY" not in fluid["message"]:

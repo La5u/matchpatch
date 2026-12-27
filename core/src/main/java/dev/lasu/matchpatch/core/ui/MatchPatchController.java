@@ -704,8 +704,8 @@ public final class MatchPatchController {
                 var rows = new ArrayList<ConflictRow>();
                 if (clashes == null) clashes = clashes(report.recipeCollisions());
                 for (var clash : clashes) {
-                    if (matches(clash.input()) || clash.findings().stream().anyMatch(f -> matches(f.conflictingInput()))
-                            || clash.recipes().stream().anyMatch(r -> matches(r.recipe(), itemName(r.result())))) {
+                    if (matches(clash.input()) || clash.findings().stream().anyMatch(f -> matches(f.conflictingInput(), f.recipeType()))
+                            || clash.recipes().stream().anyMatch(r -> matches(r.recipe(), r.result(), stackNames(r.result())))) {
                         rows.add(new ConflictHeader(clash));
                         clash.recipes().forEach(recipe -> rows.add(new CollisionRow(clash, recipe)));
                     }
@@ -768,9 +768,22 @@ public final class MatchPatchController {
                 members.add(other);
             }
             shown.addAll(covered);
-            result.add(new Clash(ingredients(finding.conflictingInput()), members.stream().map(recipes::get).toList(), List.copyOf(covered)));
+            String input = RecipeFluids.create(finding.recipeType()) ? stackNames(finding.conflictingInput())
+                    : ingredients(finding.conflictingInput());
+            result.add(new Clash(input, members.stream().map(recipes::get).toList(), List.copyOf(covered)));
         }
         return result;
+    }
+
+    /** Keep fluid amounts and units. Only item IDs should be looked up in the item registry. */
+    private String stackNames(String value) {
+        if (value == null || !value.contains(" ")) return itemName(value);
+        return ITEM_ID.matcher(value).replaceAll(match -> {
+            String before = value.substring(0, match.start());
+            String name = before.endsWith("mB ") || before.endsWith("droplets ")
+                    ? fluidName(match.group()) : itemName(match.group());
+            return java.util.regex.Matcher.quoteReplacement(name);
+        });
     }
 
     /** The preview shows where each ingredient goes, so a heading only counts them. */
@@ -2158,7 +2171,7 @@ public final class MatchPatchController {
     private int renderRecipe(String recipe, String result, HardcodedRecipeFinding finding, int mouseX, int mouseY) {
         RecipeGridInfo grid = grids.get(recipe);
         int y = top + 19;
-        String name = grid == null ? itemName(result) : recipeName(recipe);
+        String name = grid == null ? stackNames(result) : recipeName(recipe);
         if (grid != null && grid.primaryFluid() != null) name = fluidName(shownFluid(grid, grid.primaryFluid()));
         text(name, sideX, y, sideWidth, WHITE);
         String shape = grid == null ? "" : WoodOrigins.path(String.valueOf(grid.recipeType()));
@@ -2376,17 +2389,25 @@ public final class MatchPatchController {
             } else if (row instanceof CollisionRow collision) {
                 boolean removed = staged.isRemoved(collision.recipe());
                 checkbox(x + 3, y + 6, removed, true);
-                String icon = cycle(List.of(collision.self().result()));
-                drawItem(icon, x + 17, y + 3);
-                text(itemName(collision.self().result()), x + 37, y + 2, width - 40,
-                        removed ? GRAY : WHITE);
+                var grid = grids.get(collision.recipe());
+                var primary = grid == null ? null : grid.primaryFluid();
+                String result = collision.self().result();
+                String icon = grid == null ? (result.contains(" ") ? null : itemIcon(result)) : itemIcon(grid.outputItemId());
+                if (primary != null) drawFluidIcon(primary.selector(), x + 17, y + 3);
+                else drawItem(icon, x + 17, y + 3);
+                String name = stackNames(result);
+                text(name, x + 37, y + 2, width - 40, removed ? GRAY : WHITE);
                 text((removed ? "Disabled: " : "") + collision.recipe(), x + 37, y + 12, width - 40,
                         removed ? RED : GRAY);
                 if (hovered) hoverId = collision.recipe();
-                if (hovered && mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) hoverItem = icon;
-                else if (hovered && mouseX < x + CHECKBOX_AREA) {
+                if (hovered && mouseX >= x + CHECKBOX_AREA && mouseX < x + 35) {
+                    if (primary != null) fluidTooltip(grid, primary, false);
+                    else hoverItem = icon;
+                } else if (hovered && mouseX < x + CHECKBOX_AREA) {
                     hoverText = lines(removed ? "Enable" : "Disable");
-                } else if (hovered && cut(collision.recipe(), width - 40)) hoverText = tooltipLines(collision.recipe());
+                } else if (hovered && (cut(collision.recipe(), width - 40) || cut(name, width - 40))) {
+                    hoverText = tooltipLines(collision.recipe(), result);
+                }
             } else if (row instanceof GroupRow group) {
                 renderGroupRow(group.group(), x, y, width, hovered, mouseX);
             }

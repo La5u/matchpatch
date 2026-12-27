@@ -430,7 +430,12 @@ public final class SelfTest {
             controller.mouseClicked(12, y, 0);
             if (controller.stagedCount() != before) {
                 render();
-                return "staged at y=" + y + "; " + apply();
+                var removed = new TreeSet<String>();
+                snapshot.recipes().forEach(r -> removed.add(r.id()));
+                String message = apply();
+                server.snapshot().recipes().forEach(r -> removed.remove(r.id()));
+                if (removed.size() != 1) throw new Failure("Expected one disabled recipe", List.copyOf(removed));
+                return "disabled " + removed.first() + "; " + message;
             }
         }
         return "no conflict row to toggle";
