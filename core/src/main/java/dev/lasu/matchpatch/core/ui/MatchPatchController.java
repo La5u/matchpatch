@@ -1678,7 +1678,7 @@ public final class MatchPatchController {
             stageFluid = button("fluid.stage", "Stage", sideX, y, third, () -> saveFluid(false));
             resetSlot = button("slot.reset", "Reset", sideX + third + 2, y, third, () -> saveFluid(true));
             button("slot.back", "Back", sideX + (third + 2) * 2, y, sideWidth - (third + 2) * 2, this::closePicker);
-            int label = host.textWidth(RecipeFluids.createUnit(payload.report().loader()));
+            int label = host.textWidth(RecipeFluids.editUnit(payload.report().loader()));
             host.addTextBox("fluid.amount", sideX + 1, y - 18, sideWidth - label - 7, 14,
                     "Amount", fluidAmount, text -> {
                         fluidAmount = text;
@@ -2051,7 +2051,7 @@ public final class MatchPatchController {
 
     private void renderPicker(int mouseX, int mouseY) {
         if (editingFluid != null) {
-            String unit = RecipeFluids.createUnit(payload.report().loader());
+            String unit = RecipeFluids.editUnit(payload.report().loader());
             boolean invalid = fluidQuantity() <= 0;
             text(invalid ? "Enter a positive amount" : editingFluid.output() ? "Edit fluid output" : "Edit fluid input",
                     sideX, top + 19, sideWidth, invalid ? RED : WHITE);
@@ -2589,7 +2589,7 @@ public final class MatchPatchController {
             }
             var fluid = entry.fluid();
             String shown = fluid != null ? (fluid.output() ? "Out" : "In") + " " + fluid.amount() + " "
-                    + RecipeFluids.createUnit(payload.report().loader()) + " " + fluidName(fluid.to()) + " · " + recipeName(entry.recipe())
+                    + RecipeFluids.editUnit(payload.report().loader()) + " " + fluidName(fluid.to()) + " · " + recipeName(entry.recipe())
                     : entry.recipe() == null && !entry.text().contains("#") && !entry.text().startsWith("Convert ") ? entry.text()
                     : entry.text().startsWith("Disable ") ? "Disable " + recipeName(entry.recipe())
                     : readable(entry.text(), entry.recipe());

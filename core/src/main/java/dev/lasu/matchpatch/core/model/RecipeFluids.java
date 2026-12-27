@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** Fluid evidence from the active recipe resource. Only known, unconstrained Create stacks are writable. */
+/** Fluid evidence from the active recipe resource. Only known, unconstrained stacks are writable. */
 public final class RecipeFluids {
     private static final Set<String> CREATE = Set.of("create:mixing", "create:filling", "create:compacting", "create:emptying");
     private static final Pattern ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9_./-]+");
@@ -20,7 +20,7 @@ public final class RecipeFluids {
 
     private RecipeFluids() {}
 
-    /** Slot is the original array index, or -1 outside the top-level arrays. Zero amount means unspecified. */
+    /** Slot is a source array index, a schema-defined field position, or -1 if unknown. Zero amount means unspecified. */
     public record Stack(int slot, boolean output, String selector, long amount, boolean editable) {
         public String describe(String loader, String type) {
             return selector + (amount > 0 ? " · " + amount + " " + unit(loader, type) : "");
@@ -28,16 +28,20 @@ public final class RecipeFluids {
     }
 
     public static String unit(String loader, String type) {
-        if ("fabric".equals(loader) && !supported(type)) return "units";
-        return createUnit(loader);
+        if ("fabric".equals(loader) && !create(type)) return "units";
+        return editUnit(loader);
     }
 
-    public static String createUnit(String loader) {
+    public static String editUnit(String loader) {
         return "fabric".equals(loader) ? "droplets" : "mB";
     }
 
-    public static boolean supported(String type) {
+    public static boolean create(String type) {
         return type != null && CREATE.contains(type);
+    }
+
+    public static boolean supported(String type) {
+        return create(type) || MachineFluidFields.supports(type);
     }
 
     public static List<Stack> read(RecipeInfo recipe) {
@@ -59,32 +63,47 @@ public final class RecipeFluids {
 
     public static List<Stack> read(JsonObject recipe, String type) {
         var stacks = new ArrayList<Stack>();
-        boolean create = supported(type) && type.equals(string(recipe.get("type")));
-        array(recipe, type, false, create, stacks);
+        if (MachineFluidFields.supports(type) && type.equals(string(recipe.get("type")))) {
+            for (var field : MachineFluidFields.fields(recipe, type)) {
+                collect(field.value(), field.slot(), field.output(), true, field.slot() < 9 && field.simple(), stacks);
+            }
+            return List.copyOf(stacks);
+        }
+        boolean create = create(type) && type.equals(string(recipe.get("type")));
+        array(recipe, false, create, stacks);
         for (String field : INPUTS) {
             var input = recipe.get(field);
             if (input == null) continue;
             boolean output = "fluid".equals(field) && ("kaleidoscope_tavern:pressing_tub".equals(type)
                     || "EMPTYING".equals(string(recipe.get("mode"))));
-            boolean explicit = field.contains("fluid") || field.contains("Fluid") || "mekanism:evaporating".equals(type)
-                    || "pneumaticcraft:refinery".equals(type) || "pneumaticcraft:fluid_mixer".equals(type);
+            boolean explicit = field.contains("fluid") || field.contains("Fluid") || "mekanism:separating".equals(type);
             if (explicit && string(input) != null) {
                 add(stacks, -1, output, string(input), amount(recipe.get("fluid_amount")), false);
             } else {
                 collect(input, -1, output, explicit, false, stacks);
             }
         }
-        array(recipe, type, true, create, stacks);
+        array(recipe, true, create, stacks);
         for (String field : OUTPUTS) {
             var output = recipe.get(field);
-            if (output != null) collect(output, -1, true, field.contains("fluid") || field.contains("Fluid")
-                    || "pneumaticcraft:refinery".equals(type), false, stacks);
+            if (output != null) collect(output, -1, true, field.contains("fluid") || field.contains("Fluid"), false, stacks);
+        }
+        if ("pneumaticcraft:amadron".equals(type)) {
+            for (boolean output : List.of(false, true)) {
+                var offer = recipe.get(output ? "output" : "input");
+                if (offer == null || !offer.isJsonObject()) continue;
+                var resource = offer.getAsJsonObject().get("resource");
+                if (resource != null) collect(resource, -1, output, true, false, stacks);
+            }
+        }
+        if ("estrogen:sponging".equals(type) && string(recipe.get("output")) != null) {
+            add(stacks, -1, true, string(recipe.get("output")), 0, false);
         }
         if ("create:sequenced_assembly".equals(type) && recipe.has("sequence") && recipe.get("sequence").isJsonArray()) {
             for (var step : recipe.getAsJsonArray("sequence")) {
                 if (!step.isJsonObject()) continue;
                 var object = step.getAsJsonObject();
-                if (!supported(string(object.get("type")))) continue;
+                if (!create(string(object.get("type")))) continue;
                 for (var stack : read(object, string(object.get("type")))) {
                     stacks.add(new Stack(-1, stack.output(), stack.selector(), stack.amount(), false));
                 }
@@ -96,20 +115,34 @@ public final class RecipeFluids {
     /** A recognized selector can still belong to a different loader's serialization format. */
     public static boolean matchesFormat(JsonObject recipe, Stack stack, String version, String loader) {
         if (!stack.editable()) return false;
-        var target = recipe.getAsJsonArray(stack.output() ? "results" : "ingredients")
-                .get(stack.slot()).getAsJsonObject();
+        if (MachineFluidFields.supports(string(recipe.get("type")))) {
+            return field(recipe, stack).matches(version, loader);
+        }
+        var target = target(recipe, stack);
         boolean modern = stack.output() ? target.has("id") : target.has("type");
         return modern ? "1.21.1".equals(version) && "neoforge".equals(loader)
                 : "1.20.1".equals(version) && ("forge".equals(loader) || "fabric".equals(loader));
     }
 
-    private static void array(JsonObject recipe, String type, boolean output, boolean create, List<Stack> stacks) {
+    public static JsonObject target(JsonObject recipe, Stack stack) {
+        if (!stack.editable()) throw new IllegalArgumentException("Read-only fluid source");
+        if (MachineFluidFields.supports(string(recipe.get("type")))) return field(recipe, stack).value().getAsJsonObject();
+        return recipe.getAsJsonArray(stack.output() ? "results" : "ingredients").get(stack.slot()).getAsJsonObject();
+    }
+
+    private static MachineFluidFields.Field field(JsonObject recipe, Stack stack) {
+        return MachineFluidFields.fields(recipe, string(recipe.get("type"))).stream()
+                .filter(f -> f.output() == stack.output() && f.slot() == stack.slot()).findFirst().orElseThrow();
+    }
+
+    private static void array(JsonObject recipe, boolean output, boolean create, List<Stack> stacks) {
         var value = recipe.get(output ? "results" : "ingredients");
         if (value == null || !value.isJsonArray()) return;
         var array = value.getAsJsonArray();
         for (int i = 0; i < array.size(); i++) {
-            collect(array.get(i), i, output, create || "pneumaticcraft:refinery".equals(type),
-                    create && array.size() <= 9, stacks);
+            var entry = array.get(i);
+            boolean editable = create && array.size() <= 9 && entry.isJsonObject() && simple(entry.getAsJsonObject(), output);
+            collect(entry, i, output, create, editable, stacks);
         }
     }
 
@@ -135,7 +168,7 @@ public final class RecipeFluids {
         }
         if (id != null || tag != null) {
             add(stacks, slot, output, id == null ? "#" + tag : id, amount,
-                    editable && amount > 0 && amount <= Integer.MAX_VALUE && simple(stack, output));
+                    editable && amount > 0 && amount <= Integer.MAX_VALUE && (id == null || !id.startsWith("#")));
             return;
         }
         // Wrappers such as PneumaticCraft's inputs.fluid can sit next to an independent inputs.item.
@@ -175,7 +208,7 @@ public final class RecipeFluids {
         }
     }
 
-    private static String string(JsonElement value) {
+    static String string(JsonElement value) {
         return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
                 ? value.getAsString() : null;
     }

@@ -5,8 +5,8 @@ import dev.lasu.matchpatch.core.model.RecipeFluids;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 
 /** Recheck the real resource, including predicate constraints, for UI requests and imported projects alike. */
-final class CreateFluidEditor {
-    private CreateFluidEditor() {}
+final class FluidEditor {
+    private FluidEditor() {}
 
     static void apply(JsonObject recipe, String type, PatchPlan.FluidEdit edit, RegistrySnapshot snapshot) {
         var stack = RecipeFluids.read(recipe, type).stream()
@@ -18,11 +18,10 @@ final class CreateFluidEditor {
         if (!snapshot.fluids().contains(edit.to())) {
             throw new IllegalArgumentException("Unknown fluid or empty fluid tag " + edit.to());
         }
-        var target = recipe.getAsJsonArray(edit.output() ? "results" : "ingredients")
-                .get(edit.slot()).getAsJsonObject();
         if (!RecipeFluids.matchesFormat(recipe, stack, snapshot.mcVersion(), snapshot.loader())) {
-            throw new IllegalArgumentException("Unrecognized Create fluid format for this loader");
+            throw new IllegalArgumentException("Unrecognized " + type + " fluid format for this loader");
         }
+        var target = RecipeFluids.target(recipe, stack);
         boolean modern = "neoforge".equals(snapshot.loader());
         target.addProperty("amount", edit.amount());
         if (edit.from().equals(edit.to())) return;
@@ -31,6 +30,12 @@ final class CreateFluidEditor {
             return;
         }
         boolean tag = edit.to().startsWith("#");
+        if (!RecipeFluids.create(type)) {
+            target.remove("fluid");
+            target.remove("tag");
+            target.addProperty(tag ? "tag" : "fluid", tag ? edit.to().substring(1) : edit.to());
+            return;
+        }
         target.remove("fluid");
         target.remove(modern ? "tag" : "fluidTag");
         if (modern) target.addProperty("type", tag ? "neoforge:tag" : "neoforge:single");

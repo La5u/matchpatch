@@ -199,7 +199,7 @@ public final class DatapackExporter {
                         }
                         var fluid = rewrite.fluid();
                         if (!fluidSlots.add(fluid.label())) throw new IllegalArgumentException("Repeated " + fluid.label());
-                        CreateFluidEditor.apply(active, original.type(), fluid, snapshot);
+                        FluidEditor.apply(active, original.type(), fluid, snapshot);
                         continue;
                     }
                     if (rewrite.slotIndex() == null && rewrite.hasInput()

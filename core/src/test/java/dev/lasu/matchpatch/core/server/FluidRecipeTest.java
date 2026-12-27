@@ -145,14 +145,106 @@ class FluidRecipeTest {
                  "results":[{"amount":4,"fluid":"pack:diesel"},{"amount":2,"fluid":"pack:lpg"}]}
                 """).recipes().get(0);
         assertTrue(refinery.ingredients().isEmpty());
-        assertEquals(List.of(new RecipeFluids.Stack(-1, false, "#forge:oil", 10, false),
-                new RecipeFluids.Stack(0, true, "pack:diesel", 4, false),
-                new RecipeFluids.Stack(1, true, "pack:lpg", 2, false)), RecipeFluids.read(refinery));
+        assertEquals(List.of(new RecipeFluids.Stack(0, false, "#forge:oil", 10, true),
+                new RecipeFluids.Stack(0, true, "pack:diesel", 4, true),
+                new RecipeFluids.Stack(1, true, "pack:lpg", 2, true)), RecipeFluids.read(refinery));
         var transposer = snapshot("fabric", """
                 {"type":"energizedpower:fluid_transposer","fluid":{"Amount":1000,"FluidName":"minecraft:water"},
                  "ingredient":{"item":"minecraft:water_bucket"},"mode":"EMPTYING","output":{"item":"minecraft:bucket"}}
                 """).recipes().get(0);
         assertEquals(List.of(new RecipeFluids.Stack(-1, true, "minecraft:water", 1000, false)), RecipeFluids.read(transposer));
+    }
+
+    @Test
+    void editsMekanismFluidStacksWithoutConvertingTheChemicalRegistry() {
+        var source = snapshot("forge", """
+                {"type":"mekanism:evaporating","input":{"amount":10,"tag":"minecraft:water"},
+                 "output":{"amount":1,"fluid":"mekanism:brine"}}
+                """);
+        var fluids = new RecipeConditions(source).fluids(source.recipes().get(0));
+        var changes = plan(source, edit(new FluidEdit(fluids.get(0), "minecraft:lava", 20)),
+                edit(new FluidEdit(fluids.get(1), "minecraft:water", 2)));
+        assertEquals(parse("""
+                {"type":"mekanism:evaporating","input":{"amount":20,"fluid":"minecraft:lava"},
+                 "output":{"amount":2,"fluid":"minecraft:water"}}
+                """), DatapackExporter.rewrittenRecipes(source, changes).get(ID));
+        var other = snapshot("forge", """
+                {"type":"mekanism:separating","input":{"amount":10,"tag":"minecraft:water"},
+                 "leftGasOutput":{"amount":1,"gas":"mekanism:oxygen"}}
+                """);
+        assertEquals(List.of(new RecipeFluids.Stack(-1, false, "#minecraft:water", 10, false)),
+                RecipeFluids.read(other.recipes().get(0)));
+        assertThrows(IllegalArgumentException.class, () -> DatapackExporter.rewrittenRecipes(other, changes));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"forge", "neoforge"})
+    void respectsTypedMachineInputsByproductsAndTheEmptyFluidOutput(String loader) {
+        String prefix = "forge".equals(loader) ? "\"type\":\"pneumaticcraft:fluid\"," : "";
+        var source = snapshot(loader, """
+                {"type":"pneumaticcraft:fluid_mixer","input1":{%s"amount":1000,"fluid":"minecraft:water"},
+                 "input2":{%s"amount":1000,"fluid":"minecraft:lava"},"fluid_output":{},
+                 "item_output":{"id":"minecraft:obsidian","count":1},"pressure":0.5,"time":40}
+                """.formatted(prefix, prefix));
+        var grid = UiSyncPayload.recipeGrid(source.recipes().get(0), null, new RecipeConditions(source));
+        assertEquals(2, grid.fluids().size());
+        assertFalse(grid.canEditItem(0));
+        assertEquals("minecraft:lava", grid.inputFluid(1).selector());
+        var changes = plan(source, edit(new FluidEdit(grid.inputFluid(1), "#forge:milk", 1500)));
+        var recipe = DatapackExporter.rewrittenRecipes(source, changes).get(ID);
+        assertEquals(parse(source.recipes().get(0).rawJson().replace("1000,\"fluid\":\"minecraft:lava\"",
+                "1500,\"tag\":\"forge:milk\"")), recipe);
+        var reloaded = snapshot(loader, recipe.toString());
+        assertEquals(1, ApplyVerification.verify(reloaded, changes).recipeRewrites().confirmed());
+    }
+
+    @Test
+    void preservesTheItemAlongsideNestedThermoPlantFields() {
+        var source = snapshot("neoforge", """
+                {"type":"pneumaticcraft:thermo_plant","inputs":{"fluid":{"amount":100,"tag":"c:diesel"},
+                 "item":{"tag":"c:dusts/redstone"}},"outputs":{"fluid_output":{"amount":100,"id":"pack:oil"}},
+                 "temperature":{"min":373}}
+                """);
+        var grid = UiSyncPayload.recipeGrid(source.recipes().get(0), null, new RecipeConditions(source));
+        assertEquals(List.of("#c:dusts/redstone"), grid.slots3x3().get(0));
+        assertEquals("#c:diesel", grid.inputFluid(1).selector());
+        var changes = plan(source, edit(new FluidEdit(grid.inputFluid(1), "minecraft:water", 250)),
+                edit(new FluidEdit(grid.primaryFluid(), "minecraft:lava", 25)),
+                new RecipeRewrite(ID, "#c:dusts/redstone", "item:minecraft:redstone", null));
+        var result = DatapackExporter.rewrittenRecipes(source, changes).get(ID);
+        assertEquals(parse("""
+                {"type":"pneumaticcraft:thermo_plant","inputs":{"fluid":{"amount":250,"fluid":"minecraft:water"},
+                 "item":{"item":"minecraft:redstone"}},"outputs":{"fluid_output":{"amount":25,"id":"minecraft:lava"}},
+                 "temperature":{"min":373}}
+                """), result);
+        assertEquals(result, parse(KubeJSExporter.export(source, changes).get("kubejs/data/pack/recipe/tea.json")));
+    }
+
+    @Test
+    void refineryMatchesTheExactOutputAndKeepsPredicatesReadOnly() {
+        var source = snapshot("neoforge", """
+                {"type":"pneumaticcraft:refinery","input":{"amount":10,"tag":"c:oil","extra":"predicate"},
+                 "outputs":[{"amount":4,"id":"pack:diesel"},{"amount":2,"id":"pack:lpg"}],"temperature":{"min":373}}
+                """);
+        var fluids = new RecipeConditions(source).fluids(source.recipes().get(0));
+        assertFalse(fluids.get(0).editable());
+        var input = plan(source, edit(new FluidEdit(fluids.get(0), "minecraft:water", 50)));
+        assertThrows(IllegalArgumentException.class, () -> DatapackExporter.rewrittenRecipes(source, input));
+        var changes = plan(source, edit(new FluidEdit(fluids.get(2), "minecraft:water", 20)));
+        assertEquals(parse(source.recipes().get(0).rawJson().replace("2,\"id\":\"pack:lpg\"", "20,\"id\":\"minecraft:water\"")),
+                DatapackExporter.rewrittenRecipes(source, changes).get(ID));
+        var mismatch = snapshot("forge", source.recipes().get(0).rawJson());
+        assertTrue(new RecipeConditions(mismatch).fluids(mismatch.recipes().get(0)).stream().noneMatch(RecipeFluids.Stack::editable));
+    }
+
+    @Test
+    void machineOffersSeparateMeasuredFluidsFromCountedItems() {
+        var source = snapshot("neoforge", """
+                {"type":"pneumaticcraft:amadron","input":{"resource":{"amount":4000,"id":"pack:diesel"}},
+                 "output":{"resource":{"count":1,"id":"minecraft:emerald"}}}
+                """);
+        assertEquals(List.of(new RecipeFluids.Stack(-1, false, "pack:diesel", 4000, false)),
+                RecipeFluids.read(source.recipes().get(0)));
     }
 
     @Test

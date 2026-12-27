@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
 /** Item selectors only. Use the same paths to find and replace inputs, never a recursive search for matching IDs. */
 public final class RecipeJsonIngredients {
     private static final List<String> INPUTS = List.of("ingredients", "ingredient", "inputs", "input",
-            "material", "template", "base", "addition", "ingredient1", "ingredient2",
+            "material", "template", "base", "addition", "ingredient1", "ingredient2", "first_ingredient", "second_ingredient",
             "itemInput", "itemInputs", "inputItem", "item_input", "item_inputs", "mainInput", "extraInput");
     private static final Set<String> SIMPLE_KEYS = Set.of("item", "tag", "count");
     private static final Pattern ID = Pattern.compile("[a-z0-9_.-]+:[a-z0-9_./-]+");

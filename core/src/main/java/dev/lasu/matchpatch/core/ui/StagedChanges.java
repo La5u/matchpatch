@@ -541,7 +541,7 @@ final class StagedChanges {
             }
         }
 
-        String fluidUnit = RecipeFluids.createUnit(payload.report().loader());
+        String fluidUnit = RecipeFluids.editUnit(payload.report().loader());
         var oldRecipes = before.recipeEdits(grids, fluidUnit);
         var newRecipes = after.recipeEdits(grids, fluidUnit);
         var direct = new LinkedHashSet<String>();
@@ -706,7 +706,7 @@ final class StagedChanges {
         rewrites.forEach((key, rewrite) -> {
             if (rewrite.fluid() != null) {
                 var fluid = rewrite.fluid();
-                String unit = RecipeFluids.createUnit(payload.report().loader());
+                String unit = RecipeFluids.editUnit(payload.report().loader());
                 String text = key.recipe() + " / " + fluid.label() + " · " + fluid.from() + " " + fluid.originalAmount()
                         + " " + unit + " -> " + fluid.to() + " " + fluid.amount() + " " + unit;
                 result.add(new Entry(payload.diagnostics().fluids().icon(fluid.to()), text,

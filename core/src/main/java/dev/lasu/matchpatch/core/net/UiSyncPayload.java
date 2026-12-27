@@ -290,7 +290,9 @@ public final class UiSyncPayload {
             }
         }
         if (grid == null || (grid.slots().stream().allMatch(List::isEmpty)
-                && fluids.stream().noneMatch(f -> !f.output() && f.slot() >= 0))) grid = fallback(recipe);
+                && (!grid.editableInputs() || fluids.stream().noneMatch(f -> !f.output() && f.slot() >= 0)))) {
+            grid = fallback(recipe);
+        }
         return new RecipeGridInfo(recipe.id(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
                 grid.slots(), grid.shaped(), grid.editableInputs() ? null : false, output ? null : false,
                 maxOutput == null || maxOutput == 64 ? null : maxOutput, fluids, grid.locked() == 0 ? null : grid.locked());
