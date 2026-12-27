@@ -16,6 +16,7 @@ import dev.lasu.matchpatch.core.export.DatapackExporter;
 import dev.lasu.matchpatch.core.export.PatchPlan;
 import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.model.RecipeJsonIngredients;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import dev.lasu.matchpatch.core.server.ApplyState;
 
@@ -231,7 +232,8 @@ public final class UiSyncPayload {
     public static RecipeGridInfo recipeGrid(RecipeInfo recipe, Integer maxOutput, RecipeConditions conditions) {
         Grid grid = grid(recipe, conditions);
         return new RecipeGridInfo(recipe.id(), recipe.type(), recipe.resultItem(), recipe.resultCount(),
-                grid.slots(), grid.shaped(), grid.editableInputs() ? null : false, grid.editableOutput() ? null : false,
+                grid.slots(), grid.shaped(), grid.editableInputs() ? null : false,
+                grid.editableOutput() && recipe.resultItem() != null && !"minecraft:air".equals(recipe.resultItem()) ? null : false,
                 maxOutput == null || maxOutput == 64 ? null : maxOutput);
     }
 
@@ -245,11 +247,11 @@ public final class UiSyncPayload {
                 }
                 Grid grid = active == null ? null : parse(active);
                 if (grid != null && grid.slots().stream().anyMatch(slot -> !slot.isEmpty())) {
-                    return grid;
+                    return new Grid(grid.slots(), grid.shaped(), grid.editableInputs(), DatapackExporter.hasItemOutput(active));
                 }
                 if (active != null) {
                     Grid fallback = fallback(recipe);
-                    return new Grid(fallback.slots(), fallback.shaped(), false, hasOutput(active));
+                    return new Grid(fallback.slots(), fallback.shaped(), false, DatapackExporter.hasItemOutput(active));
                 }
             } catch (JsonParseException ignored) {
                 // The live ingredients below still describe the recipe.
@@ -282,10 +284,6 @@ public final class UiSyncPayload {
         return new Grid(slots, false, editable, true);
     }
 
-    private static boolean hasOutput(JsonObject recipe) {
-        return List.of("result", "results", "output", "outputs").stream().anyMatch(recipe::has);
-    }
-
     private static Grid shaped(JsonElement pattern, JsonObject key) {
         List<List<String>> slots = blank();
         int y = 0;
@@ -310,6 +308,7 @@ public final class UiSyncPayload {
         String type = recipe.type() == null ? "" : recipe.type();
         int slot = 0;
         for (IngredientRef ingredient : recipe.ingredients()) {
+            if (!"item".equals(ingredient.kind()) && !"tag".equals(ingredient.kind())) continue;
             String value = "tag".equals(ingredient.kind()) ? tag(ingredient.value()) : resourceId(ingredient.value());
             if (SINGLE_INPUT.contains(type)) {
                 // A single input can only have several ingredients when they are alternatives.
@@ -342,6 +341,7 @@ public final class UiSyncPayload {
             element.getAsJsonArray().forEach(option -> collect(option, output));
         } else if (element.isJsonObject()) {
             JsonObject object = element.getAsJsonObject();
+            if (RecipeJsonIngredients.nonItem(object)) return;
             String item = string(object.get("item"));
             String tag = string(object.get("tag"));
             if (item != null) {

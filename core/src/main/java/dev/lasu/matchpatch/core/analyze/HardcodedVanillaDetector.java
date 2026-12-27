@@ -6,6 +6,7 @@ import com.google.gson.JsonParser;
 import dev.lasu.matchpatch.core.model.IngredientRef;
 import dev.lasu.matchpatch.core.model.ItemInfo;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.model.RecipeJsonIngredients;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -73,8 +74,10 @@ public final class HardcodedVanillaDetector {
                     .toList();
             // Some recipes report inputs their file never names: Pixelmon infusers list every fuel, Quark's mixed
             // chests compute oak planks in code. Only items the file names can be rewritten, so skip the rest.
-            List<String> fixedItems = noSource(recipe.rawJson()) ? reported
-                    : reported.stream().filter(item -> inSource(recipe.rawJson(), item)).toList();
+            if (reported.isEmpty()) continue;
+            var named = RecipeJsonIngredients.fallback(List.of(), recipe.rawJson()).stream()
+                    .filter(ref -> "item".equals(ref.kind())).map(IngredientRef::value).collect(Collectors.toSet());
+            List<String> fixedItems = noSource(recipe.rawJson()) ? reported : reported.stream().filter(named::contains).toList();
             List<JsonElement> slots = fixedItems.isEmpty() ? List.of() : inputSlots(recipe.rawJson());
             // Fabric may reevaluate pack conditions differently on /reload (e.g. Simple Radio).
             // Preserve the finding and source for inspection, but don't promise a stable rewrite.
@@ -292,6 +295,7 @@ public final class HardcodedVanillaDetector {
     }
 
     private static String selector(JsonElement slot, String key) {
+        if (slot.isJsonObject() && RecipeJsonIngredients.nonItem(slot.getAsJsonObject())) return null;
         JsonElement value = slot.isJsonObject() ? slot.getAsJsonObject().get(key) : slot;
         if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) {
             return null;
@@ -384,12 +388,6 @@ public final class HardcodedVanillaDetector {
 
     private static boolean noSource(String rawJson) {
         return rawJson == null || rawJson.replaceAll("\\s", "").length() <= 2;
-    }
-
-    private static boolean inSource(String rawJson, String item) {
-        if (rawJson == null) return false;
-        if (rawJson.contains('"' + item + '"')) return true;
-        return item.startsWith("minecraft:") && rawJson.contains('"' + item.substring("minecraft:".length()) + '"');
     }
 
     private static String conditionNote(boolean conditional) {

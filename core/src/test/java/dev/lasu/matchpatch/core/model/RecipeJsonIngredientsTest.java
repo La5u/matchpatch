@@ -10,6 +10,25 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
 class RecipeJsonIngredientsTest {
+    @Test
+    void fluidAndChemicalTagsDoNotBecomeItemTags() {
+        assertEquals(List.of(new IngredientRef("tag", "c:milk", 1)),
+                RecipeJsonIngredients.fallback(List.of(), """
+                        {"ingredients":[{"tag":"c:milk"},{"tag":"c:milk","amount":250,"type":"neoforge:tag"},
+                          {"fluidTag":"forge:milk","amount":250},{"tag":"c:water","amount":500},
+                          {"fluid":"minecraft:water","amount":250},{"tag":"mekanism:water_vapor","amount":1}]}
+                        """));
+    }
+
+    @Test
+    void recognizesNestedMachineItemFieldsWithoutPromotingMetadata() {
+        assertEquals(List.of(new IngredientRef("item", "minecraft:carrot", 1)),
+                RecipeJsonIngredients.fallback(List.of(), """
+                        {"type":"mekanism:painting","itemInput":{"ingredient":{"item":"minecraft:carrot"}},
+                         "chemicalInput":{"amount":1,"tag":"mekanism:red"},"output":{"item":"minecraft:potato"}}
+                        """));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"ingredient", "ingredients", "input", "inputs"})
     void findsMachineInputsWithoutReadingOutputsOrFluids(String field) {

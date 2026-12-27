@@ -11,6 +11,7 @@ import com.google.gson.JsonPrimitive;
 import dev.lasu.matchpatch.core.analyze.BrokenTags;
 import dev.lasu.matchpatch.core.analyze.RecipeConditions;
 import dev.lasu.matchpatch.core.model.RecipeInfo;
+import dev.lasu.matchpatch.core.model.RecipeJsonIngredients;
 import dev.lasu.matchpatch.core.model.RegistrySnapshot;
 import dev.lasu.matchpatch.core.model.MinecraftVersion;
 
@@ -37,15 +38,6 @@ public final class DatapackExporter {
     private static final Pattern NAMESPACE = Pattern.compile("[a-z0-9_.-]+");
     private static final Pattern RESOURCE_PATH = Pattern.compile("[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*");
     private static final Set<String> OUTPUT_KEYS = Set.of("result", "results", "output", "outputs");
-    private static final Set<String> NON_INGREDIENT_KEYS = Set.of(
-            "container", "remainder", "transitionalItem", "transitional_item",
-            "components", "nbt", "conditions", "forge:conditions", "neoforge:conditions",
-            "type", "pattern", "group", "category", "description", "tag"
-    );
-
-    private static final Set<String> INPUT_KEYS = Set.of("ingredients", "ingredient", "inputs", "input", "key",
-            "base", "addition", "template", "material", "ingredient1", "ingredient2");
-
     private DatapackExporter() {}
 
     public static Map<String, String> export(RegistrySnapshot snapshot, PatchPlan plan) {
@@ -199,7 +191,7 @@ public final class DatapackExporter {
                 JsonObject source = active.deepCopy();
                 for (var rewrite : rewrites) {
                     if (rewrite.slotIndex() == null && rewrite.hasInput()
-                            && rewriteItems(active, rewrite.fromItem(), selector(rewrite, version), false) == 0) {
+                            && RecipeJsonIngredients.replace(active, rewrite.fromItem(), selector(rewrite, version)) == 0) {
                         throw new IllegalArgumentException("No ingredient matching " + rewrite.fromItem() + " in the source JSON");
                     }
                     if (rewrite.outputCountOverride() != null) {
@@ -239,6 +231,10 @@ public final class DatapackExporter {
         } else if (source.has("ingredients") && source.get("ingredients").isJsonArray()) {
             JsonArray original = source.getAsJsonArray("ingredients");
             JsonArray ingredients = recipe.getAsJsonArray("ingredients");
+            if (slot >= original.size() && (original.asList().stream().anyMatch(value -> !RecipeJsonIngredients.simpleSlot(value))
+                    || "create:filling".equals(stringValue(source.get("type"))))) {
+                throw new IllegalArgumentException("Cannot add an item to a mixed or constrained recipe");
+            }
             if (original.size() > 9) throw new IllegalArgumentException("Recipe has more than nine inputs");
             checkSlotSource(slot < original.size() ? original.get(slot) : null, rewrite);
             if (slot < original.size()) ingredients.set(slot, replacement);
@@ -290,9 +286,7 @@ public final class DatapackExporter {
         if (from == null || from.isBlank()) {
             if (ingredient == null || ingredient.isJsonNull()) return;
         } else if (ingredient != null) {
-            JsonArray candidates = new JsonArray();
-            candidates.add(ingredient.deepCopy());
-            if (rewriteItems(candidates, from, new JsonObject(), true) > 0) return;
+            if (RecipeJsonIngredients.simpleSlot(ingredient) && RecipeJsonIngredients.contains(ingredient, from)) return;
         }
         throw new IllegalArgumentException("Input slot " + (rewrite.slotIndex() + 1) + " no longer matches " + from);
     }
@@ -309,63 +303,6 @@ public final class DatapackExporter {
             }
         }
         throw new IllegalArgumentException("Missing recipe JSON object for " + recipe.id());
-    }
-
-    private static int rewriteItems(JsonElement element, String from, JsonElement replacement, boolean input) {
-        int count = 0;
-        if (element.isJsonArray()) {
-            JsonArray array = element.getAsJsonArray();
-            for (int i = 0; i < array.size(); i++) {
-                JsonElement value = array.get(i);
-                if (input && matchesSelector(value, from)) {
-                    array.set(i, replacement.deepCopy());
-                    count++;
-                } else {
-                    count += rewriteItems(value, from, replacement, input);
-                }
-            }
-        } else if (element.isJsonObject()) {
-            JsonObject object = element.getAsJsonObject();
-            String key = from.startsWith("#") ? "tag" : "item";
-            if (matchesId(object.get(key), from.startsWith("#") ? from.substring(1) : from)) {
-                object.remove(key);
-                if (replacement.isJsonObject()) {
-                    replacement.getAsJsonObject().entrySet().forEach(entry -> object.add(entry.getKey(), entry.getValue()));
-                } else {
-                    String target = replacement.getAsString();
-                    boolean tag = target.startsWith("#");
-                    object.addProperty(tag ? "tag" : "item", tag ? target.substring(1) : target);
-                }
-                count++;
-            }
-            for (var entry : object.entrySet()) {
-                String field = entry.getKey();
-                if (field.equals("item") || OUTPUT_KEYS.contains(field) || NON_INGREDIENT_KEYS.contains(field)) {
-                    continue;
-                }
-                boolean selector = input || INPUT_KEYS.contains(field);
-                if (selector && matchesSelector(entry.getValue(), from)) {
-                    entry.setValue(replacement.deepCopy());
-                    count++;
-                } else {
-                    count += rewriteItems(entry.getValue(), from, replacement, selector);
-                }
-            }
-        }
-        return count;
-    }
-
-    private static boolean matchesSelector(JsonElement value, String from) {
-        String id = stringValue(value);
-        return id != null && id.startsWith("#") == from.startsWith("#")
-                && matchesId(value, from);
-    }
-
-    private static boolean matchesId(JsonElement value, String from) {
-        String id = stringValue(value);
-        if (id == null) return false;
-        String normalized = id.startsWith("#") ? "#" + qualify(id.substring(1)) : qualify(id);
-        return id.equals(from) || normalized.equals(from);
     }
 
     private static String qualify(String id) {
@@ -394,12 +331,16 @@ public final class DatapackExporter {
     }
 
     private static void overrideCount(JsonObject recipe, RecipeInfo original, int count, MinecraftVersion version) {
+        if (original.resultItem() == null || "minecraft:air".equals(original.resultItem())) {
+            throw new IllegalArgumentException("No fixed item output for " + original.id());
+        }
         for (var entry : recipe.entrySet()) {
             if (!OUTPUT_KEYS.contains(entry.getKey())) {
                 continue;
             }
             JsonElement value = entry.getValue();
             if (value.isJsonObject()) {
+                if (!itemOutput(value.getAsJsonObject())) continue;
                 value.getAsJsonObject().addProperty("count", count);
                 return;
             }
@@ -428,7 +369,7 @@ public final class DatapackExporter {
         for (JsonElement value : outputs) {
             if (value.isJsonObject()) {
                 JsonObject stack = value.getAsJsonObject();
-                if (stack.has("fluid") || stack.has("amount")) {
+                if (!itemOutput(stack)) {
                     continue;
                 }
                 String item = outputItem(stack);
@@ -443,6 +384,22 @@ public final class DatapackExporter {
             }
         }
         return first;
+    }
+
+    /** Count edits apply only to a recognizable item stack, never a fluid, chemical or output wrapper. */
+    public static boolean hasItemOutput(JsonObject recipe) {
+        for (String key : OUTPUT_KEYS) {
+            var value = recipe.get(key);
+            if (value == null) continue;
+            if (value.isJsonObject() && itemOutput(value.getAsJsonObject())) return true;
+            if (value.isJsonArray() && primaryStack(value.getAsJsonArray(), null) != null) return true;
+            if (stringValue(value) != null) return true;
+        }
+        return false;
+    }
+
+    private static boolean itemOutput(JsonObject stack) {
+        return !RecipeJsonIngredients.nonItem(stack) && outputItem(stack) != null;
     }
 
     private static String outputItem(JsonObject stack) {

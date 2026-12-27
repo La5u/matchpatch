@@ -163,6 +163,62 @@ class ExporterTest {
     }
 
     @Test
+    void itemEditsNeverRewriteAFluidOrItsMetadataEvenForTheSameId() {
+        var mixing = recipe("test:honey", "create:mixing", "example:candy", """
+                {"type":"create:mixing","ingredients":[{"item":"example:honey"},
+                  {"type":"neoforge:single","amount":100,"fluid":"example:honey"},
+                  {"tag":"c:honey"},{"type":"neoforge:tag","amount":100,"tag":"c:honey"},
+                  {"type":"neoforge:components","amount":25,"fluids":"example:honey","components":{"item":"example:honey"}}],
+                 "results":[{"id":"example:candy"}],"detail":{"item":"example:honey"}}
+                """);
+        var snapshot = snapshot("1.21.1", mixing);
+        var changes = new PatchPlan("1.21.1", "neoforge", "test", List.of(), List.of(
+                rewrite(mixing, "example:honey", "c:foods/honey", null),
+                rewrite(mixing, "#c:honey", "item:example:sugar", null)), List.of());
+        var expected = parse(mixing.rawJson()).getAsJsonObject();
+        expected.getAsJsonArray("ingredients").set(0, parse("{\"tag\":\"c:foods/honey\"}"));
+        expected.getAsJsonArray("ingredients").set(2, parse("{\"item\":\"example:sugar\"}"));
+        assertEquals(expected, object(DatapackExporter.export(snapshot, changes), "data/test/recipe/honey.json"));
+        assertEquals(expected, object(KubeJSExporter.export(snapshot, changes), "kubejs/data/test/recipe/honey.json"));
+        var slots = UiSyncPayload.recipeGrid(mixing).slots3x3();
+        assertEquals(List.of("#c:honey"), slots.get(2));
+        assertTrue(slots.get(3).isEmpty());
+    }
+
+    @Test
+    void refusesItemEditsThatTargetOnlyFluidFieldsOrOutputs() {
+        var mixing = recipe("test:tea", "create:mixing", "minecraft:air", """
+                {"type":"create:mixing","ingredients":[{"tag":"minecraft:leaves"},
+                  {"type":"neoforge:single","amount":250,"fluid":"minecraft:water"},
+                  {"type":"neoforge:tag","amount":250,"tag":"c:milk"}],"results":[{"amount":500,"id":"create:tea"}]}
+                """);
+        var snapshot = snapshot("1.21.1", mixing);
+        for (var edit : List.of(rewrite(mixing, "minecraft:water", "c:water", null),
+                rewrite(mixing, "#c:milk", "item:example:milk", null),
+                new PatchPlan.RecipeRewrite(mixing.id(), "#c:milk", "#c:foods/milk", null, 2),
+                new PatchPlan.RecipeRewrite(mixing.id(), null, "item:example:milk", null, 3),
+                rewrite(mixing, null, null, 2))) {
+            var plan = new PatchPlan("1.21.1", "neoforge", "test", List.of(), List.of(edit), List.of());
+            assertThrows(IllegalArgumentException.class, () -> DatapackExporter.export(snapshot, plan), edit.toString());
+        }
+        assertEquals(false, UiSyncPayload.recipeGrid(mixing).editableOutput());
+    }
+
+    @Test
+    void protectsSingleFluidOutputsAndComplexSlots() {
+        var machine = recipe("test:juicer", "test:juicer", "minecraft:air", """
+                {"type":"test:juicer","ingredient":{"item":"minecraft:apple","count":3},
+                 "result":{"fluid":"test:juice","amount":100}}
+                """);
+        var snapshot = snapshot("1.20.1", machine);
+        for (var edit : List.of(rewrite(machine, null, null, 2),
+                new PatchPlan.RecipeRewrite(machine.id(), "minecraft:apple", "item:example:pear", null, 4))) {
+            var plan = new PatchPlan("1.20.1", "forge", "test", List.of(), List.of(edit), List.of());
+            assertThrows(IllegalArgumentException.class, () -> DatapackExporter.export(snapshot, plan));
+        }
+    }
+
+    @Test
     void preservesCreateRecipeFluidsByproductsAndNestedSteps() {
         RecipeInfo assembly = recipe("create:assembly/test", "create:sequenced_assembly", "minecraft:cod", """
                 {

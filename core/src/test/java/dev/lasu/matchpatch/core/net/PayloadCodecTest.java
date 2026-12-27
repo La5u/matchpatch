@@ -96,7 +96,7 @@ class PayloadCodecTest {
     @Test
     void placesShapedIngredientsByPattern() {
         var grid = grid(recipe(SHAPED, """
-                {"type":"minecraft:crafting_shaped","pattern":["PP"," S"],
+                {"type":"minecraft:crafting_shaped","pattern":["PP"," S"],"result":{"item":"test:result","count":4},
                  "key":{"P":[{"item":"oak_planks"},{"tag":"forge:planks"}],"S":{"item":"minecraft:stick"}}}
                 """));
         var planks = List.of("minecraft:oak_planks", "#forge:planks");

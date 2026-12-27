@@ -50,7 +50,7 @@ public final class KubeJSExporter {
         for (var rewrite : plan.recipeRewrites()) {
             if (!recipes.containsKey(rewrite.recipeId())) continue;
             if (rewrite.slotIndex() != null || rewrite.outputCountOverride() != null
-                    || (!vanillaInputs.contains(rewrite.recipeId()) && !explicitInput(rewrite))) {
+                    || !vanillaInputs.contains(rewrite.recipeId())) {
                 jsonOnly.add(rewrite.recipeId());
             }
         }
@@ -66,11 +66,6 @@ public final class KubeJSExporter {
             }
         });
         return files;
-    }
-
-    private static boolean explicitInput(PatchPlan.RecipeRewrite rewrite) {
-        return rewrite.fromItem().startsWith("#") || rewrite.toTag().startsWith("#")
-                || !rewrite.replacement().startsWith("#");
     }
 
     static String exportScript(PatchPlan plan) {
