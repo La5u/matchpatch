@@ -400,7 +400,15 @@ public final class PackDiagnostics {
                 out.append("- Last fixed recipe for `").append(item).append("` removed.\n");
             }
         }
-        appendDownstream(out, graph, after, direct, affectedOutputs);
+        var replaced = new HashSet<>(removals);
+        replaced.addAll(conversions.keySet());
+        var fluids = new FluidRoutes(graph, plan, direct, replaced);
+        for (String id : fluids.affected) {
+            if (!fluids.remaining.contains(id)) {
+                out.append("- Last visible recipe for fluid `").append(id).append("` removed.\n");
+            }
+        }
+        appendDownstream(out, graph, after, direct, affectedOutputs, fluids);
         return out.toString();
     }
 
@@ -428,31 +436,86 @@ public final class PackDiagnostics {
                 live.generatedAt(), live.mods(), live.items(), tags, List.of()));
     }
 
+    /** Keep fluid IDs and tags separate even when their spelling matches an item or item tag. */
+    private record Route(String selector, boolean fluid) {}
+
+    private static final class FluidRoutes {
+        final Map<String, List<RecipeInfo>> consumers = new HashMap<>();
+        final Map<String, List<String>> outputs = new HashMap<>();
+        final Map<String, Set<String>> tagsByMember = new HashMap<>();
+        final Set<String> affected = new TreeSet<>();
+        final Set<String> remaining = new HashSet<>();
+
+        FluidRoutes(Graph graph, PatchPlan plan, Set<String> direct, Set<String> replaced) {
+            // A recipe can keep making the same fluid in another result slot.
+            var targets = new HashMap<String, Map<Integer, String>>();
+            for (var edit : plan.recipeRewrites()) {
+                var fluid = edit.fluid();
+                if (fluid != null && fluid.output()) {
+                    targets.computeIfAbsent(edit.recipeId(), k -> new HashMap<>()).put(fluid.slot(), fluid.to());
+                }
+            }
+            for (var recipe : graph.snapshot.recipes()) {
+                String id = recipe.id();
+                for (var stack : graph.conditions.fluids(recipe)) {
+                    String selector = stack.selector();
+                    if (!stack.output()) {
+                        consumers.computeIfAbsent(selector, k -> new ArrayList<>()).add(recipe);
+                    } else if (!selector.startsWith("#")) {
+                        outputs.computeIfAbsent(id, k -> new ArrayList<>()).add(selector);
+                        if (direct.contains(id)) affected.add(selector);
+                        if (replaced.contains(id)) continue;
+                        String next = targets.getOrDefault(id, Map.of()).getOrDefault(stack.slot(), selector);
+                        remaining.add(next);
+                        if (direct.contains(id)) affected.add(next);
+                    }
+                }
+            }
+            for (String key : consumers.keySet()) {
+                for (String member : graph.snapshot.fluids().members(key)) {
+                    tagsByMember.computeIfAbsent(member, k -> new TreeSet<>()).add(key);
+                }
+            }
+        }
+    }
+
     /** Follow each consumed selector once. A recipe with several affected inputs counts only once. */
     private static void appendDownstream(StringBuilder out, Graph graph, TagIndex after, Set<String> direct,
-                                         Set<String> affectedOutputs) {
-        var queue = new ArrayDeque<String>();
-        var seen = new HashSet<String>();
-        var dependent = new TreeMap<String, String>();
+                                         Set<String> affectedOutputs, FluidRoutes fluids) {
+        var queue = new ArrayDeque<Route>();
+        var seen = new HashSet<Route>();
+        var dependent = new TreeMap<String, Route>();
         for (var selector : graph.consumers.keySet()) {
-            if (selector.startsWith("#") && !graph.tags.members(selector).equals(after.members(selector))) queue.add(selector);
+            if (selector.startsWith("#") && !graph.tags.members(selector).equals(after.members(selector))) {
+                queue.add(new Route(selector, false));
+            }
         }
-        queue.addAll(affectedOutputs);
+        affectedOutputs.forEach(id -> queue.add(new Route(id, false)));
+        fluids.affected.forEach(id -> queue.add(new Route(id, true)));
         while (!queue.isEmpty()) {
-            String key = queue.removeFirst();
-            if (!seen.add(key)) continue;
+            Route route = queue.removeFirst();
+            if (!seen.add(route)) continue;
+            String key = route.selector();
             if (!key.startsWith("#")) {
-                for (String tag : after.tags(key)) if (!seen.contains("#" + tag)) queue.add("#" + tag);
+                if (route.fluid()) {
+                    for (String tag : fluids.tagsByMember.getOrDefault(key, Set.of())) queue.add(new Route(tag, true));
+                } else {
+                    for (String tag : after.tags(key)) queue.add(new Route("#" + tag, false));
+                }
             }
-            for (var recipe : graph.consumers.getOrDefault(key, List.of())) {
-                if (direct.contains(recipe.id()) || dependent.putIfAbsent(recipe.id(), key) != null) continue;
-                if (fixed(recipe)) queue.add(recipe.resultItem());
+            var consumers = route.fluid() ? fluids.consumers : graph.consumers;
+            for (var recipe : consumers.getOrDefault(key, List.of())) {
+                if (direct.contains(recipe.id()) || dependent.putIfAbsent(recipe.id(), route) != null) continue;
+                if (fixed(recipe)) queue.add(new Route(recipe.resultItem(), false));
+                for (String fluid : fluids.outputs.getOrDefault(recipe.id(), List.of())) queue.add(new Route(fluid, true));
             }
         }
-        out.append("\n").append(direct.size()).append(" direct recipe changes · ").append(dependent.size())
-                .append(" other recipes on possible downstream routes. A reference does not prove a recipe will break.\n\n");
+        out.append("\n").append(direct.size()).append(direct.size() == 1 ? " direct recipe change" : " direct recipe changes")
+                .append(" · ").append(dependent.size()).append(dependent.size() == 1 ? " other recipe" : " other recipes")
+                .append(" on possible downstream routes. A reference does not prove a recipe will break.\n\n");
         dependent.entrySet().stream().limit(100).forEach(entry -> out.append("- `").append(entry.getKey())
-                .append("` via `").append(entry.getValue()).append("`\n"));
+                .append(entry.getValue().fluid() ? "` via fluid `" : "` via `")
+                .append(entry.getValue().selector()).append("`\n"));
         if (dependent.size() > 100) out.append("\nShowing the first 100 dependent recipes.\n");
     }
 }

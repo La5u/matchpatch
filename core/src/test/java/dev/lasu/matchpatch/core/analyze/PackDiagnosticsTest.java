@@ -153,6 +153,48 @@ class PackDiagnosticsTest {
         assertEquals(List.of("a:raw"), data.tags().get("a:inner"));
     }
 
+    @Test void followsFluidOutputsThroughTagsAndItemsWithoutCrossingRegistries() {
+        var brew = new RecipeInfo("a:brew", "a", "create:mixing", "minecraft:air", 0, List.of(), """
+                {"type":"create:mixing","ingredients":[{"fluid":"minecraft:water","amount":250}],
+                 "results":[{"fluid":"a:raw","amount":250}]}
+                """);
+        var fill = new RecipeInfo("a:fill", "a", "create:filling", "a:part", 1, List.of(), """
+                {"type":"create:filling","ingredients":[{"item":"a:vial"},{"fluidTag":"c:drinks","amount":250}],
+                 "results":[{"item":"a:part"}]}
+                """);
+        var empty = new RecipeInfo("a:empty", "a", "create:emptying", "minecraft:air", 0,
+                List.of(new IngredientRef("item", "a:part", 1)), """
+                {"type":"create:emptying","ingredients":[{"item":"a:part"}],
+                 "results":[{"fluid":"a:raw","amount":100}]}
+                """);
+        var syrup = new RecipeInfo("b:uses_syrup", "b", "create:mixing", "b:tool", 1, List.of(), """
+                {"type":"create:mixing","ingredients":[{"fluid":"b:syrup","amount":50}],
+                 "results":[{"item":"b:tool"}]}
+                """);
+        var catalog = new FluidCatalog(Map.of("a:raw", "minecraft:air", "b:syrup", "minecraft:air",
+                "minecraft:water", "minecraft:water_bucket"), Map.of("c:drinks", List.of("a:raw")));
+        var itemOnly = recipe("b:unrelated", "a:raw", "b:handle");
+        var finish = recipe("a:finish", "a:part", "a:tool");
+        var data = new RegistrySnapshot("1.20.1", "forge", "forge", "", List.of(), List.of(), Map.of(),
+                List.of(brew, fill, finish, syrup, itemOnly, empty), List.of(), List.of(), Map.of(), Map.of(), catalog);
+        var edit = new PatchPlan.RecipeRewrite("a:brew", new PatchPlan.FluidEdit(0, true,
+                "a:raw", 250, "b:syrup", 100));
+        var plan = new PatchPlan("1.20.1", "forge", "test", List.of(), List.of(edit), List.of());
+        var text = PackDiagnostics.simulate(data, plan);
+        assertTrue(text.contains("`a:fill` via fluid `#c:drinks`"), text);
+        assertTrue(text.contains("`a:finish` via `a:part`"));
+        assertTrue(text.contains("`b:uses_syrup` via fluid `b:syrup`"));
+        assertTrue(text.contains("4 other recipes"));
+        assertFalse(text.contains("b:unrelated"));
+        assertFalse(text.contains("Last visible recipe for fluid"));
+        var remove = new PatchPlan("1.20.1", "forge", "test", List.of(), List.of(edit), List.of(), List.of("a:empty"));
+        assertTrue(PackDiagnostics.simulate(data, remove).contains("Last visible recipe for fluid `a:raw` removed"));
+        var fromItem = new PatchPlan("1.20.1", "forge", "test", List.of(), List.of(), List.of(), List.of("a:fill"));
+        var reverse = PackDiagnostics.simulate(data, fromItem);
+        assertTrue(reverse.contains("`a:empty` via `a:part`"));
+        assertFalse(reverse.contains("b:unrelated"));
+    }
+
     @Test void disabledLastProducerWarnsUnlessReplacedByAnotherRecipe() {
         var data = live(Map.of("a:tools", List.of("a:tool")), recipe("a:build", "a:raw", "a:tool"),
                 recipe("b:finish", "#a:tools", "b:kit"));
