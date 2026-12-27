@@ -342,75 +342,51 @@ public final class DatapackExporter {
     }
 
     private static void overrideCount(JsonObject recipe, RecipeInfo original, int count, MinecraftVersion version) {
-        if (original.resultItem() == null || "minecraft:air".equals(original.resultItem())) {
-            throw new IllegalArgumentException("No fixed item output for " + original.id());
+        var target = itemOutput(recipe, original);
+        if (target == null) {
+            throw new IllegalArgumentException("No matching fixed item output for " + original.id());
         }
-        for (var entry : recipe.entrySet()) {
-            if (!OUTPUT_KEYS.contains(entry.getKey())) {
-                continue;
-            }
-            JsonElement value = entry.getValue();
-            if (value.isJsonObject()) {
-                if (!itemOutput(value.getAsJsonObject())) continue;
-                value.getAsJsonObject().addProperty("count", count);
-                return;
-            }
-            if (value.isJsonArray()) {
-                JsonObject stack = primaryStack(value.getAsJsonArray(), original.resultItem());
-                if (stack != null) {
-                    stack.addProperty("count", count);
-                    return;
-                }
-            }
-            String item = stringValue(value);
-            if (item != null) {
-                if (version == MinecraftVersion.V1_20_1 && "minecraft:stonecutting".equals(original.type())) {
-                    recipe.addProperty("count", count);
-                } else {
-                    recipe.add(entry.getKey(), stack(item, count, version));
-                }
-                return;
-            }
+        if (target.isJsonObject()) {
+            target.getAsJsonObject().addProperty("count", count);
+        } else if (version == MinecraftVersion.V1_20_1 && "minecraft:stonecutting".equals(original.type())) {
+            recipe.addProperty("count", count);
+        } else {
+            recipe.add("result", stack(target.getAsString(), count, version));
         }
-        throw new IllegalArgumentException("Cannot override the output count for recipe " + original.id());
     }
 
-    private static JsonObject primaryStack(JsonArray outputs, String resultItem) {
-        JsonObject first = null;
-        for (JsonElement value : outputs) {
-            if (value.isJsonObject()) {
-                JsonObject stack = value.getAsJsonObject();
-                if (!itemOutput(stack)) {
-                    continue;
-                }
-                String item = outputItem(stack);
-                if (item != null) {
-                    if (item.equals(resultItem)) {
-                        return stack;
-                    }
-                    if (first == null) {
-                        first = stack;
-                    }
-                }
-            }
-        }
-        return first;
+    /** The serializer can present a bucket or a different byproduct as its preview. Do not guess a stack. */
+    public static boolean hasItemOutput(JsonObject recipe, RecipeInfo original) {
+        return itemOutput(recipe, original) != null;
     }
 
-    /** Count edits apply only to a recognizable item stack, never a fluid, chemical or output wrapper. */
-    public static boolean hasItemOutput(JsonObject recipe) {
+    private static JsonElement itemOutput(JsonObject recipe, RecipeInfo original) {
+        String item = original.resultItem();
+        if (item == null || "minecraft:air".equals(item) || original.resultCount() <= 0) return null;
         for (String key : OUTPUT_KEYS) {
             var value = recipe.get(key);
             if (value == null) continue;
-            if (value.isJsonObject() && itemOutput(value.getAsJsonObject())) return true;
-            if (value.isJsonArray() && primaryStack(value.getAsJsonArray(), null) != null) return true;
-            if (stringValue(value) != null) return true;
+            if (value.isJsonArray()) {
+                for (var output : value.getAsJsonArray()) {
+                    if (matchesOutput(output, item)) return output;
+                }
+            } else if (matchesOutput(value, item)) {
+                return value;
+            } else if ("result".equals(key) && (COOKING_TYPES.contains(original.type())
+                    || "minecraft:stonecutting".equals(original.type())) && sameItem(stringValue(value), item)) {
+                return value;
+            }
         }
-        return false;
+        return null;
     }
 
-    private static boolean itemOutput(JsonObject stack) {
-        return !RecipeJsonIngredients.nonItem(stack) && outputItem(stack) != null;
+    private static boolean matchesOutput(JsonElement output, String item) {
+        return output.isJsonObject() && !RecipeJsonIngredients.nonItem(output.getAsJsonObject())
+                && sameItem(outputItem(output.getAsJsonObject()), item);
+    }
+
+    private static boolean sameItem(String id, String item) {
+        return id != null && item.equals(id.contains(":") ? id : "minecraft:" + id);
     }
 
     private static String outputItem(JsonObject stack) {

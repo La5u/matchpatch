@@ -283,8 +283,7 @@ public final class UiSyncPayload {
                     grid = parse(active);
                     fluids = conditions == null ? RecipeFluids.read(active, recipe.type())
                             : conditions.previewFluids(active, recipe.type());
-                    output = DatapackExporter.hasItemOutput(active) && recipe.resultItem() != null
-                            && !"minecraft:air".equals(recipe.resultItem());
+                    output = DatapackExporter.hasItemOutput(active, recipe);
                 }
             } catch (JsonParseException ignored) {
                 // The live ingredients below still describe the recipe.

@@ -298,6 +298,40 @@ class ExporterTest {
     }
 
     @Test
+    void neverEditsAGuessedOutputWhenAFluidOrByproductIsShownAsAnItem() {
+        for (String raw : List.of(
+                """
+                {"type":"estrogen:sponging","input":{"fluid":"estrogen:horse_urine"},
+                 "output":"estrogen:filtrated_horse_urine"}
+                """,
+                """
+                {"type":"pack:machine","result":{"id":"pack:residue","count":1}}
+                """,
+                """
+                {"type":"pack:machine","results":[{"id":"pack:residue"},{"id":"pack:oil","amount":100}]}
+                """)) {
+            var recipe = recipe("pack:filter", parse(raw).getAsJsonObject().get("type").getAsString(),
+                    "estrogen:filtrated_horse_urine_bucket", raw);
+            assertEquals(Boolean.FALSE, UiSyncPayload.recipeGrid(recipe).editableOutput());
+            var changes = new PatchPlan("1.21.1", "neoforge", "test", List.of(),
+                    List.of(rewrite(recipe, null, null, 2)), List.of());
+            assertThrows(IllegalArgumentException.class, () -> DatapackExporter.export(snapshot("1.21.1", recipe), changes));
+        }
+    }
+
+    @Test
+    void countMatchesTheLiveItemWhenTheDefaultNamespaceIsOmitted() {
+        RecipeInfo recipe = recipe("pack:grind", "pack:grinding", "minecraft:gravel", """
+                {"type":"pack:grinding","results":[{"id":"sand"},{"id":"gravel","count":1}]}
+                """);
+        var changes = new PatchPlan("1.21.1", "neoforge", "test", List.of(),
+                List.of(rewrite(recipe, null, null, 3)), List.of());
+        var results = DatapackExporter.rewrittenRecipes(snapshot("1.21.1", recipe), changes)
+                .get(recipe.id()).getAsJsonArray("results");
+        assertEquals(parse("[{\"id\":\"sand\"},{\"id\":\"gravel\",\"count\":3}]"), results);
+    }
+
+    @Test
     void preservesVanillaShapedRecipesAndLegacyStonecuttingResult() {
         RecipeInfo shaped = recipe("example:wood/frame", "minecraft:crafting_shaped", "example:frame", """
                 {"type": "minecraft:crafting_shaped", "pattern": ["XX"], "key": {"X": {"item": "minecraft:oak_planks"}},
