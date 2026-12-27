@@ -536,7 +536,11 @@ public final class MatchPatchController {
         String hint = tab == Tab.RECIPES ? "Find recipes, items or fluids" : "Search...";
         host.addTextBox("search", left + 1, top + 1, searchWidth - 2, 14, fit(hint, searchWidth - 10),
                 searches.getOrDefault(tab, ""), text -> {
-                    searches.put(tab, text);
+                    if (!text.equals(searches.put(tab, text))) {
+                        // The list jumps to the first match. Keep the preview on that same row.
+                        if (tab == Tab.RECIPES) selectedRecipe = null;
+                        if (tab == Tab.DIAGNOSE) inspected = null;
+                    }
                     activeLists().get(0).scrollTo(0);
                     filter();
                     updateButtons();
@@ -666,26 +670,27 @@ public final class MatchPatchController {
             }
             case RECIPES -> {
                 var rows = new ArrayList<RecipeRow>();
-                var findings = new LinkedHashSet<String>();
+                var shownFindings = new HashSet<String>();
                 for (var finding : report.hardcodedRecipes()) {
-                    findings.add(finding.recipeId());
                     if (matches(finding.recipeId(), finding.hardcodedItem(), finding.suggestedTag(),
                             itemName(finding.resultItem()), itemName(finding.hardcodedItem()))
                             || matchesMachine(grids.get(finding.recipeId()))) {
+                        shownFindings.add(finding.recipeId());
                         rows.add(new RecipeRow(finding.recipeId(), finding.resultItem(), finding));
                     }
                 }
-                grids.values().stream().filter(grid -> !findings.contains(grid.recipeId()))
+                // A match on a different input is useful for manual editing, but should not select an unrelated fix.
+                grids.values().stream().filter(grid -> !shownFindings.contains(grid.recipeId()))
                         .filter(grid -> matches(grid.recipeId(), grid.outputItemId(), itemName(grid.outputItemId()))
                                 || matchesMachine(grid)
-                                || grid.slots3x3().stream().flatMap(List::stream).anyMatch(this::matches))
+                                || grid.slots3x3().stream().flatMap(List::stream).anyMatch(input ->
+                                    matches(input) || !input.startsWith("#") && matches(itemName(input))))
                         .forEach(grid -> rows.add(new RecipeRow(grid.recipeId(), grid.outputItemId(), null)));
                 sort(rows, this::recipeTitle, RecipeRow::id);
                 // Typing a recipe or item id should put that exact recipe first, ahead of recipes that merely use it.
                 String query = searches.getOrDefault(tab, "").strip().toLowerCase(Locale.ROOT);
                 if (!query.isEmpty()) {
-                    rows.sort(java.util.Comparator.comparingInt(row -> row.id().equals(query) ? 0
-                            : query.equals(row.result()) ? 1 : 2));
+                    rows.sort(Comparator.comparingInt(row -> searchRank(row, query)));
                 }
                 List<RecipeListRow> shown;
                 if (view.sort == Sort.FOUND) {
@@ -1047,13 +1052,25 @@ public final class MatchPatchController {
         return mods.size() == 1 ? mods.get(0) : null;
     }
 
+    private int searchRank(RecipeRow row, String query) {
+        if (row.id().equals(query)) return 0;
+        if (query.equals(row.result())) return 1;
+        var grid = grids.get(row.id());
+        if (grid != null) {
+            for (var fluid : grid.fluids()) {
+                if (fluid.output() && query.equals(fluid.selector())) return 1;
+            }
+        }
+        return 2;
+    }
+
     /** Exact search matches stay on top. Recipes with the same replacement follow under one heading, then the rest. */
     private List<RecipeListRow> groupRecipes(List<RecipeRow> rows, String query) {
         var top = new ArrayList<RecipeListRow>();
         var rest = new ArrayList<RecipeListRow>();
         var groups = new LinkedHashMap<String, List<RecipeRow>>();
         for (var row : rows) {
-            if (!query.isEmpty() && (row.id().equals(query) || query.equals(row.result()))) {
+            if (!query.isEmpty() && searchRank(row, query) < 2) {
                 top.add(row);
             } else if (row.finding() == null) {
                 rest.add(row);
@@ -1948,8 +1965,11 @@ public final class MatchPatchController {
         }
         pickerQuery = text;
         String query = text.strip().toLowerCase(Locale.ROOT);
-        pickerList.rows(choices.stream().filter(row -> row.id().contains(query)
-                || row.name().toLowerCase(Locale.ROOT).contains(query)).toList());
+        // A tag like #minecraft:water may also accept chocolate. Keep the exact selector ahead of it.
+        pickerList.rows(query.isEmpty() ? choices : choices.stream()
+                .filter(row -> row.id().contains(query) || row.name().toLowerCase(Locale.ROOT).contains(query))
+                .sorted(Comparator.comparingInt(row -> row.id().equals(query) ? 0
+                        : row.name().equalsIgnoreCase(query) ? 1 : 2)).toList());
         pickerList.scrollTo(0);
     }
 

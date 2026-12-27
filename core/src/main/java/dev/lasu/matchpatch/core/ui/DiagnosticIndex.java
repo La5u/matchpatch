@@ -148,7 +148,7 @@ final class DiagnosticIndex {
                     || row.hint().toLowerCase(Locale.ROOT).contains(q)
                     || row.kind() == Kind.RECIPE && matchesFluid(recipes.get(row.id()), q)) matches.add(row);
         }
-        if (!q.isEmpty()) matches.sort(Comparator.comparingInt(r -> r.id().equals(q) || r.id().equals("#" + q) ? 0 : 1));
+        if (!q.isEmpty()) matches.sort(Comparator.comparingInt(r -> r.id().equals(q) ? 0 : r.id().equals("#" + q) ? 1 : 2));
         return matches;
     }
 

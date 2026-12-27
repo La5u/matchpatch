@@ -32,7 +32,7 @@ public final class RecipeCorpus {
     private final String version;
     private final String loader;
     private final Map<String, Integer> types = new TreeMap<>();
-    private int recipes, items, machines, fluidSlots, amounts, constrained;
+    private int recipes, items, namedSlots, machines, fluidSlots, amounts, constrained;
 
     private RecipeCorpus(String version, String loader) {
         this.version = version;
@@ -44,9 +44,10 @@ public final class RecipeCorpus {
         var test = new RecipeCorpus(args[0], args[1]);
         for (int i = 2; i < args.length; i++) test.inspect(args[i]);
         if (test.recipes == 0) throw new AssertionError("No recipes found");
-        System.out.printf("PASS %s %s: %d recipes (%d types), %d item rewrites, %d supported machine recipes, "
+        System.out.printf("PASS %s %s: %d recipes (%d types), %d item rewrites, %d named slot edits, %d supported machine recipes, "
                         + "%d fluid slots (%d writable, %d read only)%n", test.loader, test.version,
-                test.recipes, test.types.size(), test.items, test.machines, test.fluidSlots, test.amounts, test.constrained);
+                test.recipes, test.types.size(), test.items, test.namedSlots, test.machines, test.fluidSlots,
+                test.amounts, test.constrained);
     }
 
     private void inspect(String file) throws Exception {
@@ -94,6 +95,7 @@ public final class RecipeCorpus {
             }
             items++;
         }
+        checkNamedSlot(source, grid, snapshot);
         if (!RecipeFluids.supported(type)) return;
         machines++;
         int expected = switch (type) {
@@ -152,6 +154,42 @@ public final class RecipeCorpus {
                 throw new AssertionError("Lost " + edit);
             }
         }
+    }
+
+    /** Check real wrapper counts and replace an entire alternative group, leaving every sibling untouched. */
+    private void checkNamedSlot(JsonObject source, UiSyncPayload.RecipeGridInfo grid, RegistrySnapshot snapshot) {
+        String type = grid.recipeType();
+        if (!List.of("mekanism:crushing", "mekanism:enriching", "mekanism:reaction",
+                "pneumaticcraft:thermo_plant").contains(type)) return;
+        var expected = source.deepCopy();
+        var owner = expected;
+        String key = "ingredient";
+        int count = 1;
+        if (type.equals("pneumaticcraft:thermo_plant")) {
+            if (source.has("inputs")) {
+                owner = expected.getAsJsonObject("inputs");
+                key = "item";
+            } else key = "item_input";
+        } else {
+            owner = expected.getAsJsonObject(type.equals("mekanism:reaction") ? "itemInput" : "input");
+            if (owner.has("amount")) count = owner.get("amount").getAsInt();
+        }
+        if (!owner.has(key) || !RecipeJsonIngredients.simpleSlot(owner.get(key))) return;
+        var slot = grid.slots3x3().get(0);
+        if (slot.isEmpty() || !grid.canEditItem(0) || grid.inputCount(0) != count) {
+            throw new AssertionError("Wrong machine input " + grid);
+        }
+        for (int i = 1; i < 9; i++) {
+            if (!grid.slots3x3().get(i).isEmpty() || grid.canEditItem(i)) throw new AssertionError("Extra slot " + i);
+        }
+        var tag = new JsonObject();
+        tag.addProperty("tag", "test:alternative");
+        owner.add(key, tag);
+        var change = new PatchPlan.RecipeRewrite(grid.recipeId(), slot.get(0), "#test:alternative", null, 0);
+        var plan = new PatchPlan(version, loader, "test", List.of(), List.of(change), List.of());
+        var actual = DatapackExporter.rewrittenRecipes(snapshot, plan).get(grid.recipeId());
+        if (!expected.equals(actual)) throw new AssertionError("Slot edit changed other fields " + actual);
+        namedSlots++;
     }
 
     /** Independent count for these serializers' bundled recipes. Exclude amounts in predicates and metadata. */

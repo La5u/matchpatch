@@ -1173,6 +1173,66 @@ class MatchPatchControllerTest {
     }
 
     @Test
+    void exactFluidAndTagSearchesSelectTheRightRegistryEntryFirst() {
+        openMachine("forge", "create:mixing", "minecraft:air", """
+                {"type":"create:mixing","ingredients":[{"fluid":"minecraft:lava","amount":100}],
+                 "results":[{"fluid":"pack:tea","amount":100}]}
+                """);
+        controller.mouseClicked(SLOT_X, SLOT_Y, 0);
+        host.textBoxes.get("slot.search").accept("minecraft:water");
+        controller.mouseClicked(270, 132, 0);
+        host.press("fluid.stage");
+        controller.render(SLOT_X, SLOT_Y);
+        assertTrue(host.tooltip.contains("minecraft:water"), host.tooltip.toString());
+        controller.mouseClicked(SLOT_X, SLOT_Y, 0);
+        host.textBoxes.get("slot.search").accept("#minecraft:water");
+        controller.mouseClicked(270, 132, 0);
+        host.press("fluid.stage");
+        controller.render(SLOT_X, SLOT_Y);
+        assertTrue(host.tooltip.contains("#minecraft:water"));
+    }
+
+    @Test
+    void searchingForAnotherInputShowsTheRecipeWithoutOfferingAnUnrelatedBulkChange() {
+        var slots = new ArrayList<>(payload.recipeGrids().get(0).slots3x3());
+        slots.set(4, List.of(MODDED));
+        var grid = new RecipeGridInfo(RECIPE, "minecraft:crafting_shaped", RECIPE, 2, slots, true);
+        controller = new MatchPatchController(host, new OpenUiPayload(payload.report(), payload.applyState(), null,
+                payload.everyCompat(), payload.almostUnified(), true, "World", "datapack", List.of(grid), false));
+        controller.init(432, 270);
+        host.press("tab.recipes");
+        for (String search : List.of("fir planks", MODDED)) {
+            host.textBoxes.get("search").accept(search);
+            assertEquals(RECIPE, controller.selectedRecipeId());
+            assertFalse(host.buttons.get("selectShown").active);
+        }
+        host.textBoxes.get("search").accept(OAK);
+        assertTrue(host.buttons.get("selectShown").active);
+    }
+
+    @Test
+    void searchingForAFluidPrioritizesItsProducerOverAnExistingConsumerSelection() {
+        var use = UiSyncPayload.recipeGrid(new RecipeInfo("pack:fill", "pack", "create:filling", "pack:bottle",
+                1, List.of(), """
+                {"type":"create:filling","ingredients":[{"item":"pack:vial"},{"fluid":"pack:tea","amount":250}],
+                 "results":[{"item":"pack:bottle"}]}
+                """));
+        var make = UiSyncPayload.recipeGrid(new RecipeInfo("pack:brew", "pack", "create:mixing", "minecraft:air",
+                0, List.of(), """
+                {"type":"create:mixing","ingredients":[{"fluid":"minecraft:water","amount":250}],
+                 "results":[{"fluid":"pack:tea","amount":250}]}
+                """));
+        controller = new MatchPatchController(host, new OpenUiPayload(payload.report(), payload.applyState(), null,
+                payload.everyCompat(), payload.almostUnified(), true, "World", "datapack", List.of(use, make), false));
+        controller.init(432, 270);
+        host.press("tab.recipes");
+        host.textBoxes.get("search").accept("pack:fill");
+        assertEquals("pack:fill", controller.selectedRecipeId());
+        host.textBoxes.get("search").accept("pack:tea");
+        assertEquals("pack:brew", controller.selectedRecipeId());
+    }
+
+    @Test
     void picksFluidTagsAndOutputsWithoutUsingItemIdsOrLosingTheFirstChange() {
         openMachine("fabric", "create:mixing", "minecraft:air", """
                 {"type":"create:mixing","ingredients":[{"fluid":"minecraft:water","amount":27000,"nbt":{}},
@@ -1336,7 +1396,8 @@ class MatchPatchControllerTest {
                 List.of(), List.of(), old.woodMatrix(), List.of(), List.of(), List.of());
         var fluids = new FluidCatalog(Map.of("minecraft:water", "minecraft:water_bucket",
                 "minecraft:lava", "minecraft:lava_bucket", "pack:tea", "minecraft:air"),
-                Map.of("c:water", List.of("minecraft:water"), "c:empty", List.of()));
+                Map.of("c:water", List.of("minecraft:water"), "c:empty", List.of(),
+                        "minecraft:water", List.of("minecraft:water", "pack:tea")));
         var diagnostics = new UiSyncPayload.Diagnostics(Map.of(), Map.of(), Map.of(), List.of(), List.of(), Map.of(), fluids);
         var grid = UiSyncPayload.recipeGrid(new RecipeInfo("pack:drink", "pack", type, result,
                 result.equals("minecraft:air") ? 0 : 1, List.of(), raw));
